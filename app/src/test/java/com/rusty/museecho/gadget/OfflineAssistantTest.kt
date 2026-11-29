@@ -36,6 +36,42 @@ class OfflineAssistantTest {
     }
 
     @Test
+    fun parsesJapaneseDurations() {
+        assertEquals(5 * 60_000L, OfflineAssistant.durationJa("タイマー5分"))
+        assertEquals(5 * 60_000L, OfflineAssistant.durationJa("タイマーを五分にセットして"))
+        assertEquals(90_000L, OfflineAssistant.durationJa("1分30秒のタイマー"))
+        assertEquals(30 * 60_000L, OfflineAssistant.durationJa("三十分タイマー"))
+        assertEquals(25 * 60_000L, OfflineAssistant.durationJa("二十五分"))
+        assertEquals(90 * 60_000L, OfflineAssistant.durationJa("1時間半"))
+        assertEquals(2 * 3600_000L + 15 * 60_000L, OfflineAssistant.durationJa("2時間15分"))
+        assertEquals(null, OfflineAssistant.durationJa("タイマー"))
+    }
+
+    @Test
+    fun parsesJapaneseClockTimes() {
+        assertEquals("7:30", OfflineAssistant.clockJa("7時30分にアラーム"))
+        assertEquals("7:30", OfflineAssistant.clockJa("七時半に起こして"))
+        assertEquals("18:00", OfflineAssistant.clockJa("午後6時にアラーム"))
+        assertEquals("6:45", OfflineAssistant.clockJa("午前6時45分"))
+        assertEquals("15:05", OfflineAssistant.clockJa("午後三時五分"))
+        assertEquals(null, OfflineAssistant.clockJa("アラームは何時"))
+    }
+
+    @Test
+    fun answersTheBasicsInJapanese() {
+        assertEquals("5分のタイマーをセットしました。", bot.answer("タイマーを5分にセットして"))
+        assertEquals(1, timers.items.value.size)
+        val left = bot.answer("タイマーはあとどのくらい")
+        assertTrue(left, left.startsWith("5分タイマー: あと 5分"))
+        assertEquals("1件のタイマーをキャンセルしました。", bot.answer("タイマーを止めて"))
+        assertEquals("14:05です。", bot.answer("今何時"))
+        assertTrue(bot.answer("今日は何日").contains("10月9日"))
+        assertTrue(bot.answer("7時にアラームをセットして").startsWith("7:00 にアラームをセットしました"))
+        assertTrue(bot.answer("天気は").contains("天気の情報がありません"))
+        assertTrue(bot.answer("冗談を言って").startsWith("今は Pixel に届きません"))
+    }
+
+    @Test
     fun answersTheBasics() {
         assertEquals("5分のタイマーをセットしました。", bot.answer("Set a timer for five minutes"))
         assertEquals(1, timers.items.value.size)

@@ -48,6 +48,22 @@ object ReleaseTag {
 data class GithubRelease(val tag: String, val apkUrl: String)
 
 /**
+ * The release tag the user chose never to be prompted about again
+ * ("この版は表示しない"). Persisted, unlike the per-session "あとで"; a
+ * newer tag still prompts.
+ */
+object UpdateSkip {
+    private const val KEY = "github_update_skipped_tag"
+
+    fun skippedTag(context: Context): String? =
+        context.getSharedPreferences("museecho", Context.MODE_PRIVATE).getString(KEY, null)
+
+    fun skip(context: Context, tag: String) {
+        context.getSharedPreferences("museecho", Context.MODE_PRIVATE).edit().putString(KEY, tag).apply()
+    }
+}
+
+/**
  * The GitHub auto-update for this fork (the upstream echo-hub update flow in
  * Hub.kt is separate and untouched). Checks yyoossk/muse-echo-ja's latest
  * release, downloads MuseEcho-JA.apk from it and hands the file to Android's

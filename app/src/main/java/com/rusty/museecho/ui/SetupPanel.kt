@@ -78,9 +78,6 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     var quietEnd by remember { mutableStateOf(prefs.quietEnd) }
     var quietMessage by remember { mutableStateOf<String?>(null) }
     var brief by remember { mutableStateOf(prefs.morningBrief) }
-    var voiceChoice by remember { mutableStateOf(actions.voiceLevel()) }
-    val voiceStatus by actions.voiceStatus().collectAsState()
-    var speedResult by remember { mutableStateOf<String?>(null) }
     var wakeSens by remember { mutableStateOf(actions.wakeSensitivity()) }
     var frameDelay by remember { mutableStateOf(actions.frameDelayMin()) }
     var nightOff by remember { mutableStateOf(prefs.nightOffMin) }
@@ -290,37 +287,6 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     actions.setFrameDelayMin(frameDelay)
                 }
 
-                SectionTitle("音声の種類")
-                Body("高いほど自然ですが Echo では遅くなります。Low は会話についてこられますが、Medium は数秒待ってから話し始め、High はこのチップでは遅すぎます。各レベルは初回だけダウンロードします。" +
-                    "日本語の声は「システム」が本線です（システムTTSが日本語を優先します）。内蔵の Piper は英語専用です。", Palette.muted)
-                ChoiceRow(
-                    options = listOf("SYSTEM" to "システム") + com.rusty.museecho.gadget.NeuralVoice.Level.entries.map {
-                        it.name to (it.label + if (actions.voiceInstalled(it)) "" else " · ${it.sizeMb} MB")
-                    },
-                    selected = voiceChoice,
-                ) {
-                    voiceChoice = it
-                    speedResult = null
-                    actions.setVoiceLevel(it)
-                }
-                val voiceLine = when (val st = voiceStatus) {
-                    is com.rusty.museecho.gadget.NeuralVoice.Status.Downloading -> "ダウンロード中 ${st.level.label}… ${st.percent}%" to Palette.amber
-                    is com.rusty.museecho.gadget.NeuralVoice.Status.Ready -> "${st.level.label} の声の準備ができました" to Palette.teal
-                    is com.rusty.museecho.gadget.NeuralVoice.Status.Failed -> "${st.level.label}: ${st.why}" to Palette.coral
-                    com.rusty.museecho.gadget.NeuralVoice.Status.Idle -> (if (voiceChoice == "SYSTEM") "システムの声を使用中" else "読み込み中…") to Palette.muted
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Body(voiceLine.first, voiceLine.second)
-                    Spacer(Modifier.weight(1f))
-                    if (voiceStatus is com.rusty.museecho.gadget.NeuralVoice.Status.Ready) {
-                        TextButton(onClick = {
-                            speedResult = "音なしでテスト中…"
-                            uiScope.launch { speedResult = actions.voiceSpeedTest() }
-                        }) { Text("速度をテスト") }
-                    }
-                }
-                speedResult?.let { Body(it, Palette.muted) }
-
                 SectionTitle("静止")
                 val stillUntil by GadgetState.stillUntil.collectAsState()
                 val stillOn = stillUntil > System.currentTimeMillis()
@@ -389,12 +355,6 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         wakeOn = it
                         wakeMessage = actions.setWakeWord(it, wakePhrase)
                     })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        wakeMessage = "音なしでテスト中…"
-                        uiScope.launch { wakeMessage = actions.testWakePhrase(wakePhrase) }
-                    }) { Text("フレーズをテスト") }
                 }
                 if (wakeOn && wakePhrase.trim().lowercase() != actions.wakePhrase()) {
                     TextButton(onClick = { wakeMessage = actions.setWakeWord(true, wakePhrase) }) { Text("このフレーズを使う") }

@@ -99,6 +99,13 @@ class Hub(private val context: Context) {
         get() = prefs.getString("hub_host", null) ?: DEFAULT_HOST
         set(v) = prefs.edit().putString("hub_host", v.trim()).apply()
 
+    /**
+     * True only when a hub address was explicitly set (the echo-hub field in
+     * Setup). Until then [host] is just the upstream author's default address,
+     * and background work (the nightly backup) must not try to reach it.
+     */
+    val configured: Boolean get() = prefs.getString("hub_host", null) != null
+
     private fun get(path: String): String? = runCatching {
         http.newCall(Request.Builder().url("http://$host$path").build()).execute().use {
             if (it.isSuccessful) it.body?.string() else null
@@ -308,9 +315,9 @@ class InstallResultReceiver : BroadcastReceiver() {
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
                 context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-            PackageInstaller.STATUS_SUCCESS -> com.rusty.museecho.gadget.GadgetState.log("update installed")
+            PackageInstaller.STATUS_SUCCESS -> com.rusty.museecho.gadget.GadgetState.log("アップデートをインストールしました")
             else -> com.rusty.museecho.gadget.GadgetState.log(
-                "update not installed: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "キャンセルされました"}")
+                "アップデートはインストールされませんでした： ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "キャンセルされました"}")
         }
     }
 }

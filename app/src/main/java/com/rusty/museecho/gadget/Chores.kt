@@ -182,7 +182,7 @@ class Chores(
                         val secs = (item["seconds"] as? JsonPrimitive)?.intOrNull ?: continue
                         val label = (item["label"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                         val made = runCatching { timers.addTimer(secs * 1000L, label) }.getOrNull() ?: continue
-                        GadgetState.log("timer from the watch: ${made.label}")
+                        GadgetState.log("ウォッチからのタイマー： ${made.label}")
                         GadgetState.react(Reaction.HOP)
                         GadgetState.say("⏱ ${made.label}（ウォッチから）", 8)
                         postState()
@@ -210,7 +210,7 @@ class Chores(
                         postState()
                     } else {
                         // A tap on the watch: the blob hops and says hi (a little chirp, not overnight).
-                        GadgetState.log("poked from the ${(item["from"] as? JsonPrimitive)?.contentOrNull ?: "watch"}")
+                        GadgetState.log("${(item["from"] as? JsonPrimitive)?.contentOrNull ?: "ウォッチ"} につつかれました")
                         DayLog.poked()
                         GadgetState.react(if (Math.random() < 0.5) Reaction.HOP else Reaction.WINK)
                         if (!isQuiet()) {
@@ -259,7 +259,7 @@ class Chores(
                         val name = (item["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                         val act = (item["activity"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                         val r = GadgetService.instance?.life?.visit(act, null, name)
-                        GadgetState.log("invite from the phone: $r")
+                        GadgetState.log("スマホからの招待： $r")
                         postState()
                     }
                     "game" -> {
@@ -285,7 +285,7 @@ class Chores(
                     "friends_add" -> {
                         val n = (item["count"] as? JsonPrimitive)?.intOrNull ?: 1
                         val added = GadgetService.instance?.life?.friends?.addFriends(n) ?: 0
-                        GadgetState.log("new friends from the laptop: $added")
+                        GadgetState.log("ノートPCから新しい友だち： $added")
                     }
                     "gift" -> {
                         val kind = (item["kind"] as? JsonPrimitive)?.contentOrNull.orEmpty()
@@ -296,15 +296,15 @@ class Chores(
                     }
                     "export" -> scope.launch {
                         val ok = hub.postExport(EchoBackup.collect(context, BuildConfig.VERSION_NAME, shareable = true))
-                        GadgetState.log("world export for the laptop: ${if (ok) "sent" else "failed"}")
+                        GadgetState.log("ノートPCへのワールド書き出し： ${if (ok) "送信しました" else "失敗しました"}")
                     }
                     "import" -> scope.launch {
                         val bundle = hub.fetchImport() ?: return@launch
                         val n = runCatching { EchoBackup.apply(context, bundle, shareable = true) }.getOrElse {
-                            GadgetState.log("world import failed: ${it.message}")
+                            GadgetState.log("ワールドの読み込みに失敗： ${it.message}")
                             return@launch
                         }
-                        GadgetState.log("world import: $n files; restarting")
+                        GadgetState.log("ワールドを読み込みました（$n ファイル）。再起動します")
                         GadgetState.show(Screen.Text("📦 復元しました", "ファイルから復元しました。再起動します…"))
                         delay(2_000)
                         context.getSharedPreferences("museecho", Context.MODE_PRIVATE).edit().putLong("last_crash_relaunch", 0).commit()
@@ -314,7 +314,7 @@ class Chores(
                     "ask" -> (item["what"] as? JsonPrimitive)?.contentOrNull?.let { askNow(it) }
                     "announce" -> {
                         val text = (item["text"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
-                        GadgetState.log("announcement from the watch")
+                        GadgetState.log("ウォッチからのお知らせ")
                         GadgetState.lastTouch = System.currentTimeMillis()
                         GadgetState.setAsleep(false)
                         GadgetState.react(Reaction.WAVE)
@@ -346,20 +346,24 @@ class Chores(
 
     /** Returns null when it worked, else what went wrong. */
     suspend fun backupNow(): String? {
+        // No hub was ever set up: don't aimlessly try the default address.
+        // The nightly loop skips silently; a manual tap gets this message.
+        if (!hub.configured) return "ハブが設定されていません"
         val bundle = withContext(Dispatchers.IO) { EchoBackup.collect(context, BuildConfig.VERSION_NAME) }
         val problem = hub.backup(bundle)
         if (problem == null) prefs.edit().putLong("last_backup_ms", System.currentTimeMillis()).apply()
-        GadgetState.log(problem?.let { "backup failed: $it" } ?: "backed up to the Latitude (${bundle.length / 1024} KB)")
+        GadgetState.log(problem?.let { "バックアップに失敗： $it" } ?: "Latitude にバックアップしました（${bundle.length / 1024} KB）")
         return problem
     }
 
     /** Fetches the newest backup and writes it back; the caller restarts the app. Returns null or the problem. */
     suspend fun restore(): String? {
+        if (!hub.configured) return "ハブが設定されていません"
         val (bundle, problem) = hub.restore()
         if (bundle == null) return problem ?: "nothing to restore"
         return runCatching {
             val n = withContext(Dispatchers.IO) { EchoBackup.apply(context, bundle) }
-            GadgetState.log("restored $n files from the Latitude backup")
+            GadgetState.log("Latitude のバックアップから $n ファイルを復元しました")
             null
         }.getOrElse { "restore failed: ${it.message}" }
     }
@@ -371,14 +375,14 @@ class Chores(
     private suspend fun photoSync() {
         delay(30_000)
         while (true) {
-            runCatching { syncPhotos() }.onFailure { GadgetState.log("photo sync failed: ${it.message}") }
+            runCatching { syncPhotos() }.onFailure { GadgetState.log("写真の同期に失敗： ${it.message}") }
             delay(15 * 60_000L)
         }
     }
 
     /** A photo sent from Rusty's phone: into the frame's slideshow, or Puff's album. */
     private suspend fun phonePhoto(id: String, dest: String, caption: String) {
-        val bytes = hub.phonePhoto(id) ?: return GadgetState.log("phone photo $id: couldn't fetch it")
+        val bytes = hub.phonePhoto(id) ?: return GadgetState.log("スマホの写真 $id： 取得できませんでした")
         if (dest == "album") {
             GadgetService.instance?.life?.addPhonePhoto(bytes, caption.ifBlank { "あなたのスマホから" })
             GadgetState.say("わあ、あなたの写真！アルバムに入れたよ 📸", 8)
@@ -392,7 +396,7 @@ class Chores(
             }
             GadgetState.say("スマホからスライドショー用の新しい写真 🖼️", 8)
         }
-        GadgetState.log("photo from the phone → $dest")
+        GadgetState.log("スマホからの写真 → $dest")
     }
 
     /** Mirrors the Latitude's "Echo Photos" folder into the frame as sync_* files; leaves other photos alone. */
@@ -415,7 +419,7 @@ class Chores(
                 added++
             }
         }
-        if (added > 0) GadgetState.log("synced $added new photo${if (added == 1) "" else "s"} from the Latitude")
+        if (added > 0) GadgetState.log("Latitude から新しい写真を $added 枚同期しました")
         return added
     }
 
@@ -449,7 +453,7 @@ class Chores(
             val now = if (ok) true else if (fails >= 2) false else was
             if (now != was) {
                 GadgetState.setInternet(now)
-                if (was != null) GadgetState.log(if (now == true) "internet is back" else "internet is down")
+                if (was != null) GadgetState.log(if (now == true) "インターネットが復旧しました" else "インターネットが切れました")
             }
             delay(if (now == false) 20_000 else 60_000)
         }
@@ -468,7 +472,7 @@ class Chores(
             val now = System.currentTimeMillis()
             if (awaySince == 0L) awaySince = now
             if (now - awaySince >= 60_000) {
-                GadgetState.log("back to the front after a minute away")
+                GadgetState.log("1分離れていたので前面に戻りました")
                 awaySince = 0L
                 toFront()
             }
@@ -494,7 +498,7 @@ class Chores(
             for ((key, leaveMin) in GadgetState.leaveBy.value) {
                 if (nowMin in leaveMin..leaveMin + 3 && nudged.add("${java.time.LocalDate.now()} $key")) {
                     val title = key.substringBefore('|')
-                    GadgetState.log("time to leave for an event")
+                    GadgetState.log("予定に出かける時間です")
                     GadgetState.react(Reaction.NUDGE)
                     GadgetState.say("$title の時間だよ、出発！🚗", 600)
                     if (!isQuiet()) chime()
@@ -724,7 +728,7 @@ class Chores(
                 "LETTER" -> GadgetService.instance?.life?.friends?.let { fl ->
                     fl.store.data.friends.filter { it.name.isNotBlank() }.maxByOrNull { it.closeness }?.let { f -> scope.launch { fl.writeLetter(f) } }
                 }
-                "HANGOUT" -> GadgetService.instance?.life?.friends?.hangoutNow()?.let { GadgetState.log("friends hung out: $it") }
+                "HANGOUT" -> GadgetService.instance?.life?.friends?.hangoutNow()?.let { GadgetState.log("友だち同士で遊びました： $it") }
                 "TREASURE" -> GadgetService.instance?.life?.friends?.let { fl -> scope.launch { fl.treasureNow() } }
                 "TRIP" -> GadgetService.instance?.life?.friends?.let { fl -> fl.store.data.friends.filter { it.name.isNotBlank() }.randomOrNull()?.let { fl.trip(it, 1) } }
                 "PENPAL" -> GadgetService.instance?.life?.friends?.let { fl -> scope.launch { fl.penpalLetterNow() } }

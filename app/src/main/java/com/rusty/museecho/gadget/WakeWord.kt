@@ -200,8 +200,8 @@ class WakeWord(
 
     /**
      * Silent check that the recogniser can spot [phrase]: feeds it [pcm16k]
-     * (mono 16 kHz samples, e.g. the phrase synthesized by the neural voice)
-     * and returns what it heard with the same grammar the listener uses.
+     * (mono 16 kHz samples) and returns what it heard with the same grammar
+     * the listener uses.
      */
     fun recognise(phrase: String, pcm16k: ShortArray): String = recogniseWithConfidence(phrase, pcm16k).first
 

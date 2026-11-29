@@ -156,28 +156,17 @@ adb shell mv /sdcard/Android/data/com.rusty.museecho/files/vosk-model-small-en-u
 
 ## Speech
 
-Setup > **Voice quality** picks the voice: the system TTS engine, or Piper
-"lessac" neural voices that run inside the app (sherpa-onnx), Low, Medium or
-High, each downloaded once (63/64/110 MB). Generation overlaps playback and
-the first clause is spoken as soon as it's ready. Measured on the Echo Show 5
-("Test speed" runs silently): Low 1.0x real time, Medium 0.7x, High 0.1x
-(too slow). Full-precision models: the int8 builds ran 3x slower on its
-32-bit ARM userspace. The sherpa-onnx AAR is fetched at build time
-(pinned SHA-256) into `app/libs/`.
+The Japanese edition speaks with the system TTS engine only. Upstream's
+in-app Piper "lessac" neural voices (sherpa-onnx) were removed: they were
+English-only and made up most of the APK's size. The engine's language is
+chosen ja-JP first, then the device default locale, then US English. With
+no TTS engine installed (RHVoice from F-Droid works), replies are captions
+only. Push-to-talk records on the Echo and Muse transcribes it
+server-side, so no speech recognizer is needed on the device.
 
 Setup > **Wake word sensitivity**: Low (strict, close range), Medium (across
 the room, full phrase), High (quiet/distant speech; the last word alone
 counts, most false wake-ups).
-
-### System voice
-
-The app prefers the neural Piper voice from the sherpa-onnx TTS engine
-(`com.k2fsa.sherpa.onnx.tts.engine`, e.g. the en_US lessac-medium build from
-huggingface.co/csukuangfj/sherpa-onnx-apk, armeabi-v7a) and falls back to
-whatever engine is installed (RHVoice from F-Droid works). With none, replies
-are captions only. Push-to-talk
-records on the Echo and Muse transcribes it server-side, so no speech
-recognizer is needed on the device.
 
 ## How it works
 
@@ -222,12 +211,12 @@ Echo Show 5（LineageOS）で Muse と日本語で音声会話するための日
 - ウェイクフレーズの既定を「ねえ ミューズ」にしました。
 - ウェイクワードのトークン化を日本語対応（Unicode 文字）にし、Vosk 日本語小モデルで動くようにしました。
 - 停止ワードは「ストップ」です。
-- システム TTS は日本語（ja-JP）を優先するようになりました。音声の既定はシステム TTS です。英語 Piper は既定にしません。
-- 内蔵の日本語ニューラル音声は同梱していません。検討内容は docs/JA_TTS.md にあります。
+- 読み上げはシステム TTS 専用で、日本語（ja-JP）を優先します。内蔵音声（sherpa-onnx／英語 Piper）は APK 軽量化のため廃止しました。
+- 内蔵の日本語ニューラル音声は同梱していません。検討内容と廃止の記録は docs/JA_TTS.md にあります。
 
 ## ウェイクフレーズについて
 
-- フレーズは設定画面で自由に変えられます（40文字まで、テスト機能つき）。
+- フレーズは設定画面で自由に変えられます（40文字まで）。
 - ただし Vosk 日本語モデルの語彙に無い単語は検出できません。語彙にある言葉の組み合わせで作ってください。
 - 「ミューズ」の1語だけでも使えます。ただし会話やテレビの音で誤作動しやすくなるため、既定は「ねえ ミューズ」のままにしています。
 - 感度を「敏感」にすると、2語以上のフレーズでは最後の単語だけでも反応します。

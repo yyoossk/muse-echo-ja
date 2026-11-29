@@ -10,18 +10,16 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * On-device text-to-speech: the in-app neural voice ([NeuralVoice]) when a
- * quality level is chosen and loaded, otherwise the system TTS engine.
- * Without either, [available] is false and callers fall back to captions.
+ * On-device text-to-speech via the system TTS engine. The JA edition dropped
+ * the bundled sherpa-onnx/Piper neural voice (it was English-only and most of
+ * the APK); the system engine speaks Japanese first. Without an engine,
+ * [available] is false and callers fall back to captions.
  */
-class Speaker(context: Context, private val neural: NeuralVoice? = null) {
+class Speaker(context: Context) {
     @Volatile
     private var systemAvailable = false
 
-    val available: Boolean get() = neural?.ready == true || systemAvailable
-
-    /** Plays neural speech off the main thread, one utterance at a time. */
-    private val neuralWorker = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "neural-voice").apply { isDaemon = true } }
+    val available: Boolean get() = systemAvailable
 
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val appContext = context.applicationContext
@@ -29,11 +27,8 @@ class Speaker(context: Context, private val neural: NeuralVoice? = null) {
 
     // The init callback can fire inside the constructor (on failure), before
     // `tts` is assigned, so it's always handled on the next main-loop turn.
-    // Prefer the neural (Piper) engine when it's installed; it sounds far more human than RHVoice.
-    private var engine: String? = PREFERRED_ENGINES.firstOrNull { installed(it) }
+    private var engine: String? = null
     private var tts: TextToSpeech = TextToSpeech(appContext, { status -> main.post { onInit(status, retried = false) } }, engine)
-
-    private fun installed(pkg: String) = runCatching { appContext.packageManager.getPackageInfo(pkg, 0) }.isSuccess
 
     private val startedAt = ConcurrentHashMap<String, Long>()
 
@@ -50,7 +45,7 @@ class Speaker(context: Context, private val neural: NeuralVoice? = null) {
             }
         }
         systemAvailable = status == TextToSpeech.SUCCESS && configure()
-        GadgetState.log(if (systemAvailable) "system text-to-speech ready (${engine ?: tts.defaultEngine})" else "no system text-to-speech engine")
+        GadgetState.log(if (systemAvailable) "システムの読み上げの準備ができました（${engine ?: tts.defaultEngine}）" else "システムの読み上げエンジンがありません")
     }
 
     private fun configure(): Boolean {
@@ -63,7 +58,7 @@ class Speaker(context: Context, private val neural: NeuralVoice? = null) {
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String) {
                 GadgetState.setSpeaking(true)
-                startedAt.remove(utteranceId)?.let { GadgetState.log("speech started after ${System.currentTimeMillis() - it} ms") }
+                startedAt.remove(utteranceId)?.let { GadgetState.log("発話開始まで ${System.currentTimeMillis() - it} ミリ秒") }
             }
             override fun onDone(utteranceId: String) {
                 GadgetState.setSpeaking(false)
@@ -86,29 +81,7 @@ class Speaker(context: Context, private val neural: NeuralVoice? = null) {
     var current = ""
         private set
 
-    private fun neuralReady() = neural?.ready == true
-
-    /** Neural speech for [text]; completes [done] when finished or stopped. */
-    private fun speakNeural(text: String, done: CompletableDeferred<Boolean>?) {
-        current = text
-        val asked = System.currentTimeMillis()
-        neuralWorker.execute {
-            val ok = neural!!.speakBlocking(text) {
-                GadgetState.setSpeaking(true)
-                GadgetState.log("speech started after ${System.currentTimeMillis() - asked} ms")
-            }
-            GadgetState.setSpeaking(false)
-            if (current == text) current = ""
-            done?.complete(ok)
-        }
-    }
-
     fun speak(text: String) {
-        if (neuralReady()) {
-            neural!!.stop()
-            speakNeural(text, null)
-            return
-        }
         if (!systemAvailable) return
         current = text
         val id = UUID.randomUUID().toString()
@@ -118,14 +91,6 @@ class Speaker(context: Context, private val neural: NeuralVoice? = null) {
 
     /** Speak [text] and wait (up to 2 minutes) until it has been said. */
     suspend fun speakAndWait(text: String): Boolean {
-        if (neuralReady()) {
-            neural!!.stop()
-            val done = CompletableDeferred<Boolean>()
-            val id = UUID.randomUUID().toString()
-            pending[id] = done
-            speakNeural(text, done)
-            return (withTimeoutOrNull(300_000) { done.await() } ?: false).also { pending.remove(id) }
-        }
         if (!systemAvailable) return false
         val id = UUID.randomUUID().toString()
         current = text
@@ -139,13 +104,7 @@ class Speaker(context: Context, private val neural: NeuralVoice? = null) {
         return withTimeoutOrNull(120_000) { done.await() } ?: false
     }
 
-    companion object {
-        /** Neural voices first (sherpa-onnx Piper engine), then whatever is the default. */
-        val PREFERRED_ENGINES = listOf("com.k2fsa.sherpa.onnx.tts.engine")
-    }
-
     fun stop() {
-        neural?.stop()
         tts.stop()
         GadgetState.setSpeaking(false)
         current = ""
@@ -155,8 +114,6 @@ class Speaker(context: Context, private val neural: NeuralVoice? = null) {
     }
 
     fun shutdown() {
-        neural?.release()
-        neuralWorker.shutdownNow()
         tts.shutdown()
     }
 }

@@ -144,12 +144,6 @@ interface UiActions {
     fun togglePlayback()
     fun stopPlayback()
     fun saveWeatherLocation(lat: Double, lon: Double)
-    fun voiceLevel(): String
-    fun setVoiceLevel(choice: String)
-    fun voiceStatus(): kotlinx.coroutines.flow.StateFlow<com.rusty.museecho.gadget.NeuralVoice.Status>
-    fun voiceInstalled(level: com.rusty.museecho.gadget.NeuralVoice.Level): Boolean
-    suspend fun voiceSpeedTest(): String
-    suspend fun testWakePhrase(phrase: String): String
     /** Ask the home-screen app to pin a Muse Echo icon; returns what happened. */
     fun pinToHomeScreen(): String
     fun agenda(): kotlinx.coroutines.flow.StateFlow<com.rusty.museecho.integrations.AgendaDay>

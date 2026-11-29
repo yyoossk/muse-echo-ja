@@ -43,7 +43,9 @@ fun GithubUpdateGate() {
         if (UpdateGateState.checked) return@LaunchedEffect
         UpdateGateState.checked = true
         val found = GithubUpdater(ctx.applicationContext).check()
-        if (found != null && found.tag != UpdateGateState.dismissedTag) {
+        if (found != null && found.tag != UpdateGateState.dismissedTag &&
+            found.tag != com.rusty.museecho.update.UpdateSkip.skippedTag(ctx.applicationContext)
+        ) {
             release = found
             stage = UpdateStage.OFFER
         }
@@ -81,8 +83,14 @@ fun GithubUpdateGate() {
                     },
                     title = { Text("新しいバージョンがあります") },
                     text = {
-                        Text("新しいバージョン（タグ ${rel.tag}）が公開されています。\n" +
-                            "今のバージョン: タグ ${BuildConfig.BUILD_TAG}（${BuildConfig.VERSION_NAME}）")
+                        androidx.compose.foundation.layout.Column {
+                            Text("新しいバージョン（タグ ${rel.tag}）が公開されています。\n" +
+                                "今のバージョン: タグ ${BuildConfig.BUILD_TAG}（${BuildConfig.VERSION_NAME}）")
+                            TextButton(onClick = {
+                                com.rusty.museecho.update.UpdateSkip.skip(ctx.applicationContext, rel.tag)
+                                stage = UpdateStage.NONE
+                            }) { Text("この版は表示しない") }
+                        }
                     },
                     confirmButton = { TextButton(onClick = { startUpdate() }) { Text("更新する") } },
                     dismissButton = {

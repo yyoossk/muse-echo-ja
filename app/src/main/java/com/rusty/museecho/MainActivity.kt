@@ -424,17 +424,6 @@ class MainActivity : ComponentActivity() {
             GadgetService.instance?.reloadWeather()
         }
 
-        override fun voiceLevel() = com.rusty.museecho.gadget.Prefs(this@MainActivity).voiceLevel
-        override fun setVoiceLevel(choice: String) {
-            GadgetService.instance?.setVoiceLevel(choice)
-        }
-
-        private val idleVoice = kotlinx.coroutines.flow.MutableStateFlow<com.rusty.museecho.gadget.NeuralVoice.Status>(
-            com.rusty.museecho.gadget.NeuralVoice.Status.Idle)
-        override fun voiceStatus() = GadgetService.instance?.neural?.status ?: idleVoice
-        override fun voiceInstalled(level: com.rusty.museecho.gadget.NeuralVoice.Level) =
-            GadgetService.instance?.neural?.installed(level) == true
-        override suspend fun voiceSpeedTest() = GadgetService.instance?.voiceSpeedTest() ?: "動いていません"
         override suspend fun homelab() = GadgetService.instance?.hub?.homelab()
 
         override fun ask(prompt: String, label: String) {
@@ -505,8 +494,6 @@ class MainActivity : ComponentActivity() {
             androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(this@MainActivity, info, null)
             return "ホーム画面に Muse Echo の追加をお願いしました。そちらで確認してください。"
         }
-
-        override suspend fun testWakePhrase(phrase: String) = GadgetService.instance?.testWakePhrase(phrase) ?: "動いていません"
 
         private val emptyAgenda = kotlinx.coroutines.flow.MutableStateFlow(com.rusty.museecho.integrations.AgendaDay())
         override fun agenda() = GadgetService.instance?.agenda?.value ?: emptyAgenda

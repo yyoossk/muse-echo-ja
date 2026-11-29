@@ -117,7 +117,7 @@ class VoiceRecorder {
                 record.release()
                 level = 0f
                 if (endOnSilence) {
-                    summary = "hands-free note: floor %.0f, loudest %.0f, speech above %.0f, ended by %s after %.1fs"
+                    summary = "ハンズフリーのメモ： ノイズ床 %.0f、最大 %.0f、発話しきい値 %.0f、%s で終了（%.1f 秒）"
                         .format(noiseFloor, peakRms, speechAbove(), reason, (System.currentTimeMillis() - started) / 1000.0)
                 }
             }

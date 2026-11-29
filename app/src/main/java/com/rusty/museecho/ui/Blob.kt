@@ -297,7 +297,7 @@ internal fun Blob(
         if (before == "down" && server?.overall == "up") {
             GadgetState.react(Reaction.HOP)
             GadgetState.setMood(Mood.HAPPY, 60)
-            GadgetState.say("All fixed! 🎉", 60)
+            GadgetState.say("全部直った！🎉", 60)
         }
     }
 
@@ -342,7 +342,7 @@ internal fun Blob(
             if (midnight && !cheered && !mini && !follower) {
                 cheered = true
                 GadgetState.react(Reaction.CELEBRATE)
-                GadgetState.say("Happy New Year! 🎆", 600)
+                GadgetState.say("あけましておめでとう！🎆", 600)
             }
             if (!midnight) cheered = false
         }
@@ -355,7 +355,7 @@ internal fun Blob(
         if (mins in 9..10 && nudged.add("$title@10")) GadgetState.react(Reaction.NUDGE)
         if (mins == 0 && nudged.add("$title@0")) {
             GadgetState.react(Reaction.HOP)
-            GadgetState.say("Time for $title!", 60)
+            GadgetState.say("「$title」の時間だよ！", 60)
         }
     }
 

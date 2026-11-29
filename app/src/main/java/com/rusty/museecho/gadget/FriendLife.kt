@@ -70,7 +70,7 @@ class FriendLife(
         val f = Friend(id = java.util.UUID.randomUUID().toString().take(8), personality = p.name, color = color, metMs = System.currentTimeMillis(),
             birthday = FriendsBrain.randomBirthday(rnd))
         store.update { it.copy(friends = it.friends + f) }
-        GadgetState.log("a new friend (${p.label})")
+        GadgetState.log("新しい友だち（${p.label}）")
         return f
     }
 
@@ -106,7 +106,7 @@ class FriendLife(
                     ?.let { n ->
                         Prefs(context).blobName = n
                         GadgetState.setBlobName(n)
-                        GadgetState.log("the blob is called $n")
+                        GadgetState.log("ブロブの名前は $n です")
                         if (!isQuiet()) GadgetState.say("ぼくの名前は $n！😊", 15)
                     }
             }
@@ -117,7 +117,7 @@ class FriendLife(
                     ?.takeIf { n -> store.data.friends.none { it.name.equals(n.first, ignoreCase = true) } }
                 if (named != null) {
                     store.edit(f.id) { it.copy(name = named.first, bio = named.second) }
-                    GadgetState.log("friend named ${named.first}")
+                    GadgetState.log("友だちに名前がつきました： ${named.first}")
                 }
             }
             // Quickly while there are names to give, then just a look now and then.
@@ -186,7 +186,7 @@ class FriendLife(
         }
         val name = GadgetState.blobName.value.ifBlank { "the blob" }
         soloJob = scope.launch {
-            GadgetState.log("$name on its own: ${lines.first()}")
+            GadgetState.log("$name のひとり時間： ${lines.first()}")
             GadgetState.hold(item, "", 2)
             for ((i, line) in lines.withIndex()) {
                 GadgetState.say(line, 6)
@@ -409,6 +409,19 @@ class FriendLife(
         DayLog.friendTapped(f.shownName)
     }
 
+    /** Japanese label for a visit activity id, for the log; unknown ids pass through. */
+    private fun activityLabelJa(act: String): String = when (act) {
+        "chat" -> "おしゃべり"; "tag" -> "おにごっこ"; "nap" -> "お昼寝"; "tictactoe" -> "三目並べ"
+        "rps" -> "じゃんけん"; "catch" -> "キャッチボール"; "dance" -> "ダンス"; "movie" -> "映画"
+        "tea" -> "お茶"; "sleepover" -> "お泊まり"; "hideseek" -> "かくれんぼ"; "story" -> "お話"
+        "party" -> "パーティー"; "comfort" -> "なぐさめ"; "gift" -> "プレゼント"; "redecorate" -> "模様替え"
+        "birthday" -> "誕生日"; "trickortreat" -> "ハロウィン"; "snowball" -> "雪合戦"; "sad" -> "元気づけ"
+        "treasure" -> "宝探し"; "bookclub" -> "読書会"; "danceclub" -> "ダンス部"; "gardenclub" -> "園芸部"
+        "groupphoto" -> "集合写真"; "cheerrusty" -> "応援"; "puffbirthday" -> "ブロブの誕生日"
+        "stargazing" -> "星見"; "welcome" -> "歓迎"; "boardgame" -> "ボードゲーム"; "firstsnow" -> "初雪"
+        else -> act
+    }
+
     /**
      * A visit now: [activity] (null picks one for the moment), for about [minutes], from the
      * friend called [name] (null picks one). Returns what happened, for Pixel.
@@ -441,7 +454,7 @@ class FriendLife(
         val now = System.currentTimeMillis()
         val v = FriendVisit(act, now, now + len, f.color, ids)
         prefs.edit().putLong("friend_last", now).apply()
-        GadgetState.log("friend visiting: ${f.shownName} ($act)")
+        GadgetState.log("友だちが遊びに来ました： ${f.shownName}（${activityLabelJa(act)}）")
         // Somewhere else (another page), the blob mentions who's over when you come back.
         if (GadgetState.idlePage.value !in setOf(0, 8) && !isQuiet()) GadgetState.say("${f.shownName} が来た！👯", 8)
         val reunion = missing
@@ -868,7 +881,7 @@ class FriendLife(
             val what = FriendsBrain.HANGOUTS.random()
             store.update { d -> d.copy(happenings = (d.happenings + Happening(today, listOf(a.id, b.id), "${a.name} と ${b.name} は $what")).takeLast(40)) }
             bump(a.id, b.id, 6)
-            GadgetState.log("friends hung out: ${a.name} and ${b.name} $what")
+            GadgetState.log("友だち同士で遊びました： ${a.name} と ${b.name} は $what")
         }
     }
 
@@ -905,7 +918,7 @@ class FriendLife(
             GadgetState.blobName.value.ifBlank { "Blob" }, lastReply)) ?: return false
         prefs.edit().putLong("letter_last", System.currentTimeMillis()).apply()
         store.update { it.copy(letters = (it.letters + Letter(f.id, java.time.LocalDate.now().toString(), text.take(1200), System.currentTimeMillis())).takeLast(60)) }
-        GadgetState.log("letter from ${f.name}")
+        GadgetState.log("${f.name} から手紙が届きました")
         DayLog.event("${f.name} から手紙が届いた", "friend")
         if (!isQuiet() && !GadgetState.asleep.value) {
             GadgetState.react(Reaction.HOP)
@@ -945,7 +958,7 @@ class FriendLife(
         val text = quietAsk(FriendsBrain.replyPrompt(name, f, l.text)) ?: return false
         store.update { it.copy(letters = (it.letters + Letter(f.id, java.time.LocalDate.now().toString(), text.take(1200),
             System.currentTimeMillis(), read = true, fromBlob = true)).takeLast(80)) }
-        GadgetState.log("wrote back to ${f.name}")
+        GadgetState.log("${f.name} に返事を書きました")
         DayLog.event("${f.name} に返事を書いた", "friend")
         if (!isQuiet() && !GadgetState.asleep.value) {
             GadgetState.react(Reaction.HOP)
@@ -975,7 +988,7 @@ class FriendLife(
                     // The cast as friend ids where they match (the blob itself can be in it too).
                     val ids = story.cast.mapNotNull { n -> named.firstOrNull { it.name.equals(n, ignoreCase = true) }?.id }
                     store.update { it.copy(story = story.copy(cast = ids.ifEmpty { listOf(named.first().id) })) }
-                    GadgetState.log("a new story: ${story.title}")
+                    GadgetState.log("新しいお話： ${story.title}")
                     DayLog.event("新しい冒険が始まった: 「${story.title}」", "story")
                 }
             }
@@ -1254,7 +1267,7 @@ class FriendLife(
         val until = System.currentTimeMillis() + minutes * 60_000L
         GadgetState.setTrip(GadgetState.Trip(f.id, until))
         DayLog.event("${f.shownName} の家に行った", "trip")
-        GadgetState.log("trip to ${f.shownName}'s")
+        GadgetState.log("${f.shownName} の家へお出かけ")
         val left = GadgetState.lastHuman
         // Home on time, or straight away if Rusty needs it (a touch or talking).
         while (System.currentTimeMillis() < until && GadgetState.lastHuman == left &&
@@ -1374,7 +1387,7 @@ class FriendLife(
             if (store.data.penpal == null && !isQuiet()) {
                 quietAsk(FriendsBrain.penpalPrompt(GadgetState.blobCalled()))?.let(FriendsBrain::parsePenpal)?.let { p ->
                     store.update { it.copy(penpal = p) }
-                    GadgetState.log("pen pal: ${p.name} in ${p.place}")
+                    GadgetState.log("文通相手： ${p.name}（${p.place}）")
                     DayLog.event("ペンフレンドができた: ${p.name}（${p.place}）", "letter")
                 }
             }
@@ -1417,7 +1430,7 @@ class FriendLife(
             ?.let { FriendsBrain.parseBook(it, reader, java.time.LocalDate.now().toString()) } ?: return
         store.update { it.copy(books = (it.books + b).takeLast(40)) }
         DayLog.event("$reader が「${b.title}」を読んだ", "book")
-        GadgetState.log("book: ${b.title}")
+        GadgetState.log("本： ${b.title}")
     }
 
     // -- Relatives and weather adventures -------------------------------------------------------------
@@ -1550,7 +1563,7 @@ class FriendLife(
         if (store.data.building != null || store.data.friends.size >= 12) return
         store.update { it.copy(building = Building(java.time.LocalDate.now().toString())) }
         DayLog.event("通りの向こうで新しい家の工事が始まったのを見た", "friend")
-        GadgetState.log("a new house is going up")
+        GadgetState.log("新しい家が建ち始めました")
     }
 
     /** The playground: a house nearly done (or, if one's going up, finished now). */
@@ -1661,7 +1674,7 @@ class FriendLife(
         GadgetState.setTrip(trip)
         if (testMs != null) scope.launch { delay(testMs); if (GadgetState.trip.value == trip) homeFromSleepover(trip) }
         DayLog.event("${f.shownName} の家にお泊まりに行った", "trip")
-        GadgetState.log("sleepover at ${f.shownName}'s")
+        GadgetState.log("${f.shownName} の家にお泊まり")
         remember(f, "${GadgetState.blobCalled()} がうちにお泊まりしたとき")
     }
 
@@ -1678,7 +1691,7 @@ class FriendLife(
     private suspend fun dailyLoop() {
         delay(4 * 60_000L)
         while (true) {
-            runCatching { daily() }.onFailure { GadgetState.log("daily: ${it.message}") }
+            runCatching { daily() }.onFailure { GadgetState.log("デイリー処理： ${it.message}") }
             delay(30 * 60_000L)
         }
     }
@@ -1861,7 +1874,7 @@ class FriendLife(
         store.update { it.copy(stickers = it.stickers + new.associate { s -> s.id to today }) }
         // One ceremony at a time (the rest just appear in the book).
         val s = new.first()
-        GadgetState.log("sticker: ${s.title}")
+        GadgetState.log("ステッカー： ${s.title}")
         DayLog.event("「${s.title}」ステッカーを手に入れた", "sticker")
         if (!isQuiet() && !GadgetState.asleep.value) {
             GadgetState.react(Reaction.CELEBRATE)
@@ -2047,7 +2060,7 @@ class FriendLife(
             val also = d.happenings.filter { it.date == today && f.id in it.ids }.map { it.text }
             val text = quietAsk(FriendsBrain.friendDiaryPrompt(f, acts.distinct(), alsoToday = also)) ?: continue
             store.update { it.copy(diary = (it.diary + FriendDiaryEntry(f.id, today, text.take(1200), System.currentTimeMillis())).takeLast(200)) }
-            GadgetState.log("${f.name}'s diary written")
+            GadgetState.log("${f.name} の日記を書きました")
         }
     }
 }

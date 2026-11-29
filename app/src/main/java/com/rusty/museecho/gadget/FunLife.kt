@@ -56,7 +56,7 @@ class FunLife(
         )
         if (ok != null) {
             prefs.edit().putInt("pixel_briefed", BRIEFING_VERSION).apply()
-            GadgetState.log("briefed Pixel on what's new")
+            GadgetState.log("Pixel に近況を伝えました")
         }
     }
 
@@ -114,7 +114,7 @@ class FunLife(
 
     private suspend fun deliver(m: MailFromRusty) {
         GadgetState.mailTruckAt = System.currentTimeMillis()
-        GadgetState.log("a letter from Rusty arrived")
+        GadgetState.log("Rusty から手紙が届きました")
         delay(2_800) // the truck pulls up
         GadgetState.react(Reaction.HOP)
         GadgetState.hold(HeldItem.LETTER, "💌 あなたからの手紙", 30)

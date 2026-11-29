@@ -83,7 +83,7 @@ class GadgetRunner(
             val root = MuseApi.apiRoot(pairing.api_url_v2)
             val (vms, status) = withContext(Dispatchers.IO) { api.fetchVms(pairing.access_token, root) }
             if (status == 401) {
-                GadgetState.log("device token rejected by the API; refreshing")
+                GadgetState.log("デバイストークンが API に拒否されました。再取得します")
                 if (maybeRefresh(pairing, force = true) == null) sleep(TOKEN_RETRY_MS)
                 continue
             }
@@ -98,7 +98,7 @@ class GadgetRunner(
             if (outcome == LinkSession.Outcome.STOPPED) return
             if (outcome == LinkSession.Outcome.UNPAIRED) {
                 store.deletePairing()
-                GadgetState.log("Muse removed this device; pair it again")
+                GadgetState.log("Muse 側でこのデバイスが削除されました。もう一度ペアリングしてください")
                 continue
             }
             if (lastedMs >= HEALTHY_SESSION_MS) {
@@ -110,7 +110,7 @@ class GadgetRunner(
             }
             val delay = nextDelay()
             GadgetState.setLink(Link.RECONNECTING, "Reconnecting in ${delay / 1000}s")
-            GadgetState.log("reconnecting in ${delay / 1000}s")
+            GadgetState.log("${delay / 1000} 秒後に再接続します")
             sleep(delay)
         }
     }
@@ -148,7 +148,7 @@ class GadgetRunner(
             connector = connector,
             log = GadgetState::log,
         )
-        GadgetState.log("connecting to ${vm.name.ifEmpty { vm.id }}")
+        GadgetState.log("${vm.name.ifEmpty { vm.id }} に接続中")
         GadgetState.setLink(Link.CONNECTING, "Connecting to ${friendlyName(vm)}")
         val started = now()
         current = session
@@ -163,7 +163,7 @@ class GadgetRunner(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                GadgetState.log("session failed: ${e.javaClass.simpleName}: ${e.message}")
+                GadgetState.log("セッションに失敗： ${e.javaClass.simpleName}: ${e.message}")
                 LinkSession.Outcome.CLOSED
             } finally {
                 current = null
@@ -171,7 +171,7 @@ class GadgetRunner(
             }
         }
         val lasted = now() - (session.registeredAt ?: now())
-        GadgetState.log("session ended: ${outcome.name.lowercase()} after ${(now() - started) / 1000}s")
+        GadgetState.log("セッション終了： ${outcome.name.lowercase()}（${(now() - started) / 1000} 秒）")
         return outcome to lasted
     }
 
@@ -199,18 +199,18 @@ class GadgetRunner(
                 access_token_saved_at = now() / 1000,
             )
             store.savePairing(updated)
-            GadgetState.log("device token rotated")
+            GadgetState.log("デバイストークンを更新しました")
             return updated
         }
         if (!due) {
             // Only reporting the SDK token: nothing rejected the current
             // token, so a refusal here must never unpair the device.
-            GadgetState.log("SDK token report refresh failed (HTTP $status); keeping the pairing")
+            GadgetState.log("SDKトークンの報告の更新に失敗（HTTP $status）。ペアリングは維持します")
             return pairing
         }
         if (status == 401) {
             store.deletePairing()
-            GadgetState.log("pairing revoked; pair again")
+            GadgetState.log("ペアリングが取り消されました。もう一度ペアリングしてください")
             return null
         }
         // Transient failure: keep using the current token while it still works.

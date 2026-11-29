@@ -78,7 +78,7 @@ class ChatClient(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    GadgetState.log("chat connection: ${e.message}")
+                    GadgetState.log("チャット接続： ${e.message}")
                 } finally {
                     chatLink = null
                     feedOpen = false
@@ -119,7 +119,7 @@ class ChatClient(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                GadgetState.log("reply feed: ${e.message}")
+                GadgetState.log("返信フィード： ${e.message}")
             }
             delay(FEED_RETRY_MS)
         }

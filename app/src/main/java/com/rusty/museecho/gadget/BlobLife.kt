@@ -170,7 +170,7 @@ class BlobLife(
         if (d.name in have) return
         prefs.edit().putString("room_decor", (have + d.name).joinToString(",")).apply()
         loadRoom()
-        GadgetState.log("room: got ${d.name}")
+        GadgetState.log("部屋： ${d.name} が増えました")
         DayLog.event("部屋に ${d.label} が増えた$why", "room")
         if (Prefs(context).blobRoom && !isQuiet() && !GadgetState.asleep.value && !quietly) {
             GadgetState.react(Reaction.HOP)
@@ -238,7 +238,7 @@ class BlobLife(
         val rect = GadgetState.blobBounds[page]?.takeIf { page == 0 || page == 8 } ?: return false
         val jpeg = grab(rect, 480) ?: return false
         GadgetState.setAlbum(album.add(jpeg, caption))
-        GadgetState.log("album: $caption")
+        GadgetState.log("アルバム： $caption")
         DayLog.mark("photo", caption)
         scope.launch { hub.postAlbum(java.time.LocalDate.now().toString(), caption, jpeg) }
         return true
@@ -261,7 +261,7 @@ class BlobLife(
         val jpeg = grab(rect, 640, around = false) ?: return false
         prefs.edit().putLong("friend_shot_last", System.currentTimeMillis()).apply()
         GadgetState.setFriendAlbum(friendAlbum.add(jpeg, caption))
-        GadgetState.log("friend album: $caption")
+        GadgetState.log("友だちのアルバム： $caption")
         scope.launch { hub.postAlbum(java.time.LocalDate.now().toString(), caption, jpeg, kind = "friends") }
         return true
     }
@@ -447,7 +447,7 @@ class BlobLife(
         val at = System.currentTimeMillis()
         prefs.edit().putString("week_recap", text.take(1500)).putLong("week_recap_ms", at).apply()
         GadgetState.setWeekRecap(text.take(1500) to at)
-        GadgetState.log("weekly report written")
+        GadgetState.log("週間レポートを書きました")
         if (!isQuiet()) {
             GadgetState.show(Screen.Text("📰 今週のまとめ", text.take(1500)))
             GadgetState.say("今週のまとめができました！📰", 60)

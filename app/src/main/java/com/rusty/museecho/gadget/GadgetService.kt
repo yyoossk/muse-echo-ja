@@ -54,8 +54,6 @@ class GadgetService : Service() {
     private lateinit var runner: GadgetRunner
     private lateinit var commands: EchoCommands
     private lateinit var speaker: Speaker
-    lateinit var neural: NeuralVoice
-        private set
     private lateinit var chat: ChatClient
     private var runnerJob: Job? = null
     private var pairingJob: Job? = null
@@ -115,9 +113,7 @@ class GadgetService : Service() {
         identity = store.loadOrCreateIdentity()
         val ua = "musegadget/${BuildConfig.VERSION_NAME} (Echo Show 5; Android ${Build.VERSION.RELEASE}) museecho"
         api = MuseApi(ua, log = GadgetState::log)
-        neural = NeuralVoice(java.io.File(filesDir, "tts")) { GadgetState.log(it) }
-        speaker = Speaker(this, neural)
-        GadgetState.outputLevel = { neural.outputLevel() }
+        speaker = Speaker(this)
         timers = com.rusty.museecho.integrations.Timers(java.io.File(filesDir, "timers.json"))
         laptop = com.rusty.museecho.integrations.Laptop(this)
         roku = com.rusty.museecho.integrations.Roku(this)
@@ -239,7 +235,6 @@ class GadgetService : Service() {
                 delay(6 * 3600_000L)
             }
         }
-        scope.launch { applyVoiceLevel() }
         com.rusty.museecho.BootReceiver.scheduleKeepAlive(this)
         wakeWord = WakeWord(
             modelDir = java.io.File(getExternalFilesDir(null), WakeWord.MODEL_DIR_NAME),
@@ -254,10 +249,10 @@ class GadgetService : Service() {
         scope.launch {
             GadgetState.link.collectLatest { updateNotification() }
         }
-        GadgetState.log("gadget ${identity.nodeId} started")
+        GadgetState.log("ガジェット ${identity.nodeId} を開始しました")
         // The process died (crash, native abort) while the app was on screen: bring it back.
         if (getSharedPreferences("museecho", MODE_PRIVATE).getBoolean("ui_in_front", false) && !MainActivity.visible) {
-            GadgetState.log("reopening after an unexpected exit")
+            GadgetState.log("予期しない終了のあと、開き直しました")
             ErrorLog.scheduleRelaunch(this)
         }
     }
@@ -306,8 +301,8 @@ class GadgetService : Service() {
             runCatching {
                 file.copyTo(java.io.File(filesDir, name), overwrite = true)
                 file.delete()
-                GadgetState.log("imported $name")
-            }.onFailure { GadgetState.log("couldn't import $name: ${it.message}") }
+                GadgetState.log("$name を読み込みました")
+            }.onFailure { GadgetState.log("$name を読み込めませんでした： ${it.message}") }
         }
     }
 
@@ -330,7 +325,7 @@ class GadgetService : Service() {
             val quiet = QuietHours.isQuiet(prefs)
             if (quiet != GadgetState.quiet.value) {
                 GadgetState.setQuiet(quiet)
-                GadgetState.log(if (quiet) "quiet hours started" else "quiet hours ended")
+                GadgetState.log(if (quiet) "おやすみ時間を開始しました" else "おやすみ時間を終了しました")
                 if (!quiet) briefPending = true
                 applyWakeWord()
             } else if (prefs.wakeWordEnabled && !quiet && !wakeWord.listening && micAllowed() &&
@@ -364,7 +359,7 @@ class GadgetService : Service() {
         }
         Prefs(this).stillUntil = until
         GadgetState.setStillUntil(until)
-        GadgetState.log(if (until == 0L) "moving again" else "holding still" + if (minutes > 0) " for $minutes min" else "")
+        GadgetState.log(if (until == 0L) "動きを再開しました" else "静止しています" + if (minutes > 0) "（あと $minutes 分）" else "")
     }
 
     fun healthReport() = runCatching { commands.healthReport() }.getOrNull()
@@ -385,53 +380,9 @@ class GadgetService : Service() {
 
     fun isQuietNow() = QuietHours.isQuiet(Prefs(this))
 
-    /** Load the chosen neural voice (downloading it the first time), or go back to the system voice. */
-    suspend fun applyVoiceLevel(): String? {
-        val choice = Prefs(this).voiceLevel
-        val level = NeuralVoice.Level.entries.firstOrNull { it.name == choice }
-        if (level == null) {
-            neural.release()
-            return null
-        }
-        return neural.use(level)
-    }
-
-    fun setVoiceLevel(choice: String) {
-        Prefs(this).voiceLevel = choice
-        scope.launch { applyVoiceLevel() }
-    }
-
-    /** Can the recogniser spot [phrase]? Synthesizes it silently and listens to the result. */
-    suspend fun testWakePhrase(phrase: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-        if (!neural.ready) return@withContext "このテストには内蔵の声（音声品質）が必要です"
-        val target = phrase.lowercase().split(Regex("[^\\p{L}']+")).filter { it.isNotBlank() }.joinToString(" ")
-        val pcm = neural.synthesize16k(target) ?: return@withContext "フレーズを合成できませんでした"
-        val (heard, conf) = runCatching { wakeWord.recogniseWithConfidence(target, pcm) }.getOrElse { return@withContext "テストに失敗: ${it.message}" }
-        val need = Prefs(this@GadgetService).wakeSensitivity.minConf
-        GadgetState.log("wake phrase test \"$target\": heard \"$heard\" (%.0f%% sure, needs %.0f%%)".format(100 * (conf ?: 0.0), 100 * need))
-        if (heard.contains(target) && (conf ?: 0.0) >= need) "「$target」を認識しました ✓（確信度 %.0f%%）".format(100 * (conf ?: 0.0))
-        else if (heard.contains(target)) "聞き取れましたが確信度 %.0f%%（必要 %.0f%%）: 「バランス」か「積極的」に変えるか、はっきり言ってみてください".format(100 * (conf ?: 0.0), 100 * need)
-        else
-            "「$target」ではなく「${heard.ifEmpty { "（無音）" }}」と聞き取りました: 音声モデルの語彙に無い単語かもしれません"
-    }
-
     fun setWakeSensitivity(s: WakeWord.Sensitivity) {
         Prefs(this).wakeSensitivity = s
         applyWakeWord()
-    }
-
-    /** Silent speed check of the current neural voice: "1.8x real time" etc. */
-    suspend fun voiceSpeedTest(): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-        if (!neural.ready) return@withContext "先に内蔵の声を選んでください"
-        val x = neural.speedTest("Good morning! It's seventy five degrees and overcast, with a high of eighty five today.")
-            ?: return@withContext "速度テストに失敗しました"
-        val verdict = when {
-            x >= 1.3 -> "速い: すぐ話し始め、間が空きません"
-            x >= 0.9 -> "ついてこられる: 話し始めまで少し待ちます"
-            x >= 0.6 -> "少し遅い: 待ちが長く、時々間が空きます"
-            else -> "この Echo には遅すぎます: 待ちが長く間が空きます"
-        }
-        "実時間の %.1f 倍（%s）".format(x, verdict).also { GadgetState.log("voice speed: $it") }
     }
 
     /** Make Rusty's phone ring (through echo-hub to the Puff app). What happened, in a few words. */
@@ -442,7 +393,7 @@ class GadgetService : Service() {
             true -> "スマホを鳴らしています！📱"
             false -> "スマホに鳴らすよう頼みましたが、Puff アプリが最近チェックインしていません 🤔"
         }
-        GadgetState.log("find my phone: ${listening ?: "hub unreachable"}")
+        GadgetState.log("スマホを探す： ${listening ?: "ハブに届きません"}")
         GadgetState.react(if (listening == true) Reaction.HOP else Reaction.SHAKE)
         GadgetState.say(said, 20)
         return said
@@ -457,7 +408,7 @@ class GadgetService : Service() {
         // Only while speaking, and not when the Echo itself is saying "stop".
         if (!GadgetState.speaking.value) return
         if (Regex("\\bstop\\b", RegexOption.IGNORE_CASE).containsMatchIn(speaker.current) || "ストップ" in speaker.current) return
-        GadgetState.log("heard \"stop\"")
+        GadgetState.log("「止めて」を聞き取りました")
         speaker.stop()
         GadgetState.setFollowUp(false)
     }
@@ -489,7 +440,7 @@ class GadgetService : Service() {
             val status = hub.status()
             GadgetState.setServer(status)
             if (status != null && lastOverall != null && status.overall != lastOverall) {
-                GadgetState.log("server is ${status.overall}")
+                GadgetState.log("サーバーの状態： ${status.overall}")
             }
             lastOverall = status?.overall
             delay(60_000)
@@ -504,7 +455,7 @@ class GadgetService : Service() {
         }
         return if (latest.versionCode > BuildConfig.VERSION_CODE) {
             GadgetState.setUpdate(latest)
-            GadgetState.log("update available: ${latest.versionName}")
+            GadgetState.log("アップデートがあります： ${latest.versionName}")
             "バージョン ${latest.versionName} があります: ${latest.notes}"
         } else {
             GadgetState.setUpdate(null)
@@ -548,7 +499,7 @@ class GadgetService : Service() {
         while (true) {
             val rang = timers.tick()
             if (rang.isNotEmpty()) {
-                GadgetState.log("ringing: ${rang.joinToString { it.label }}")
+                GadgetState.log("鳴っています： ${rang.joinToString { it.label }}")
                 bringToFront(force = true)
                 DayLog.timerRang()
                 val quiet = QuietHours.isQuiet(Prefs(this))
@@ -605,7 +556,7 @@ class GadgetService : Service() {
         java.io.File(drop, "laptop_token").takeIf { it.isFile }?.let {
             laptop.token = it.readText().trim()
             it.delete()
-            GadgetState.log("imported laptop_token")
+            GadgetState.log("laptop_token を読み込みました")
         }
         java.io.File(drop, "laptop_host").takeIf { it.isFile }?.let {
             laptop.host = it.readText().trim()
@@ -627,7 +578,7 @@ class GadgetService : Service() {
     fun unpair() {
         store.deletePairing()
         runner.poke()
-        GadgetState.log("pairing removed on this device")
+        GadgetState.log("このデバイスのペアリングを解除しました")
     }
 
     fun reconnect() = runner.poke()
@@ -648,7 +599,7 @@ class GadgetService : Service() {
         }.orEmpty()
         GadgetState.setHeard(heard)
         val answer = offline.answer(heard)
-        GadgetState.log("offline: answered locally")
+        GadgetState.log("オフライン： この場で答えました")
         history.add(com.rusty.museecho.integrations.Exchange(System.currentTimeMillis(), heard, answer, "Offline"))
         deliver(ChatFeed.Reply("offline-${System.currentTimeMillis()}", ChatFeed.Origin.THIS_DEVICE, null, answer,
             emptyList(), true, null, null), source = "Offline", wakeScreen = false)
@@ -699,8 +650,8 @@ class GadgetService : Service() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                errors.add("chat failed: ${e.message}")
-                GadgetState.log("chat failed: ${e.message}")
+                errors.add("チャットに失敗： ${e.message}")
+                GadgetState.log("チャットに失敗： ${e.message}")
                 if (label == null && (text != null || wav != null)) {
                     // Lost Muse mid-turn: fall back to what the Echo can do itself.
                     offlineTurn(text, wav)
@@ -727,7 +678,7 @@ class GadgetService : Service() {
     private fun refreshAgendaAfter(since: Long) = scope.launch {
         delay(25_000)
         if (agenda.value.value.updatedMs >= since) return@launch
-        GadgetState.log("calendar changed by voice; refreshing the agenda")
+        GadgetState.log("音声でカレンダーが変わりました。予定を更新します")
         quietAskImpl(AGENDA_PROMPT, waitForCalm = false)
     }
 
@@ -800,7 +751,7 @@ class GadgetService : Service() {
         }
         // Don't talk over someone mid-sentence or mid-turn.
         if (GadgetState.talk.value == Talk.LISTENING || turnJob?.isActive == true) return
-        GadgetState.log("message from ${reply.origin.name.lowercase().replace('_', ' ')}")
+        GadgetState.log("${reply.origin.name.lowercase().replace('_', ' ')} からのメッセージ")
         GadgetState.setHeard("")
         history.add(com.rusty.museecho.integrations.Exchange(System.currentTimeMillis(), reply.prompt.orEmpty(), reply.text, source))
         if (!QuietHours.isQuiet(prefs)) softChime()
@@ -985,7 +936,7 @@ class GadgetService : Service() {
                     val quiet = QuietHours.isQuiet(prefs)
                     val worth = fresh.filter { !quiet || it.severity.equals("Extreme", true) }
                     if (worth.isNotEmpty()) {
-                        GadgetState.log("weather alert: ${worth.joinToString { it.event }}")
+                        GadgetState.log("気象警報： ${worth.joinToString { it.event }}")
                         GadgetState.react(Reaction.STARTLE)
                         if (prefs.speakReplies && GadgetState.talk.value == Talk.IDLE && !GadgetState.speaking.value) {
                             speaker.speak("天気警報。" + worth.joinToString("。") { alertSpoken(it) })
@@ -1019,7 +970,7 @@ class GadgetService : Service() {
                 val at = BlobBrain.minutesOfDay(r.time) ?: return@forEach
                 val key = "$today ${r.time} ${r.text}"
                 if (nowMin in at..at + 5 && shown.add(key)) {
-                    GadgetState.log("reminder due")
+                    GadgetState.log("リマインダーの時間です")
                     GadgetState.react(Reaction.NUDGE)
                     GadgetState.say("リマインダー: ${r.text}", 300)
                     if (!QuietHours.isQuiet(Prefs(this))) softChime()
@@ -1162,7 +1113,7 @@ class GadgetService : Service() {
             quickSets.set(period, list)
             done += "quick_sets.$period"
         }
-        if (done.isNotEmpty()) GadgetState.log("settings from the laptop: ${done.joinToString()}")
+        if (done.isNotEmpty()) GadgetState.log("ノートPCからの設定： ${done.joinToString()}")
         return done
     }
 
@@ -1190,7 +1141,7 @@ class GadgetService : Service() {
             val preview = text.replace(Regex("\\s+"), " ").take(120)
             laptop.command("DISPLAY_MESSAGE", stringArg = "From ${GadgetState.museName.value} (copied to the clipboard): $preview" +
                 if (text.length > 120) "…" else "")
-            GadgetState.log("sent a reply to the laptop")
+            GadgetState.log("ノートPCに返信を送りました")
         }
         return ok
     }
@@ -1205,7 +1156,7 @@ class GadgetService : Service() {
                 if (!r.enabled || r.time != hhmm) continue
                 if (r.days.isNotEmpty() && now.dayOfWeek.name !in r.days) continue
                 if (!ran.add("${now.toLocalDate()} ${r.id} $hhmm")) continue
-                GadgetState.log("routine: ${r.label}")
+                GadgetState.log("ルーティン： ${r.label}")
                 bringToFront(force = false)
                 talk(r.prompt, null, label = "⏰ ${r.label}")
             }
@@ -1306,7 +1257,7 @@ class GadgetService : Service() {
         val until = if (hours <= 0) 0L else System.currentTimeMillis() + hours.coerceAtMost(24) * 3_600_000L
         Prefs(this).guestUntil = until
         GadgetState.setGuestUntil(until)
-        GadgetState.log(if (until == 0L) "guest mode off" else "guest mode on for $hours h")
+        GadgetState.log(if (until == 0L) "ゲストモードをオフにしました" else "ゲストモードをオンにしました（$hours 時間）")
     }
 
     /** The blob acts out the quick action you tapped. */
@@ -1376,7 +1327,7 @@ class GadgetService : Service() {
         if (GadgetState.tuckedIn.value || GadgetState.asleep.value || GadgetState.ringing.value ||
             GadgetState.talk.value == Talk.LISTENING || GadgetState.talk.value == Talk.SENDING || GadgetState.speaking.value
         ) return
-        GadgetState.log("room sense: dark at night, going to sleep")
+        GadgetState.log("部屋の様子： 夜で暗くなったので眠ります")
         DayLog.event("the lights went off, so I went to sleep", "sleep")
         goodnight()
     }
@@ -1398,7 +1349,7 @@ class GadgetService : Service() {
         val endMs = java.time.LocalDate.now().atTime(end).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         if (endMs <= System.currentTimeMillis()) return
         p.quietSkipUntil = endMs
-        GadgetState.log("room sense: lights on before quiet hours end, the morning starts now")
+        GadgetState.log("部屋の様子： おやすみ時間の終わり前に明かりがついたので、朝を始めます")
     }
 
     private fun onLightsOn() {
@@ -1406,7 +1357,7 @@ class GadgetService : Service() {
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
         morningStartsEarly()
         if (hour !in 5..11 || !(GadgetState.tuckedIn.value || GadgetState.asleep.value)) return
-        GadgetState.log("room sense: lights on in the morning, waking up")
+        GadgetState.log("部屋の様子： 朝に明かりがついたので起きます")
         DayLog.event("the lights came on and I woke up", "wake")
         GadgetState.setTuckedIn(false)
         GadgetState.setDim(null)
@@ -1457,10 +1408,10 @@ class GadgetService : Service() {
             job.await()?.trim()?.takeIf { it.isNotEmpty() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             if (!job.isCancelled) throw e
-            GadgetState.log("background ask gave way")
+            GadgetState.log("バックグラウンドの質問を中断しました")
             null
         } catch (e: Exception) {
-            GadgetState.log("background ask failed: ${e.message}")
+            GadgetState.log("バックグラウンドの質問に失敗： ${e.message}")
             null
         }
     }
@@ -1488,7 +1439,7 @@ class GadgetService : Service() {
         val text = quietAskImpl(DayWriting.diaryPrompt(DayLog.today(), w, GadgetState.blobName.value), waitForCalm) ?: return false
         if (java.time.LocalDate.now().toString() != today) return false
         GadgetState.setDiary(diary.add(DiaryEntry(today, text.take(1500), System.currentTimeMillis())))
-        GadgetState.log("diary written")
+        GadgetState.log("日記を書きました")
         scope.launch { postJournalOnce() }
         return true
     }
@@ -1512,7 +1463,7 @@ class GadgetService : Service() {
                     if (triedFor != key) { triedFor = key; tries = 0 }
                     if (tries < 4) {
                         tries++
-                        GadgetState.log("filling in today's agenda")
+                        GadgetState.log("今日の予定を埋めています")
                         quietAskImpl(AGENDA_PROMPT, waitForCalm = false)
                     }
                 }
@@ -1552,7 +1503,7 @@ class GadgetService : Service() {
         val past = runCatching { kotlinx.serialization.json.Json.decodeFromString(ser, p.thingHistoryJson ?: "[]") }.getOrDefault(emptyList())
         p.thingHistoryJson = kotlinx.serialization.json.Json.encodeToString(ser, (past + t).takeLast(30))
         GadgetState.setDailyThing(t)
-        GadgetState.log("thing of the day: ${t.title}")
+        GadgetState.log("今日のお題： ${t.title}")
         // Shown off for a few minutes when it arrives.
         if (!GadgetState.asleep.value) {
             GadgetState.react(Reaction.HOP)
@@ -1597,7 +1548,7 @@ class GadgetService : Service() {
     fun askNow(what: String) {
         scope.launch {
             val ok = if (what == "diary") diaryNow(waitForCalm = false) else thingNow(waitForCalm = false)
-            GadgetState.log("asked from the laptop for the $what: ${if (ok) "done" else "no answer"}")
+            GadgetState.log("ノートPCからの $what の依頼： ${if (ok) "完了" else "応答なし"}")
         }
     }
 
@@ -1717,7 +1668,7 @@ class GadgetService : Service() {
 
     private fun onVisitor(name: String) {
         val nice = name.substringBefore('.').replace('-', ' ').takeIf { it.isNotBlank() && !it.first().isDigit() }.orEmpty()
-        GadgetState.log("visitor on the Wi-Fi${if (nice.isNotEmpty()) ": $nice" else ""}")
+        GadgetState.log("Wi-Fi に訪問者${if (nice.isNotEmpty()) "： $nice" else ""}")
         DayLog.event("a visitor's phone joined the Wi-Fi", "visitor")
         if (isQuietNow() || GadgetState.guestMode()) return
         GadgetState.react(Reaction.WAVE)
@@ -1733,12 +1684,12 @@ class GadgetService : Service() {
             GadgetState.setMood(Mood.NEUTRAL, 0)
             // Short trips (and not knowing how long) don't get the fuss.
             if (away == null || away < 20 * 60_000L) return
-            GadgetState.log("phone is home (out ${DayWriting.awayFor(away)})")
+            GadgetState.log("スマホが帰宅しました（外出 ${DayWriting.awayFor(away)}）")
             GadgetState.react(Reaction.HOP)
             GadgetState.setMood(Mood.HAPPY, 120)
             GadgetState.say("おかえり！🏠 ${DayWriting.awayFor(away)}出かけていました。", 90)
         } else {
-            GadgetState.log("phone left")
+            GadgetState.log("スマホが出かけました")
             DayLog.event("you went out", "left")
             GadgetState.react(Reaction.WAVE)
             GadgetState.say("バイバイ！👋 またね。", 60)
@@ -1768,7 +1719,7 @@ class GadgetService : Service() {
                     p.desktopColorsJson = kotlinx.serialization.json.JsonObject(d.colors.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }).toString()
                     GadgetState.setDesktopColors(d.colors)
                     p.desktopUpdatedMs = stamp
-                    GadgetState.log("laptop desktop colours updated")
+                    GadgetState.log("ノートPCのデスクトップの色を更新しました")
                 }
             }
             delay(2 * 60_000L)
@@ -1878,7 +1829,7 @@ class GadgetService : Service() {
                     if (darkSince == 0L) darkSince = now
                     if (wasDark != true && now - darkSince >= 60_000) {
                         GadgetState.setRoomDark(true)
-                        GadgetState.log("room went dark (%.0f lux)".format(lux))
+                        GadgetState.log("部屋が暗くなりました（%.0f ルクス）".format(lux))
                         DayLog.mark("lights_off")
                         noteLightsOff()
                         onRoomDark()
@@ -1890,7 +1841,7 @@ class GadgetService : Service() {
                     if (lux > LIGHT_LUX && wasDark != false) {
                         GadgetState.setRoomDark(false)
                         if (wasDark == true) {
-                            GadgetState.log("lights came on (%.0f lux)".format(lux))
+                            GadgetState.log("明かりがつきました（%.0f ルクス）".format(lux))
                             DayLog.mark("lights_on")
                             onLightsOn()
                         }
@@ -1909,7 +1860,7 @@ class GadgetService : Service() {
             if (GadgetState.lux < 0f && last >= 0f && System.currentTimeMillis() - prefs.getLong("last_lux_at", 0L) < 12 * 3600_000L) {
                 GadgetState.lux = last
                 if (last > LIGHT_LUX && litSince == 0L) litSince = System.currentTimeMillis()
-                GadgetState.log("light sensor: starting from the last reading (%.0f lux)".format(last))
+                GadgetState.log("光センサー： 前回の値（%.0f ルクス）から開始します".format(last))
             }
         }
     }
@@ -1927,11 +1878,11 @@ class GadgetService : Service() {
     private fun onWake() {
         // Its own voice trailing off can sound like the phrase: ignore wakes right after speaking.
         if (System.currentTimeMillis() - GadgetState.speechEndedAt < WAKE_GRACE_MS) {
-            GadgetState.log("wake word ignored (just finished speaking)")
+            GadgetState.log("ウェイクワードを無視しました（話し終えた直後）")
             wakeWord.resume()
             return
         }
-        GadgetState.log("wake word heard")
+        GadgetState.log("ウェイクワードを聞き取りました")
         bringToFront(force = true)
         if (briefPending && Prefs(this).morningBrief && GadgetState.link.value == Link.CONNECTED) {
             briefPending = false
@@ -1957,7 +1908,7 @@ class GadgetService : Service() {
         }
         if (!micAllowed()) return "ウェイクワードにはマイクの許可が必要です"
         val error = wakeWord.start(prefs.wakePhrase, prefs.wakeSensitivity)
-        if (error != null) GadgetState.log("wake word: $error")
+        if (error != null) GadgetState.log("ウェイクワード： $error")
         return error
     }
 
@@ -1991,7 +1942,7 @@ class GadgetService : Service() {
                     GadgetState.setBle(BlePairing.ADVERTISING, "Muse アプリを待っています")
                 }
             },
-            log = { GadgetState.log("ble: $it") },
+            log = { GadgetState.log("BLE： $it") },
         )
         controller = SetupController(
             pairing = pairing,
@@ -2008,7 +1959,7 @@ class GadgetService : Service() {
                     runner.poke()
                 }
             },
-            log = { GadgetState.log("setup: $it") },
+            log = { GadgetState.log("セットアップ： $it") },
         )
         server.failure = { why ->
             GadgetState.setBle(BlePairing.UNSUPPORTED, "Bluetooth: $why")
@@ -2018,7 +1969,7 @@ class GadgetService : Service() {
             is BleSetupServer.StartResult.Unsupported -> {
                 controller.stop()
                 GadgetState.setBle(BlePairing.UNSUPPORTED, result.why)
-                GadgetState.log("pairing unavailable: ${result.why}")
+                GadgetState.log("ペアリングできません： ${result.why}")
                 return
             }
             BleSetupServer.StartResult.Ok -> Unit
@@ -2051,7 +2002,7 @@ class GadgetService : Service() {
         val apiUrlV2 = credentials.apiUrlV2.takeIf { it.startsWith("https://") } ?: ""
         val (vms, status) = api.fetchVms(credentials.accessToken, MuseApi.apiRoot(apiUrlV2))
         if (vms.isEmpty()) {
-            GadgetState.log("device token check failed (HTTP $status, 0 VMs)")
+            GadgetState.log("デバイストークンの確認に失敗（HTTP $status、VM 0台）")
             throw SetupController.ProvisionFailed("auth_failed")
         }
         val record = PairingRecord(
@@ -2114,7 +2065,7 @@ class GadgetService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }.isSuccess
         if (started) foregroundStarted = true
-        else GadgetState.log("foreground start failed: ${typed.exceptionOrNull()?.message}")
+        else GadgetState.log("前面サービスの開始に失敗： ${typed.exceptionOrNull()?.message}")
     }
 
     private fun updateNotification() {
@@ -2523,7 +2474,7 @@ class Prefs(context: Context) {
             .getOrDefault(WakeWord.Sensitivity.HIGH)
         set(v) = prefs.edit().putString("wake_sensitivity", v.name).apply()
 
-    /** "SYSTEM" for the installed TTS engine, or a [NeuralVoice.Level] name. */
+    /** Legacy leftover from the removed in-app voice choice; always "SYSTEM" now. Kept so old settings files still parse. */
     var voiceLevel: String
         get() = prefs.getString("voice_level", null) ?: "SYSTEM"
         set(v) = prefs.edit().putString("voice_level", v).apply()

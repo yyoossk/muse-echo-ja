@@ -18,6 +18,9 @@ class OfflineAssistant(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     fun answer(raw: String): String {
+        // Japanese transcripts (Vosk JA writes its words space-separated) and
+        // typed Japanese go down the Japanese path; everything else is English.
+        if (raw.any { it in 'ぁ'..'ヿ' || it in '一'..'鿿' }) return answerJa(raw)
         val t = normalise(raw)
         return when {
             t.isBlank() -> "聞き取れませんでした。"
@@ -57,6 +60,10 @@ class OfflineAssistant(
             Regex("""\balarms?\b""").containsMatchIn(t) -> "alarm"
             else -> "timer"
         }
+        return cancelKind(kind)
+    }
+
+    private fun cancelKind(kind: String): String {
         val n = timers.cancel("all", kind)
         if (timers.ringing.value.isNotEmpty()) timers.dismiss()
         val kindJa = if (kind == "alarm") "アラーム" else "タイマー"
@@ -72,6 +79,49 @@ class OfflineAssistant(
     private fun weatherLine(): String {
         val w = weather() ?: return "今は天気の情報がありません。"
         return "今は ${com.rusty.museecho.integrations.Weather.toC(w.tempF)} 度、${com.rusty.museecho.integrations.Weather.summaryJa(w.summary)}です。最高 ${com.rusty.museecho.integrations.Weather.toC(w.highF)} 度、最低 ${com.rusty.museecho.integrations.Weather.toC(w.lowF)} 度です。"
+    }
+
+    // -- Japanese ---------------------------------------------------------------------------
+
+    /**
+     * The same command set for Japanese input. Vosk JA separates its words
+     * with spaces ("タイマー 5 分") and typed Japanese has none, so matching
+     * runs on the compacted text; numbers may be digits or kanji numerals.
+     */
+    private fun answerJa(raw: String): String {
+        val t = normaliseJa(raw)
+        val stop = t.contains("止めて") || t.contains("止める") || t.contains("キャンセル") ||
+            t.contains("消して") || t.contains("取り消し")
+        return when {
+            t.isBlank() -> "聞き取れませんでした。"
+            stop && (t.contains("アラーム") || t.contains("目覚まし")) -> cancelKind("alarm")
+            stop && (t.contains("タイマー") || timers.ringing.value.isNotEmpty()) -> cancelKind("timer")
+            t.contains("タイマー") && (t.contains("あと") || t.contains("残り")) -> left()
+            t.contains("アラーム") || t.contains("目覚まし") || t.contains("起こして") -> alarmJa(t)
+            t.contains("タイマー") || (durationJa(t) != null && (t.contains("かけて") || t.contains("セット"))) -> timerJa(t)
+            t.contains("何日") || t.contains("日付") || t.contains("曜日") ->
+                "${SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(Date(now()))}です。"
+            t.contains("何時") ->
+                "${SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date(now()))}です。"
+            t.contains("天気") || t.contains("気温") || t.contains("雨") -> weatherLine()
+            else -> "今は ${name()} に届きません。オフラインではタイマーとアラームの設定、時刻と天気の確認ができます。"
+        }
+    }
+
+    private fun timerJa(t: String): String {
+        val ms = durationJa(t) ?: return "タイマーはどのくらいの長さにしますか？"
+        return runCatching { timers.addTimer(ms, "") }.fold(
+            onSuccess = { "${Timers.formatDuration(ms)}のタイマーをセットしました。" },
+            onFailure = { it.message ?: "そのタイマーをセットできませんでした。" },
+        )
+    }
+
+    private fun alarmJa(t: String): String {
+        val time = clockJa(t) ?: return "アラームは何時にしますか？"
+        return runCatching { timers.addAlarm(time, "アラーム", emptyList()) }.fold(
+            onSuccess = { a -> "${SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date(a.dueAtMs))} にアラームをセットしました。" },
+            onFailure = { it.message ?: "そのアラームをセットできませんでした。" },
+        )
     }
 
     companion object {
@@ -90,6 +140,70 @@ class OfflineAssistant(
 
         fun normalise(s: String) = s.lowercase(Locale.US).replace(Regex("""[^a-z0-9: ]"""), " ")
             .replace(Regex("""\s+"""), " ").trim()
+
+        /** Compact Japanese for matching: full-width digits to ASCII, spaces and punctuation gone. */
+        fun normaliseJa(s: String): String = s
+            .map { c -> if (c in '０'..'９') '0' + (c - '０') else c }.joinToString("")
+            .replace(Regex("""[\s、。？！・「」『』:：]"""), "")
+
+        private const val KANJI_NUM = "一二三四五六七八九十百"
+
+        /** 一, 十五, 二十五, 三百五… -> Int; null when [s] isn't a kanji numeral. */
+        fun kanjiNumber(s: String): Int? {
+            if (s.isEmpty()) return null
+            val digits = mapOf('一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
+            var section = 0
+            var current = 0
+            var used = false
+            for (c in s) {
+                when {
+                    c in digits -> { current = digits.getValue(c); used = true }
+                    c == '十' -> { section += (if (current == 0) 1 else current) * 10; current = 0; used = true }
+                    c == '百' -> { section += (if (current == 0) 1 else current) * 100; current = 0; used = true }
+                    else -> return null
+                }
+            }
+            return if (used) section + current else null
+        }
+
+        private fun jaNumber(s: String): Int? = s.toIntOrNull() ?: kanjiNumber(s)
+
+        /** Total of every "<number>秒/分/時間" in compact Japanese [t], plus "1時間半". */
+        fun durationJa(t: String): Long? {
+            var ms = 0L
+            var found = false
+            val re = Regex("""(\d+|[$KANJI_NUM]+)(時間|秒|分)""")
+            for (m in re.findAll(t)) {
+                val n = jaNumber(m.groupValues[1]) ?: continue
+                val factor = when (m.groupValues[2]) {
+                    "秒" -> 1_000L
+                    "分" -> 60_000L
+                    else -> 3_600_000L
+                }
+                ms += n * factor
+                found = true
+                // "1時間半": a 半 right after 時間 adds thirty minutes.
+                if (m.groupValues[2] == "時間" && t.getOrNull(m.range.last + 1) == '半') ms += 30 * 60_000L
+            }
+            return if (found && ms > 0) ms else null
+        }
+
+        /** "7時30分", "七時半", "午後6時", "午前6時45分" -> 24-hour "H:mm" Timers.addAlarm understands. */
+        fun clockJa(t: String): String? {
+            val m = Regex("""(午前|午後)?(\d+|[$KANJI_NUM]+)時(?:(\d+|[$KANJI_NUM]+)分|(半))?""").find(t) ?: return null
+            var hour = jaNumber(m.groupValues[2]) ?: return null
+            val minute = when {
+                m.groupValues[4] == "半" -> 30
+                m.groupValues[3].isNotEmpty() -> jaNumber(m.groupValues[3]) ?: return null
+                else -> 0
+            }
+            when (m.groupValues[1]) {
+                "午後" -> if (hour < 12) hour += 12
+                "午前" -> if (hour == 12) hour = 0
+            }
+            if (hour !in 0..23 || minute !in 0..59) return null
+            return "%d:%02d".format(hour, minute)
+        }
 
         /** "twenty five" -> 25, "5" -> 5, "a"/"an" -> 1; reads from the start of [words]. Returns (value, words used). */
         fun number(words: List<String>): Pair<Int, Int>? {

@@ -1,6 +1,3 @@
-import java.net.URI
-import java.security.MessageDigest
-
 // Over-the-air updates need a rising versionCode: use the commit count.
 val gitCommitCount: Int = providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }
     .standardOutput.asText.get().trim().toIntOrNull() ?: 1
@@ -15,9 +12,6 @@ val buildTag: String = (project.findProperty("buildTag") as String?)
 val whatsNew: String = providers.exec { commandLine("git", "log", "-6", "--format=%s") }
     .standardOutput.asText.get().trim().lines().filter { it.isNotBlank() }
     .joinToString("\n") { "• " + it.trim() }
-
-val sherpaVersion = "1.13.8"
-val sherpaSha256 = "633c24321e06b1fe79feafa03ea16cbc0f8a286641e2da3559bac91bdb13bd96"
 
 plugins {
     alias(libs.plugins.android.application)
@@ -149,32 +143,8 @@ dependencies {
         exclude(group = "net.java.dev.jna")
     }
     implementation("${libs.jna.get()}@aar")
-    // In-app neural voices (Piper via sherpa-onnx, Apache-2.0). The AAR isn't on
-    // Maven; fetchSherpaOnnx downloads the pinned release into libs/.
-    implementation(files("libs/sherpa-onnx-$sherpaVersion.aar"))
-    // Unpacks the downloaded voice models (.tar.bz2).
-    implementation(libs.commons.compress)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
 }
-
-// The sherpa-onnx AAR (47 MB) lives outside git: fetch the pinned release once
-// and check its checksum, so a fresh clone builds without manual steps.
-val fetchSherpaOnnx by tasks.registering {
-    val target = layout.projectDirectory.file("libs/sherpa-onnx-$sherpaVersion.aar").asFile
-    outputs.file(target)
-    doLast {
-        if (target.isFile) return@doLast
-        target.parentFile.mkdirs()
-        val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaVersion/sherpa-onnx-$sherpaVersion.aar"
-        val tmp = File(target.path + ".part")
-        URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
-        val digest = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes())
-            .joinToString("") { "%02x".format(it) }
-        check(digest == sherpaSha256) { "sherpa-onnx AAR checksum mismatch: $digest" }
-        tmp.renameTo(target)
-    }
-}
-tasks.named("preBuild") { dependsOn(fetchSherpaOnnx) }
