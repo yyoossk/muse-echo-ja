@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rusty.museecho.integrations.Weather
 import com.rusty.museecho.integrations.WeatherNow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -31,15 +32,15 @@ import java.util.Locale
 
 /** How the clock sits over the photo-frame slideshow (Setup > Photo frame). */
 enum class FrameClock(val label: String, val blurb: String) {
-    CORNER("Corner card", "Time and date in a dark card, bottom left"),
-    POSTER("Poster", "A big, thin time across the middle"),
-    BANNER("Banner", "A soft band along the bottom, like a caption"),
-    GLASS("Glass", "Time, date and weather on frosted glass, bottom right"),
-    MINIMAL("Minimal", "Just a small time in the top corner"),
-    ANALOG("Analog", "A little dial in the corner"),
-    FLIP("Flip", "Split-flap cards in the corner"),
-    WORDS("Words", "\"It's half past six\" over the photo"),
-    NONE("Photos only", "No clock at all"),
+    CORNER("コーナーカード", "左下の濃いカードに時刻と日付"),
+    POSTER("ポスター", "中央に大きく細い時刻"),
+    BANNER("バナー", "下部にキャプションのような柔らかい帯"),
+    GLASS("ガラス", "右下のすりガラスに時刻・日付・天気"),
+    MINIMAL("ミニマル", "隅に小さな時刻だけ"),
+    ANALOG("アナログ", "隅に小さな文字盤"),
+    FLIP("フリップ", "隅にめくれるカード式"),
+    WORDS("言葉", "写真の上に「6時半」のように言葉で"),
+    NONE("写真のみ", "時計なし"),
     ;
 
     companion object {
@@ -53,10 +54,10 @@ private fun shadowed(size: TextUnit, weight: FontWeight = FontWeight.Light) = Te
     shadow = Shadow(Color.Black.copy(alpha = 0.65f), Offset(0f, 2f), blurRadius = 10f),
 )
 
-private val timeFmt get() = SimpleDateFormat("h:mm", Locale.US)
-private val dateFmt get() = SimpleDateFormat("EEEE, MMMM d", Locale.US)
+private val timeFmt get() = SimpleDateFormat("H:mm", Locale.JAPANESE)
+private val dateFmt get() = SimpleDateFormat("M月d日（E）", Locale.JAPANESE)
 
-private fun weatherLine(w: WeatherNow?) = w?.let { "${it.tempF}° ${it.summary}" }
+private fun weatherLine(w: WeatherNow?) = w?.let { "${Weather.toC(it.tempF)}° ${Weather.summaryJa(it.summary)}" }
 
 /**
  * The slideshow clock in [style], laid over the whole photo. [scale] shrinks it for

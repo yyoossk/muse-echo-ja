@@ -5,14 +5,14 @@ package com.rusty.museecho.ui
  * first; the rest can be reordered and hidden (Setup > Pages, or the laptop settings page).
  */
 enum class HomePage(val id: Int, val label: String) {
-    AGENDA(1, "Schedule"),
-    FORECAST(3, "Forecast"),
-    BLOB(8, "Blob"),
-    NEIGHBOURHOOD(9, "Neighbourhood"),
-    TV(4, "TV remote"),
-    LAPTOP(5, "Laptop"),
+    AGENDA(1, "予定"),
+    FORECAST(3, "天気予報"),
+    BLOB(8, "ブロブ"),
+    NEIGHBOURHOOD(9, "ご近所"),
+    TV(4, "TVリモコン"),
+    LAPTOP(5, "ノートPC"),
     SPOTIFY(7, "Spotify"),
-    HOMELAB(2, "Homelab"),
+    HOMELAB(2, "ホームラボ"),
     ;
 
     companion object {

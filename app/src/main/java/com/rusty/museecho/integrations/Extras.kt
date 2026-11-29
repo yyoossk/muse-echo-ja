@@ -23,13 +23,12 @@ class QuickActions(file: File) : JsonFileState<List<QuickAction>>(file, ListSeri
     companion object {
         const val MAX = 4
         val DEFAULTS = listOf(
-            QuickAction("Goodnight", "Goodnight routine: turn the TV off if it's on, tell me my first alarm or event " +
-                "tomorrow, and say goodnight in one short sentence."),
-            QuickAction("Movie time", "Movie time: set the Echo Show brightness to 10, switch the Roku TV to its home " +
-                "screen, and confirm in a few words."),
-            QuickAction("What's up?", "Anything I should know right now? Weather, my next event, and any problems on " +
-                "the Latitude server, in under 40 words."),
-            QuickAction("Heading out", "I'm heading out. Anything I should take or know before leaving? Under 30 words."),
+            QuickAction("おやすみ", "おやすみのルーティン: TV がついていれば消して、明日の最初のアラームか予定を教えて、" +
+                "短い一文でおやすみと言ってください。"),
+            QuickAction("映画の時間", "映画の時間: Echo Show の明るさを 10 にして、Roku TV をホーム画面に切り替えて、" +
+                "短く確認してください。"),
+            QuickAction("何かある？", "今知っておくべきことはありますか？天気、次の予定、Latitude サーバーの問題を短く教えてください。"),
+            QuickAction("出かける", "出かけます。出かける前に持つものや知っておくことはありますか？短く教えてください。"),
         )
     }
 }

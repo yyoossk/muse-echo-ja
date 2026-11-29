@@ -58,11 +58,11 @@ internal fun TvRemotePage(actions: UiActions) {
     var apps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var status by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { apps = actions.tvApps() }
-    fun key(k: String) = scope.launch { if (!actions.tvKey(k)) status = "The TV didn't answer" else status = "" }
+    fun key(k: String) = scope.launch { if (!actions.tvKey(k)) status = "TVが応答しません" else status = "" }
 
     Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 64.dp, bottom = 84.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("TV remote", color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+            Text("TVリモコン", color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
             if (status.isNotEmpty()) Text("   $status", color = Palette.coral, fontSize = 14.sp)
         }
         Spacer(Modifier.height(10.dp))
@@ -79,8 +79,8 @@ internal fun TvRemotePage(actions: UiActions) {
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Key("↩ Back", wide = 82.dp, fontSize = 15) { key("Back") }
-                    Key("⌂ Home", wide = 82.dp, fontSize = 15) { key("Home") }
+                    Key("↩ 戻る", wide = 82.dp, fontSize = 15) { key("Back") }
+                    Key("⌂ ホーム", wide = 82.dp, fontSize = 15) { key("Home") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Key("⏪") { key("Rev") }
@@ -92,20 +92,20 @@ internal fun TvRemotePage(actions: UiActions) {
                     Key("🔇") { key("VolumeMute") }
                     Key("🔊") { key("VolumeUp") }
                 }
-                Key("Power", wide = 172.dp, size = 42.dp, color = Palette.coral.copy(alpha = 0.35f), fontSize = 15) { key("Power") }
+                Key("電源", wide = 172.dp, size = 42.dp, color = Palette.coral.copy(alpha = 0.35f), fontSize = 15) { key("Power") }
             }
             // The TV's apps.
             Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                Text("Apps", color = Palette.muted, fontSize = 13.sp)
+                Text("アプリ", color = Palette.muted, fontSize = 13.sp)
                 val list = apps
                 when {
-                    list == null -> Text("Finding the TV…", color = Palette.muted, fontSize = 14.sp)
-                    list.isEmpty() -> Text("Couldn't reach the TV. It may be fully off; try Power.", color = Palette.coral, fontSize = 14.sp)
+                    list == null -> Text("TVを探しています…", color = Palette.muted, fontSize = 14.sp)
+                    list.isEmpty() -> Text("TVに接続できません。電源が切れているかも。電源ボタンを試して。", color = Palette.coral, fontSize = 14.sp)
                     else -> FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         list.take(16).forEach { (id, name) ->
                             Text(name, color = Palette.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.glass(RoundedCornerShape(50))
-                                    .clickable { scope.launch { if (!actions.tvLaunch(id)) status = "Couldn't open $name" } }
+                                    .clickable { scope.launch { if (!actions.tvLaunch(id)) status = "$name を開けませんでした" } }
                                     .padding(horizontal = 12.dp, vertical = 7.dp))
                         }
                     }
@@ -129,9 +129,9 @@ internal fun LaptopPage(actions: UiActions) {
     }
     Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 64.dp, bottom = 84.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Laptop", color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+            Text("ノートPC", color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
             val s = st
-            Text(if (s == null) "   not reachable" else "   " + listOfNotNull(s.batteryPercent?.let { "$it%" + if (s.charging) " ⚡" else "" },
+            Text(if (s == null) "   接続できません" else "   " + listOfNotNull(s.batteryPercent?.let { "$it%" + if (s.charging) " ⚡" else "" },
                 if (s.playing && s.track.isNotBlank()) "▶ ${s.track}" else null).joinToString("  ·  "),
                 color = if (s == null) Palette.coral else Palette.muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -140,35 +140,35 @@ internal fun LaptopPage(actions: UiActions) {
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Key("🔒 Lock", wide = 128.dp, fontSize = 16) { cmd("LOCK", "Locked") }
-                    Key("🌙 Sleep", wide = 128.dp, fontSize = 16) { cmd("SLEEP", "Going to sleep") }
+                    Key("🔒 ロック", wide = 128.dp, fontSize = 16) { cmd("LOCK", "ロックしました") }
+                    Key("🌙 スリープ", wide = 128.dp, fontSize = 16) { cmd("SLEEP", "スリープします") }
                 }
                 val s = st
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val awake = s?.keepAwake == true
-                    Key(if (awake) "☕ Awake: on" else "☕ Keep awake", wide = 128.dp, fontSize = 15,
+                    Key(if (awake) "☕ 起きたまま: オン" else "☕ 起きたままにする", wide = 128.dp, fontSize = 15,
                         color = if (awake) Palette.violet.copy(alpha = 0.45f) else Palette.card) {
-                        cmd(if (awake) "KEEPAWAKE_OFF" else "KEEPAWAKE_ON", if (awake) "Keep-awake off" else "Keeping it awake")
+                        cmd(if (awake) "KEEPAWAKE_OFF" else "KEEPAWAKE_ON", if (awake) "起きたままをオフ" else "起きたままにしています")
                     }
                     val nl = s?.nightlight == true
-                    Key(if (nl) "🌅 Night light: on" else "🌅 Night light", wide = 128.dp, fontSize = 14,
+                    Key(if (nl) "🌅 夜間モード: オン" else "🌅 夜間モード", wide = 128.dp, fontSize = 14,
                         color = if (nl) Palette.amber.copy(alpha = 0.4f) else Palette.card) {
-                        cmd(if (nl) "NIGHTLIGHT_OFF" else "NIGHTLIGHT_ON", if (nl) "Night light off" else "Night light on")
+                        cmd(if (nl) "NIGHTLIGHT_OFF" else "NIGHTLIGHT_ON", if (nl) "夜間モード オフ" else "夜間モード オン")
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Key("☀−", wide = 70.dp, fontSize = 18) { cmd("BRIGHTNESS_DOWN", "Dimmer") }
-                    Text(s?.brightness?.let { "$it%" } ?: "Brightness", color = Palette.muted, fontSize = 14.sp,
+                    Key("☀−", wide = 70.dp, fontSize = 18) { cmd("BRIGHTNESS_DOWN", "暗くしました") }
+                    Text(s?.brightness?.let { "$it%" } ?: "明るさ", color = Palette.muted, fontSize = 14.sp,
                         modifier = Modifier.width(102.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    Key("☀+", wide = 70.dp, fontSize = 18) { cmd("BRIGHTNESS_UP", "Brighter") }
+                    Key("☀+", wide = 70.dp, fontSize = 18) { cmd("BRIGHTNESS_UP", "明るくしました") }
                 }
             }
             Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                Text("Shortcuts", color = Palette.muted, fontSize = 13.sp)
+                Text("ショートカット", color = Palette.muted, fontSize = 13.sp)
                 val list = shortcuts
                 when {
                     list == null -> ShimmerLines(3, Modifier.padding(top = 8.dp))
-                    list.isEmpty() -> Text("No shortcuts (or the laptop is away).", color = Palette.muted, fontSize = 14.sp)
+                    list.isEmpty() -> Text("ショートカットがありません（またはノートPCが離れています）。", color = Palette.muted, fontSize = 14.sp)
                     else -> FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         list.forEach { (key, label) ->
                             Text(label, color = Palette.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,

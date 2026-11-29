@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && pendingTalk) startTalking()
-        else if (!granted) GadgetState.setReply("Microphone permission is needed for push-to-talk")
+        else if (!granted) GadgetState.setReply("プッシュトゥトークにはマイクの許可が必要です")
         pendingTalk = false
     }
 
@@ -91,10 +91,10 @@ class MainActivity : ComponentActivity() {
                 // ...with a hello for the time of day.
                 val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
                 GadgetState.say(when (hour) {
-                    in 5..10 -> "Morning! ☀️"
-                    in 11..16 -> "Welcome back!"
-                    in 17..21 -> "Evening! 🌙"
-                    else -> "Hi there! 👋"
+                    in 5..10 -> "おはよう！☀️"
+                    in 11..16 -> "おかえり！"
+                    in 17..21 -> "こんばんは！🌙"
+                    else -> "こんにちは！👋"
                 }, 6)
             }
             // Night: a tap in a dark room gives the soft night light rather than the screen (back to sleep after 2 min).
@@ -297,7 +297,7 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun saveToken(token: String): String? =
-            GadgetService.instance?.saveSdkToken(token) ?: "The gadget service isn't running yet"
+            GadgetService.instance?.saveSdkToken(token) ?: "ガジェットサービスがまだ起動していません"
 
         override fun hasToken(): Boolean = GadgetService.instance?.hasSdkToken() == true
         override fun isPaired(): Boolean = GadgetService.instance?.isPaired() == true
@@ -380,17 +380,17 @@ class MainActivity : ComponentActivity() {
         override fun voiceStatus() = GadgetService.instance?.neural?.status ?: idleVoice
         override fun voiceInstalled(level: com.rusty.museecho.gadget.NeuralVoice.Level) =
             GadgetService.instance?.neural?.installed(level) == true
-        override suspend fun voiceSpeedTest() = GadgetService.instance?.voiceSpeedTest() ?: "Not running"
+        override suspend fun voiceSpeedTest() = GadgetService.instance?.voiceSpeedTest() ?: "動いていません"
         override suspend fun homelab() = GadgetService.instance?.hub?.homelab()
 
         override fun ask(prompt: String, label: String) {
             GadgetService.instance?.talk(prompt, null, label = label)
         }
 
-        override suspend fun backupNow(): String? = GadgetService.instance?.chores?.backupNow() ?: "the service isn't running"
+        override suspend fun backupNow(): String? = GadgetService.instance?.chores?.backupNow() ?: "サービスが動いていません"
 
         override fun restoreBackup(onResult: (String) -> Unit) {
-            GadgetService.instance?.restoreFromBackup(onResult) ?: onResult("the service isn't running")
+            GadgetService.instance?.restoreFromBackup(onResult) ?: onResult("サービスが動いていません")
         }
 
         override fun lastBackupMs() = GadgetService.instance?.chores?.lastBackupMs() ?: 0L
@@ -409,18 +409,18 @@ class MainActivity : ComponentActivity() {
         override suspend fun tvLaunch(id: String) = GadgetService.instance?.tvLaunch(id) ?: false
         override fun laptopAvailable() = GadgetService.instance?.laptop?.configured == true
         override suspend fun laptopShortcuts() = GadgetService.instance?.laptopShortcuts().orEmpty()
-        override suspend fun laptopShortcut(key: String) = GadgetService.instance?.laptopShortcut(key) ?: "✗ not running"
+        override suspend fun laptopShortcut(key: String) = GadgetService.instance?.laptopShortcut(key) ?: "✗ 動いていません"
         override suspend fun restartContainer(name: String) =
-            GadgetService.instance?.hub?.restartContainer(name) ?: (false to "the service isn't running")
+            GadgetService.instance?.hub?.restartContainer(name) ?: (false to "サービスが動いていません")
 
         override fun albumFile(shot: com.rusty.museecho.gadget.AlbumShot) =
             GadgetService.instance?.life?.album?.file(shot)?.takeIf { it.isFile }
 
         override suspend fun spotifySearch(q: String) =
-            GadgetService.instance?.laptop?.spotifySearch(q) ?: (emptyList<com.rusty.museecho.integrations.SpotifyItem>() to "the service isn't running")
+            GadgetService.instance?.laptop?.spotifySearch(q) ?: (emptyList<com.rusty.museecho.integrations.SpotifyItem>() to "サービスが動いていません")
         override suspend fun spotifyQueue() = GadgetService.instance?.laptop?.spotifyQueue()
         override suspend fun spotify(uri: String, queue: Boolean) =
-            GadgetService.instance?.laptop?.spotify(uri, queue) ?: (false to "the service isn't running")
+            GadgetService.instance?.laptop?.spotify(uri, queue) ?: (false to "サービスが動いていません")
         override suspend fun spotifyImage(url: String) = GadgetService.instance?.laptop?.image(url)
 
         override fun canSendToLaptop() = GadgetService.instance?.laptop?.configured == true
@@ -430,10 +430,10 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch { onResult(svc.sendToLaptop(text)) }
         }
 
-        override fun addTimer(ms: Long): String? = GadgetService.instance?.addTimerByTouch(ms) ?: "the service isn't running"
+        override fun addTimer(ms: Long): String? = GadgetService.instance?.addTimerByTouch(ms) ?: "サービスが動いていません"
 
         override fun addAlarm(time: String, days: List<String>): String? =
-            GadgetService.instance?.addAlarmByTouch(time, days) ?: "the service isn't running"
+            GadgetService.instance?.addAlarmByTouch(time, days) ?: "サービスが動いていません"
 
         override fun setGuestMode(hours: Int) {
             GadgetService.instance?.setGuestMode(hours)
@@ -441,7 +441,7 @@ class MainActivity : ComponentActivity() {
 
         override fun pinToHomeScreen(): String {
             if (!androidx.core.content.pm.ShortcutManagerCompat.isRequestPinShortcutSupported(this@MainActivity)) {
-                return "Your home-screen app doesn't support adding shortcuts; find Muse Echo in its app list instead."
+                return "ホーム画面アプリがショートカット追加に対応していません。アプリ一覧から Muse Echo を探してください。"
             }
             val info = androidx.core.content.pm.ShortcutInfoCompat.Builder(this@MainActivity, "open-museecho")
                 .setShortLabel("Muse Echo")
@@ -449,18 +449,18 @@ class MainActivity : ComponentActivity() {
                 .setIntent(android.content.Intent(this@MainActivity, MainActivity::class.java).setAction(android.content.Intent.ACTION_MAIN))
                 .build()
             androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(this@MainActivity, info, null)
-            return "Asked your home screen to add Muse Echo; confirm it there."
+            return "ホーム画面に Muse Echo の追加をお願いしました。そちらで確認してください。"
         }
 
-        override suspend fun testWakePhrase(phrase: String) = GadgetService.instance?.testWakePhrase(phrase) ?: "Not running"
+        override suspend fun testWakePhrase(phrase: String) = GadgetService.instance?.testWakePhrase(phrase) ?: "動いていません"
 
         private val emptyAgenda = kotlinx.coroutines.flow.MutableStateFlow(com.rusty.museecho.integrations.AgendaDay())
         override fun agenda() = GadgetService.instance?.agenda?.value ?: emptyAgenda
         override fun installUpdate(onResult: (String) -> Unit) {
-            GadgetService.instance?.installUpdate { m -> runOnUiThread { onResult(m) } } ?: onResult("Not running")
+            GadgetService.instance?.installUpdate { m -> runOnUiThread { onResult(m) } } ?: onResult("動いていません")
         }
 
-        override suspend fun checkForUpdate() = GadgetService.instance?.checkForUpdate() ?: "Not running"
+        override suspend fun checkForUpdate() = GadgetService.instance?.checkForUpdate() ?: "動いていません"
         override fun hubHost() = GadgetService.instance?.hub?.host ?: com.rusty.museecho.integrations.Hub.DEFAULT_HOST
         override fun setHubHost(host: String) {
             GadgetService.instance?.hub?.host = host

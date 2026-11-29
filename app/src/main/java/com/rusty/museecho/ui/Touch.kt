@@ -143,9 +143,9 @@ internal enum class Trouble { NOT_PAIRED, NO_PIXEL, NO_INTERNET }
 internal fun TroubleCard(kind: Trouble, name: String) {
     val clock = rememberIconClock()
     val (title, body) = when (kind) {
-        Trouble.NOT_PAIRED -> "Not paired with $name yet" to "Open Setup (the gear, top right) to pair. The clock, timers and pages all work meanwhile."
-        Trouble.NO_PIXEL -> "Can't reach $name right now" to "It keeps trying by itself. The clock, timers and offline answers still work."
-        Trouble.NO_INTERNET -> "No internet" to "The Wi-Fi is up but the internet isn't. Offline answers still work."
+        Trouble.NOT_PAIRED -> "まだ $name とペアリングしていません" to "右上の歯車（設定）を開いてペアリングしてください。その間も時計・タイマー・各ページは使えます。"
+        Trouble.NO_PIXEL -> "今は $name につながりません" to "自動で再接続を続けています。時計・タイマー・オフライン回答は使えます。"
+        Trouble.NO_INTERNET -> "インターネットなし" to "Wi-Fi はつながっていますが、インターネットに出られません。オフライン回答は使えます。"
     }
     Row(Modifier.padding(top = 4.dp).glass(RoundedCornerShape(16.dp)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.width(64.dp).height(48.dp)) {

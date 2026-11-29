@@ -38,14 +38,14 @@ class FriendsTest {
     @Test
     fun chatFitsThePersonality() {
         val shy = Friend("a", "Moss", personality = Personality.SHY.name)
-        assertEquals(false to "…hi. 👉👈", FriendsBrain.chat(shy, java.util.Random(1)).first())
+        assertEquals(false to "…こんにちは。👉👈", FriendsBrain.chat(shy, java.util.Random(1)).first())
         val withMemory = shy.copy(memories = listOf("the great cookie fight"))
         assertTrue((0 until 30).any { s -> FriendsBrain.chat(withMemory, java.util.Random(s.toLong())).any { "cookie fight" in it.second } })
     }
 
     @Test
     fun partyDays() {
-        assertEquals("Halloween", FriendsBrain.holiday(java.time.LocalDate.of(2026, 10, 31)))
+        assertEquals("ハロウィン", FriendsBrain.holiday(java.time.LocalDate.of(2026, 10, 31)))
         assertNull(FriendsBrain.holiday(java.time.LocalDate.of(2026, 10, 12)))
     }
 
@@ -75,8 +75,8 @@ class FriendsTest {
     fun hangoutLinesUseTheirVoice() {
         val moss = Friend("b", "Moss", personality = Personality.SHY.name)
         val pip = Friend("a", "Pip")
-        assertTrue(FriendsBrain.hangoutLine(moss, pip, "built a pillow fort").startsWith("…Pip and I built a pillow fort"))
-        assertTrue(FriendsBrain.hangoutLine(pip, moss, "had a picnic").contains("Moss and I had a picnic"))
+        assertTrue(FriendsBrain.hangoutLine(moss, pip, "クッションの砦を作った").startsWith("…Pip と クッションの砦を作った"))
+        assertTrue(FriendsBrain.hangoutLine(pip, moss, "ピクニックをした").contains("Moss と ピクニックをした"))
     }
 
     @Test
@@ -170,9 +170,9 @@ CHAPTER: Puff | Pebble made it to the top! 🎉"""
     @Test
     fun starsAndFestivals() {
         assertEquals("The Sleepy Teapot", FriendsBrain.parseConstellation("NAME: The Sleepy Teapot\nSHAPE: a teapot having a nap", "Puff", "2026-10-12")!!.name)
-        assertEquals("full moon", FriendsBrain.moonPhase(java.time.LocalDate.of(2024, 10, 17)).second)
-        assertEquals("new moon", FriendsBrain.moonPhase(java.time.LocalDate.of(2024, 10, 2)).second)
-        assertEquals("the Orionids", FriendsBrain.meteorShower(java.time.LocalDate.of(2026, 10, 21)))
+        assertEquals("満月", FriendsBrain.moonPhase(java.time.LocalDate.of(2024, 10, 17)).second)
+        assertEquals("新月", FriendsBrain.moonPhase(java.time.LocalDate.of(2024, 10, 2)).second)
+        assertEquals("オリオン座流星群", FriendsBrain.meteorShower(java.time.LocalDate.of(2026, 10, 21)))
         assertNull(FriendsBrain.meteorShower(java.time.LocalDate.of(2026, 10, 12)))
         assertEquals(FriendsBrain.Festival.FAIR, FriendsBrain.festival(java.time.LocalDate.of(2026, 10, 17), 12))
         assertEquals(FriendsBrain.Festival.FAIR, FriendsBrain.festival(java.time.LocalDate.of(2026, 10, 18), 12))
@@ -191,12 +191,12 @@ CHAPTER: Puff | Pebble made it to the top! 🎉"""
         assertEquals(30 to null, FriendsBrain.snakesMove(27, 3))
         val zone = java.time.ZoneId.systemDefault()
         val met = java.time.LocalDate.of(2026, 1, 15).atStartOfDay(zone).toInstant().toEpochMilli()
-        assertEquals("1 month", FriendsBrain.anniversary(met, java.time.LocalDate.of(2026, 2, 15)))
-        assertEquals("6 months", FriendsBrain.anniversary(met, java.time.LocalDate.of(2026, 7, 15)))
-        assertEquals("1 year", FriendsBrain.anniversary(met, java.time.LocalDate.of(2027, 1, 15)))
+        assertEquals("1か月", FriendsBrain.anniversary(met, java.time.LocalDate.of(2026, 2, 15)))
+        assertEquals("6か月", FriendsBrain.anniversary(met, java.time.LocalDate.of(2026, 7, 15)))
+        assertEquals("1年", FriendsBrain.anniversary(met, java.time.LocalDate.of(2027, 1, 15)))
         assertNull(FriendsBrain.anniversary(met, java.time.LocalDate.of(2026, 3, 15)))
         assertNull(FriendsBrain.anniversary(met, java.time.LocalDate.of(2026, 2, 16)))
-        assertEquals("Thanksgiving", FriendsBrain.holiday(java.time.LocalDate.of(2026, 11, 26)))
+        assertEquals("感謝祭", FriendsBrain.holiday(java.time.LocalDate.of(2026, 11, 26)))
         assertNull(FriendsBrain.holiday(java.time.LocalDate.of(2026, 11, 19)))
         assertEquals("🌧️", FriendsBrain.weatherDoodle("Light rain", 60))
         assertEquals(2, FriendsBrain.upgradeLevel(90))

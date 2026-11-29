@@ -614,7 +614,7 @@ object GadgetState {
     var agendaToday: () -> List<com.rusty.museecho.integrations.AgendaItem> = { emptyList() }
 
     /** The look settings the screens follow (from Prefs). */
-    data class Looks(val dayNight: Boolean = true, val ambience: Boolean = true, val userName: String = "Rusty", val weatherAccents: Boolean = true)
+    data class Looks(val dayNight: Boolean = true, val ambience: Boolean = true, val userName: String = "", val weatherAccents: Boolean = true)
     private val _looks = MutableStateFlow(Looks())
     val looks: StateFlow<Looks> = _looks.asStateFlow()
 
@@ -708,8 +708,8 @@ object GadgetState {
         _blobName.value = n
     }
 
-    /** The blob's name, or "the blob" until it has one. */
-    fun blobCalled(): String = _blobName.value.ifBlank { "the blob" }
+    /** The blob's name, or "ブロブ" until it has one. */
+    fun blobCalled(): String = _blobName.value.ifBlank { "ブロブ" }
 
     /** The same, for the start of a sentence or a title ("Puff", or "The blob" until named). */
     fun BlobCalled(): String = blobCalled().replaceFirstChar { it.uppercase() }

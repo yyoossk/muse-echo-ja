@@ -30,8 +30,8 @@ class BlobLifeTest {
         val nights = listOf(LifeMath.afterNoon(23, 10), LifeMath.afterNoon(0, 20), LifeMath.afterNoon(23, 40),
             LifeMath.afterNoon(23, 30), LifeMath.afterNoon(2, 0))
         assertNull(LifeMath.usualBedtime(nights.take(4)))
-        assertEquals("11:40 pm", LifeMath.clock(LifeMath.usualBedtime(nights)!!))
-        assertEquals("12:20 am", LifeMath.clock(LifeMath.afterNoon(0, 20)))
+        assertEquals("23:40", LifeMath.clock(LifeMath.usualBedtime(nights)!!))
+        assertEquals("0:20", LifeMath.clock(LifeMath.afterNoon(0, 20)))
     }
 
     @Test

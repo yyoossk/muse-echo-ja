@@ -132,7 +132,7 @@ class WakeWord(
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes).also {
                     if (it.state != AudioRecord.STATE_INITIALIZED) {
                         it.release()
-                        throw IllegalStateException("couldn't open the microphone")
+                        throw IllegalStateException("マイクを開けませんでした")
                     }
                     it.startRecording()
                     rec.reset()

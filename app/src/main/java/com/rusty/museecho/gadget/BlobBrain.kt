@@ -5,12 +5,15 @@ object BlobBrain {
     /** What a reply's tone suggests for the blob's face, and whether it's worth a hop. */
     data class Tone(val mood: Mood, val hop: Boolean = false)
 
-    private val CELEBRATE = listOf("congrat", "well done", "great job", "nice work", "nailed it", "happy birthday", "🎉", "🥳", "woohoo", "hooray")
-    private val SYMPATHY = listOf("sorry to hear", "sorry about", "that's rough", "that sucks", "condolence", "that's tough", "hang in there", "😢", "😞")
-    private val JOKE = listOf("haha", "lol", "😄", "😂", "😉", "😜", "pun intended", "just kidding", "(joke)")
-    private val WORRY = listOf("warning", "careful", "be careful", "urgent", "is down", "went down", "failed", "outage", "⚠")
+    private val CELEBRATE = listOf("congrat", "well done", "great job", "nice work", "nailed it", "happy birthday", "🎉", "🥳", "woohoo", "hooray",
+        "おめでとう", "やった", "すごい", "誕生日")
+    private val SYMPATHY = listOf("sorry to hear", "sorry about", "that's rough", "that sucks", "condolence", "that's tough", "hang in there", "😢", "😞",
+        "残念", "大変だった", "つら", "お悔やみ", "がんばって")
+    private val JOKE = listOf("haha", "lol", "😄", "😂", "😉", "😜", "pun intended", "just kidding", "(joke)", "（笑）", "笑)", "冗談")
+    private val WORRY = listOf("warning", "careful", "be careful", "urgent", "is down", "went down", "failed", "outage", "⚠",
+        "警告", "注意", "緊急", "障害", "失敗", "止まって")
     private val NEGATION = listOf("no ", "not ", "nothing ", "n't ", "without ", "never ")
-    private val SURPRISE = listOf("wow", "whoa", "no way", "!?", "😮", "😲")
+    private val SURPRISE = listOf("wow", "whoa", "no way", "!?", "😮", "😲", "わあ", "びっくり", "なんと")
 
     /** A rough guess from words in the reply; null when nothing stands out. */
     fun tone(reply: String): Tone? {
@@ -40,9 +43,16 @@ object BlobBrain {
     private val NO = Regex("""^\W*(no|nope|nah|not really|not yet|unfortunately not|sadly,? no)\b""")
     private val NOT_REALLY_NO = Regex("""^\W*no (problem|worries|prob)\b""")
 
+    private val JA_YES = listOf("はい", "うん", "もちろん", "そうです", "その通り")
+    private val JA_NO = listOf("いいえ", "ちがいます", "違います", "まだです", "ではありません")
+    private val JA_NOT_REALLY_NO = listOf("問題ありません", "問題ないです")
+
     /** Whether a reply opens with a plain yes (true) or no (false); null if it does neither. */
     fun yesNo(reply: String): Boolean? {
         val t = reply.trim().lowercase()
+        if (JA_NOT_REALLY_NO.any { t.startsWith(it) }) return null
+        if (JA_YES.any { t.startsWith(it) }) return true
+        if (JA_NO.any { t.startsWith(it) }) return false
         return when {
             YES.containsMatchIn(t) -> true
             NOT_REALLY_NO.containsMatchIn(t) -> null
@@ -58,6 +68,18 @@ object BlobBrain {
         val s = time.trim().lowercase()
         if (s == "noon") return 12 * 60
         if (s == "midnight") return 0
+        // Japanese style from Claude: "9時30分", "14時", "午前9時半".
+        Regex("""(午前|午後)?\s*(\d{1,2})時\s*(半|\d{1,2}分)?""").find(s)?.let { m ->
+            var hour = m.groupValues[2].toInt()
+            val minute = when (m.groupValues[3]) { "半" -> 30; "" -> 0; else -> m.groupValues[3].dropLast(1).toInt() }
+            if (minute > 59) return null
+            when (m.groupValues[1]) {
+                "午後" -> if (hour != 12) hour += 12
+                "午前" -> if (hour == 12) hour = 0
+            }
+            if (hour > 23) return null
+            return hour * 60 + minute
+        }
         // "9:30 - 10:30": the start.
         val start = s.split('-', '–').first()
         val m = TIME.find(start) ?: return null
@@ -85,7 +107,11 @@ object BlobBrain {
      */
     fun isToday(date: String, today: java.time.LocalDate): Boolean {
         val d = date.trim().lowercase()
-        if (d.isEmpty() || d == "today") return true
+        if (d.isEmpty() || d == "today" || d == "今日") return true
+        // Japanese style from Claude: "10月10日" / "2026年10月10日（土）".
+        Regex("""(\d{1,2})月(\d{1,2})日""").find(d)?.let { m ->
+            return m.groupValues[1].toInt() == today.monthValue && m.groupValues[2].toInt() == today.dayOfMonth
+        }
         if (ISO.matches(d.take(10))) runCatching { return java.time.LocalDate.parse(d.take(10)) == today }
         SLASHED.find(d)?.let { m ->
             return m.groupValues[1].toInt() == today.monthValue && m.groupValues[2].toInt() == today.dayOfMonth
@@ -99,9 +125,9 @@ object BlobBrain {
     private val MONTH_RES by lazy { MONTHS.map { Regex("""\b${it.take(3)}""") } }
 
     val SLEEP_TALK = listOf(
-        "…five more minutes…", "…mmm, pizza…", "…no, the other wire…", "…zzz… whee…",
-        "…who moved the moon…", "…I'm a very good blob…", "…shh, the server's sleeping…", "…more confetti…",
+        "…あと5分…", "…んー、ピザ…", "…ちがう、そっちの線…", "…すー… すー…",
+        "…月を動かしたのだれ…", "…ぼく、いいブロブ…", "…しーっ、サーバーが寝てる…", "…紙吹雪もっと…",
     )
 
-    val BORED = listOf("psst… wanna chat?", "it's quiet in here…", "hello? anyone?", "I know a good joke…", "*taps mic*")
+    val BORED = listOf("ねえ… お話ししない？", "ここ、静かだね…", "あのー？だれかいる？", "いい冗談知ってるよ…", "（マイクをトントン）")
 }

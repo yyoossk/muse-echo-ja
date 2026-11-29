@@ -86,13 +86,13 @@ internal fun SpotifyPage(actions: UiActions) {
         scope.launch {
             val (items, err) = actions.spotifySearch(q)
             results = items
-            note = err ?: if (items.isEmpty()) "Nothing found" else ""
+            note = err ?: if (items.isEmpty()) "見つかりませんでした" else ""
             searching = false
         }
     }
     fun play(item: SpotifyItem, queue: Boolean) = scope.launch {
         val (ok, msg) = actions.spotify(item.uri, queue)
-        note = if (ok) (if (queue) "Added to the queue: ${item.title}" else "Playing ${item.title}") else "Couldn't: $msg"
+        note = if (ok) (if (queue) "キューに追加: ${item.title}" else "再生中 ${item.title}") else "できませんでした: $msg"
         if (ok && queue) queued[item.uri] = true
         delay(1_500)
         queueTick++
@@ -107,10 +107,10 @@ internal fun SpotifyPage(actions: UiActions) {
     }
     Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 64.dp, bottom = 84.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (c0 != null) Text("← Now playing", color = Palette.teal, fontSize = 14.sp,
+            if (c0 != null) Text("← 再生中", color = Palette.teal, fontSize = 14.sp,
                 modifier = Modifier.clickable { browsing = false; results = emptyList(); query = "" }.padding(end = 14.dp))
             Text("Spotify", color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
-            if (note.isNotEmpty()) Text("   $note", color = if (note.startsWith("Couldn't") || note == "Nothing found") Palette.coral else Palette.teal,
+            if (note.isNotEmpty()) Text("   $note", color = if (note.startsWith("できませんでした") || note == "見つかりませんでした") Palette.coral else Palette.teal,
                 fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(6.dp))
@@ -118,13 +118,13 @@ internal fun SpotifyPage(actions: UiActions) {
             Column(Modifier.weight(1.3f).fillMaxHeight()) {
                 OutlinedTextField(
                     value = query, onValueChange = { query = it.take(80) }, singleLine = true,
-                    placeholder = { Text(if (searching) "Searching…" else "Search songs, albums, playlists") },
+                    placeholder = { Text(if (searching) "検索中…" else "曲・アルバム・プレイリストを検索") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { search() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (searching) ShimmerLines(5, Modifier.padding(top = 10.dp))
-                else if (note == "Nothing found") EmptyState(EmptyArt.NOTHING_FOUND, "Nothing found. Try other words?", Modifier.fillMaxWidth().padding(top = 10.dp))
+                else if (note == "見つかりませんでした") EmptyState(EmptyArt.NOTHING_FOUND, "見つかりませんでした。別の言葉で試して？", Modifier.fillMaxWidth().padding(top = 10.dp))
                 LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(results, key = { it.uri }) { item ->
                         Row(
@@ -135,12 +135,12 @@ internal fun SpotifyPage(actions: UiActions) {
                             Art(item.image, 40.dp, actions)
                             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                                 Text(item.title, color = Palette.ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text((if (item.kind != "track") item.kind.replaceFirstChar { it.uppercase() } + " · " else "") + item.sub,
+                                Text((if (item.kind != "track") spotifyKindJa(item.kind) + " · " else "") + item.sub,
                                     color = Palette.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (item.kind == "track") {
                                 val done = queued[item.uri] == true
-                                Text(if (done) "✓" else "+ Queue", color = if (done) Palette.teal else Palette.ink, fontSize = 13.sp,
+                                Text(if (done) "✓" else "+ キュー", color = if (done) Palette.teal else Palette.ink, fontSize = 13.sp,
                                     modifier = Modifier.background(Palette.violet.copy(alpha = if (done) 0.15f else 0.4f), RoundedCornerShape(50))
                                         .clickable(enabled = !done) { play(item, queue = true) }.padding(horizontal = 12.dp, vertical = 7.dp))
                             }
@@ -150,9 +150,9 @@ internal fun SpotifyPage(actions: UiActions) {
             }
             // Now playing and up next (ends above the round mic button).
             Column(Modifier.weight(1f).fillMaxHeight().padding(bottom = 30.dp)) {
-                Text("Now playing", color = Palette.muted, fontSize = 13.sp)
+                Text("再生中", color = Palette.muted, fontSize = 13.sp)
                 val c = current
-                if (c == null) Text("Nothing on Spotify right now", color = Palette.muted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                if (c == null) Text("今は Spotify で何も再生していません", color = Palette.muted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
                 else Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Art(c.image, 52.dp, actions)
                     Column(Modifier.padding(start = 10.dp)) {
@@ -160,7 +160,7 @@ internal fun SpotifyPage(actions: UiActions) {
                         Text(c.sub, color = Palette.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                Text("Up next", color = Palette.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
+                Text("次はこちら", color = Palette.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
                 LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     items(next) { n ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -197,20 +197,26 @@ private fun NowPlaying(c: SpotifyItem, next: List<SpotifyItem>, actions: UiActio
                 bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().graphicsLayer { alpha = fade; clip = true; shape = RoundedCornerShape(16.dp) }, contentScale = ContentScale.Crop) }
             }
             Column(Modifier.weight(1f).padding(start = 32.dp)) {
-                Text("Now playing", color = Palette.muted, fontSize = 14.sp)
+                Text("再生中", color = Palette.muted, fontSize = 14.sp)
                 Text(c.title, color = Palette.ink, fontSize = 32.sp, fontWeight = FontWeight.SemiBold, lineHeight = 36.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(c.sub, color = Palette.ink.copy(alpha = 0.75f), fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (next.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
-                    Text("Up next", color = Palette.muted, fontSize = 13.sp)
+                    Text("次はこちら", color = Palette.muted, fontSize = 13.sp)
                     next.take(3).forEach { n ->
                         Text("${n.title} · ${n.sub}", color = Palette.ink.copy(alpha = 0.8f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-                Text("🔍 Search", color = Palette.ink, fontSize = 15.sp,
+                Text("🔍 検索", color = Palette.ink, fontSize = 15.sp,
                     modifier = Modifier.glass(RoundedCornerShape(50)).clickable(onClick = onSearch).padding(horizontal = 18.dp, vertical = 9.dp))
             }
         }
     }
+}
+
+/** Japanese display names for Spotify result kinds (kinds themselves stay English). */
+internal fun spotifyKindJa(kind: String): String = when (kind) {
+    "album" -> "アルバム"; "playlist" -> "プレイリスト"; "artist" -> "アーティスト"
+    "episode" -> "エピソード"; "show" -> "番組"; else -> kind
 }

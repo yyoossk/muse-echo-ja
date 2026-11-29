@@ -53,7 +53,7 @@ class Store(private val dir: File) {
     /** The SDK token, or null if none is saved. Throws if the saved one is malformed. */
     fun sdkToken(): String? {
         val token = read(SDK_TOKEN_FILE)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        require(isValidSdkToken(token)) { "the SDK token is not valid; copy it again from gadgets.muse.ai" }
+        require(isValidSdkToken(token)) { "SDK トークンが無効です。gadgets.muse.ai からコピーし直してください" }
         return token
     }
 

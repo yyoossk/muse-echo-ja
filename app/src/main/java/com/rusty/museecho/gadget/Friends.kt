@@ -6,11 +6,11 @@ import kotlinx.serialization.json.Json
 
 /** How a friend behaves: how it talks and moves, and how big it is. */
 enum class Personality(val label: String, val scale: Float, val blurb: String) {
-    BOUNCY("bouncy", 1.0f, "always hopping, talks a lot"),
-    SHY("shy", 0.9f, "quiet, blushes, warms up slowly"),
-    SLEEPY("sleepy", 1.25f, "big, slow and yawny"),
-    SPARKLY("sparkly", 1.0f, "glittery and a bit dramatic"),
-    TINY("tiny", 0.7f, "very small, very brave"),
+    BOUNCY("元気いっぱい", 1.0f, "always hopping, talks a lot"),
+    SHY("恥ずかしがり", 0.9f, "quiet, blushes, warms up slowly"),
+    SLEEPY("眠たがり", 1.25f, "big, slow and yawny"),
+    SPARKLY("キラキラ", 1.0f, "glittery and a bit dramatic"),
+    TINY("ちっちゃい", 0.7f, "very small, very brave"),
 }
 
 /** One of the blob's friends. Named (with a little bio) by Pixel when it first visits. */
@@ -42,7 +42,7 @@ data class Friend(
 ) {
     val p get() = Personality.entries.firstOrNull { it.name == personality } ?: Personality.BOUNCY
     val scale get() = if (scaleOverride > 0f) scaleOverride else p.scale
-    val shownName get() = name.ifBlank { "New friend" }
+    val shownName get() = name.ifBlank { "新しい友だち" }
     fun favourite(): String? = played.filterKeys { it in FriendsBrain.GAMES }.maxByOrNull { it.value }?.key
 }
 
@@ -232,19 +232,19 @@ object FriendsBrain {
     fun pair(a: String, b: String) = if (a < b) "$a|$b" else "$b|$a"
 
     /** Things friends get up to together when the blob isn't watching (past tense, after "A and B"). */
-    val HANGOUTS = listOf("built a pillow fort", "had a picnic in the garden", "went puddle jumping", "watched the stars",
-        "raced snails (the snails won)", "baked lopsided cookies", "made a blanket cape each", "had a staring contest",
-        "found a really smooth pebble", "got lost in the sock drawer", "played hide and seek for three hours",
-        "tried to catch the moon in a bucket")
+    val HANGOUTS = listOf("クッションの砦を作った", "庭でピクニックをした", "水たまりで跳ね回った", "星を眺めた",
+        "カタツムリと競争した（カタツムリの勝ち）", "いびつなクッキーを焼いた", "毛布のマントを作り合った", "にらめっこをした",
+        "すごく滑らかな小石を見つけた", "靴下の引き出しで迷子になった", "3時間かくれんぼをした",
+        "バケツで月を捕まえようとした")
 
     /** What a friend blurts out about an adventure, in its own voice ([other] did it with them). */
     fun hangoutLine(f: Friend, other: Friend, what: String): String = when {
-        other.p == Personality.SLEEPY && rndOf(what) == 0 -> "${other.shownName} fell asleep at my house again! 😴"
-        f.p == Personality.SPARKLY -> "Darling, ${other.shownName} and I $what. It was ICONIC. ✨"
-        f.p == Personality.SHY -> "…${other.shownName} and I $what. It was nice. ☺️"
-        f.p == Personality.TINY -> "${other.shownName} and I $what!! I was very brave! 💪"
-        f.p == Personality.SLEEPY -> "*yawn* ${other.shownName} and I $what… then I napped."
-        else -> "Guess what! ${other.shownName} and I $what! 🎉"
+        other.p == Personality.SLEEPY && rndOf(what) == 0 -> "${other.shownName} がまたうちで寝ちゃった！😴"
+        f.p == Personality.SPARKLY -> "聞いて、${other.shownName} と ${what}んだ。最高だった！✨"
+        f.p == Personality.SHY -> "…${other.shownName} と ${what}よ。楽しかった。☺️"
+        f.p == Personality.TINY -> "${other.shownName} と ${what}！！勇気を出した！💪"
+        f.p == Personality.SLEEPY -> "*あくび* ${other.shownName} と ${what}… それからお昼寝した。"
+        else -> "聞いて！${other.shownName} と ${what}！🎉"
     }
 
     private fun rndOf(s: String) = s.length % 2
@@ -255,13 +255,13 @@ object FriendsBrain {
             (if (others.isNotEmpty()) "Its other friends are ${others.joinToString { it.name }}. " else "") +
             (if (recent.isNotEmpty()) "Things that happened lately: ${recent.joinToString("; ")}. " else "") +
             (lastReply?.let { "$blobName's last letter to ${f.name} said: \"$it\" so answer it. " } ?: "") +
-            "Start with \"Dear $blobName,\" and sign it from ${f.name}. Reply with only the letter: no commands, and don't change anything on any device."
+            "Write the letter in Japanese. Start with \"$blobName へ、\" and sign it from ${f.name}. Reply with only the letter: no commands, and don't change anything on any device."
 
     fun replyPrompt(blobName: String, f: Friend, letter: String): String =
         "You are $blobName, the little blob that lives on my Echo Show (your on-screen face). Your friend ${f.name} " +
             "(a ${f.p.label} blob; ${f.bio}) sent you this letter:\n\"$letter\"\n" +
-            "Write a short, warm reply (3 to 4 sentences, cute, in your own voice) answering what it said. " +
-            "Start with \"Dear ${f.name},\" and sign it from $blobName. Reply with only the letter: no commands, and don't change anything on any device."
+            "Write a short, warm reply in Japanese (3 to 4 sentences, cute, in your own voice) answering what it said. " +
+            "Start with \"${f.name} へ、\" and sign it from $blobName. Reply with only the letter: no commands, and don't change anything on any device."
 
     fun blobNamePrompt(friends: List<Friend>): String =
         "The little animated blob on my Echo Show (your on-screen face, the one with the room and the friends" +
@@ -283,17 +283,17 @@ object FriendsBrain {
 
     /** What each personality does at the talent show (a few lines, in order). */
     fun talentAct(f: Friend): List<String> = when (f.p) {
-        Personality.BOUNCY -> listOf("🎤 For my act… a bouncy song!", "♪ Boing boing, la la la ♪", "♪ BOING! ♪ 🎉")
-        Personality.SHY -> listOf("…um. I'll do a magic trick. 🪄", "*pulls a pebble out of a hat*", "Ta-da… ☺️")
-        Personality.SLEEPY -> listOf("My talent is… *yawn*…", "…sleeping on cue. 😴", "Zzz… (nailed it)")
-        Personality.SPARKLY -> listOf("Prepare to be DAZZLED! ✨", "*twirls in a cloud of glitter* 💫", "Thank you, thank you! 👑")
-        Personality.TINY -> listOf("Watch this!! 💪", "*does a tiny backflip*", "I stuck the landing!! 🏅")
+        Personality.BOUNCY -> listOf("🎤 ぼくの芸は… 跳ねる歌！", "♪ ぴょんぴょん、ららら ♪", "♪ ぴょーん！♪ 🎉")
+        Personality.SHY -> listOf("…あの。手品をします。🪄", "（帽子から小石を取り出す）", "じゃーん… ☺️")
+        Personality.SLEEPY -> listOf("ぼくの特技は… *あくび*…", "…合図で眠ること。😴", "すー…（決まった）")
+        Personality.SPARKLY -> listOf("目を見張って！✨", "（ラメの雲の中で回る）💫", "ありがとう、ありがとう！👑")
+        Personality.TINY -> listOf("見てて！！💪", "（小さなバク宙をする）", "着地成功！！🏅")
     }
 
     val COMIC_MOODS = setOf("happy", "sleepy", "surprised", "sad", "curious", "wink", "worried", "neutral")
     val COMIC_PROPS = setOf("", "umbrella", "coffee", "letter", "gift", "cake", "star", "heart", "note", "hourglass", "balloon", "package", "sunglasses")
     val COMIC_PLACES = setOf("room", "window", "neighbourhood", "night", "outside")
-    enum class Where(val label: String) { HOME("home"), OUT("out and about"), AWAY("away on a trip"), VISITING("visiting"), ASLEEP("asleep") }
+    enum class Where(val label: String) { HOME("家にいる"), OUT("外出中"), AWAY("旅行中"), VISITING("訪問中"), ASLEEP("寝てる") }
 
     /** Where a friend is right now, for the neighbourhood: a little routine of its own, steady within the hour. */
     fun whereabouts(f: Friend, visiting: Set<String>, nowMs: Long, hour: Int): Where = when {
@@ -309,7 +309,7 @@ object FriendsBrain {
         "Start a little story that will play out over 4 or 5 days for $blobName (the blob on my Echo Show) and its friends " +
             friends.joinToString { "${it.name} (${it.p.label}: ${it.bio})" } + ". Something small and cute with a goal, e.g. a climb, a show, " +
             "a lost thing, a building project, a surprise. " + (if (past.isNotEmpty()) "Earlier stories (don't repeat): ${past.joinToString()}. " else "") +
-            "Pick 1 to 3 of the friends as the cast. One chapter a day; each chapter is ONE short line (under 90 characters) said by a cast member " +
+            "Write the TITLE and chapter lines in Japanese. Pick 1 to 3 of the friends as the cast. One chapter a day; each chapter is ONE short line (under 60 characters) said by a cast member " +
             "(or by $blobName), moving the story on; the last chapter wraps it up happily. Reply in exactly this format and nothing else " +
             "(no commands, don't change any device):\nTITLE: the title\nCAST: names, comma separated\nCHAPTER: who | the line\n(4 or 5 CHAPTER lines)"
 
@@ -325,11 +325,11 @@ object FriendsBrain {
     }
     /** Why a friend might turn up sad (Puff cheers it up). */
     fun sadReason(f: Friend, rnd: java.util.Random): String = when (f.p) {
-        Personality.SHY -> listOf("I lost my favourite pebble… 🥺", "Someone laughed at my bow… 😢")
-        Personality.SLEEPY -> listOf("I had a bad dream… 😟", "I couldn't sleep at all… 😩")
-        Personality.SPARKLY -> listOf("My glitter ran out!! 😭", "Nobody noticed my new sparkle… 😔")
-        Personality.TINY -> listOf("I couldn't reach the top shelf… 😞", "A pigeon was mean to me… 😢")
-        Personality.BOUNCY -> listOf("I bounced too high and bonked my head… 🤕", "It rained on my picnic… 🌧️")
+        Personality.SHY -> listOf("お気に入りの小石をなくした… 🥺", "リボンを笑われた… 😢")
+        Personality.SLEEPY -> listOf("怖い夢を見た… 😟", "全然眠れなかった… 😩")
+        Personality.SPARKLY -> listOf("ラメが切れた！！😭", "新しいキラキラに誰も気づいてくれない… 😔")
+        Personality.TINY -> listOf("一番上の棚に届かなかった… 😞", "ハトに意地悪された… 😢")
+        Personality.BOUNCY -> listOf("跳びすぎて頭をぶつけた… 🤕", "ピクニックが雨だった… 🌧️")
     }.let { it[rnd.nextInt(it.size)] }
 
     /** Things Puff can bring home from the market (and get as gifts). */
@@ -343,12 +343,12 @@ object FriendsBrain {
         return if (stage == 3 && month !in 3..10) 2 else stage
     }
 
-    val TRICKS = listOf("spin" to "a spin 🌀", "juggle" to "juggling 🤹", "backflip" to "a backflip 🤸", "playdead" to "playing dead 💤", "wave" to "a fancy wave 👋")
+    val TRICKS = listOf("spin" to "スピン 🌀", "juggle" to "ジャグリング 🤹", "backflip" to "バク宙 🤸", "playdead" to "死んだふり 💤", "wave" to "素敵な手振り 👋")
 
     /** One practice: skill goes up, less with every go the same day (about five good goes a day). */
     fun practiced(skill: Int, todaysGoes: Int): Int = (skill + maxOf(1, 9 - todaysGoes * 2)).coerceAtMost(100)
 
-    fun trickLevel(skill: Int) = when { skill >= 90 -> "perfect"; skill >= 60 -> "good"; skill >= 30 -> "getting there"; else -> "wobbly" }
+    fun trickLevel(skill: Int) = when { skill >= 90 -> "完璧"; skill >= 60 -> "上手"; skill >= 30 -> "もう少し"; else -> "よろよろ" }
 
     /** The outfit Puff picks for the day from what it owns: the weather first, then a special day, then its mood. */
     fun pickOutfit(owned: List<String>, tempF: Int?, summary: String, specialDay: Boolean, rnd: java.util.Random): String? {
@@ -363,9 +363,9 @@ object FriendsBrain {
     }
     /** The clubs: which a friend belongs to, and when each meets (day of week, hours). */
     enum class Club(val label: String, val emoji: String, val day: java.time.DayOfWeek, val hours: IntRange) {
-        BOOK("book club", "📚", java.time.DayOfWeek.TUESDAY, 16..19),
-        DANCE("dance club", "💃", java.time.DayOfWeek.THURSDAY, 17..20),
-        GARDEN("garden club", "🌻", java.time.DayOfWeek.SUNDAY, 10..13),
+        BOOK("読書クラブ", "📚", java.time.DayOfWeek.TUESDAY, 16..19),
+        DANCE("ダンスクラブ", "💃", java.time.DayOfWeek.THURSDAY, 17..20),
+        GARDEN("ガーデンクラブ", "🌻", java.time.DayOfWeek.SUNDAY, 10..13),
     }
 
     fun clubOf(f: Friend): Club = when (f.p) {
@@ -384,11 +384,11 @@ object FriendsBrain {
 
     fun riddlePrompt(item: String, hider: String): String =
         "$hider (a little blob) hid a treasure in the room of my Echo Show's blob, behind or under its $item. " +
-            "Write a short, cute riddle (one or two lines, under 120 characters) whose answer is the $item, without saying the word. " +
+            "Write a short, cute riddle in Japanese (one or two lines, under 60 characters) whose answer is the $item, without saying the word. " +
             "Reply with only the riddle: no commands, and don't change anything on any device."
 
     fun askPrompt(blobName: String, facts: List<String>): String =
-        "Rusty just asked $blobName (the little blob on my Echo Show, your on-screen face) how it's doing. Answer in $blobName's own voice: " +
+        "The owner just asked $blobName (the little blob on my Echo Show, your on-screen face) how it's doing. Answer in Japanese, in $blobName's own voice: " +
             "2 or 3 short, warm sentences, first person, based on these real things:\n" + facts.joinToString("\n") { "- $it" } +
             "\nReply with only the answer: no commands, and don't change anything on any device."
 
@@ -397,7 +397,7 @@ object FriendsBrain {
     fun penpalPrompt(blobName: String): String =
         "Invent a pen pal for $blobName (the little blob on my Echo Show): another little blob who lives somewhere far away and very " +
             "different (a real place, e.g. a snowy village in Iceland, a rainforest in Brazil, a lighthouse in Japan). " +
-            "Reply in exactly this format and nothing else (no commands, don't change any device):\nNAME: one word\nPLACE: where it lives\nBIO: two sentences about it"
+            "Write PLACE and BIO in Japanese. Reply in exactly this format and nothing else (no commands, don't change any device):\nNAME: one word\nPLACE: where it lives\nBIO: two sentences about it"
 
     fun parsePenpal(reply: String): PenPal? {
         fun f(k: String) = Regex("""(?im)^\W*$k\W*:\s*(.+)$""").find(reply)?.groupValues?.get(1)?.trim()?.trim('*', '"')?.trim()
@@ -411,12 +411,12 @@ object FriendsBrain {
         "Write a short letter (3 to 5 sentences, cute) from ${p.name}, a little blob who lives in ${p.place} (${p.bio}), to its pen pal " +
             "$blobName, the blob on my Echo Show. Describe a little moment from its life there (the season, the food, the weather, what it did). " +
             (lastReply?.let { "$blobName's last letter said: \"$it\" so answer it. " } ?: "") +
-            "Start with \"Dear $blobName,\" and sign it from ${p.name}. Reply with only the letter: no commands, and don't change anything on any device."
+            "Write the letter in Japanese. Start with \"$blobName へ、\" and sign it from ${p.name}. Reply with only the letter: no commands, and don't change anything on any device."
 
     fun bookPrompt(reader: String, others: List<String>): String =
         "$reader (a little blob) just read a tiny book. Invent a cute book title a blob would read (" +
             (if (others.isNotEmpty()) "not one of: ${others.joinToString()}; " else "") +
-            "e.g. \"The Puddle Who Wanted to Be a Lake\") and a one-line review in $reader's voice. Reply in exactly this format " +
+            "e.g. \"The Puddle Who Wanted to Be a Lake\") and a one-line review in $reader's voice, both in Japanese. Reply in exactly this format " +
             "and nothing else (no commands, don't change any device):\nTITLE: the title\nREVIEW: one line"
 
     fun parseBook(reply: String, reader: String, date: String): Book? {
@@ -429,25 +429,25 @@ object FriendsBrain {
     data class Sticker(val id: String, val emoji: String, val title: String, val who: String)
 
     val STICKERS = listOf(
-        Sticker("first_friend_visit", "👯", "First friend over", "puff"),
-        Sticker("group_photo", "📸", "First group photo", "puff"),
-        Sticker("all_friends_one_day", "🎉", "Every friend over in one day", "puff"),
-        Sticker("first_letter", "💌", "First letter", "puff"),
-        Sticker("first_reply", "📮", "Wrote back", "puff"),
-        Sticker("penpal", "🌍", "A pen pal far away", "puff"),
-        Sticker("story_done", "📖", "Finished an adventure", "puff"),
-        Sticker("three_stories", "📚", "Three adventures", "puff"),
-        Sticker("snowball", "❄️", "First snowball fight", "puff"),
-        Sticker("talent_vote", "🎭", "Judged a talent show", "you"),
-        Sticker("treasure_1", "🗺️", "Found a treasure", "you"),
-        Sticker("treasure_10", "💎", "Found 10 treasures", "you"),
-        Sticker("trick_master", "🤸", "Taught a trick perfectly", "you"),
-        Sticker("practice_5", "🏋️", "Practised tricks 5 days", "you"),
-        Sticker("games_10", "🎮", "Beat Puff 10 times", "you"),
-        Sticker("gifts_5", "🎁", "Sent Puff 5 gifts", "you"),
-        Sticker("garden_bloom", "🌸", "Garden in bloom", "puff"),
-        Sticker("books_5", "📕", "Five books read", "puff"),
-        Sticker("diary_7", "📔", "A week of diary", "puff"),
+        Sticker("first_friend_visit", "👯", "初めての友だち訪問", "puff"),
+        Sticker("group_photo", "📸", "初めての集合写真", "puff"),
+        Sticker("all_friends_one_day", "🎉", "1日に全員集合", "puff"),
+        Sticker("first_letter", "💌", "初めての手紙", "puff"),
+        Sticker("first_reply", "📮", "返事を書いた", "puff"),
+        Sticker("penpal", "🌍", "遠くのペンフレンド", "puff"),
+        Sticker("story_done", "📖", "冒険を完走", "puff"),
+        Sticker("three_stories", "📚", "冒険3つ", "puff"),
+        Sticker("snowball", "❄️", "初めての雪合戦", "puff"),
+        Sticker("talent_vote", "🎭", "特技大会の審査員", "you"),
+        Sticker("treasure_1", "🗺️", "宝物を見つけた", "you"),
+        Sticker("treasure_10", "💎", "宝物10個", "you"),
+        Sticker("trick_master", "🤸", "特技を完璧に教えた", "you"),
+        Sticker("practice_5", "🏋️", "特技を5日練習", "you"),
+        Sticker("games_10", "🎮", "ブロブに10回勝った", "you"),
+        Sticker("gifts_5", "🎁", "ブロブに5回プレゼント", "you"),
+        Sticker("garden_bloom", "🌸", "庭が満開", "puff"),
+        Sticker("books_5", "📕", "本を5冊読んだ", "puff"),
+        Sticker("diary_7", "📔", "日記1週間", "puff"),
     )
 
     // -- Snakes and ladders (30 squares) --------------------------------------------------------
@@ -467,8 +467,8 @@ object FriendsBrain {
     // -- Letters to Rusty, anniversaries, the pet show, cards, the weather calendar ---------------
 
     fun letterToRustyPrompt(blobName: String, facts: List<String>): String =
-        "Write a short, warm letter (4 to 6 sentences) from $blobName, the little blob on my Echo Show, to me (Rusty) about its week. " +
-            "Things that happened this week: ${facts.joinToString("; ")}. Start with \"Dear Rusty,\" and sign it from $blobName. " +
+        "Write a short, warm letter in Japanese (4 to 6 sentences) from $blobName, the little blob on my Echo Show, to me (the owner) about its week. " +
+            "Things that happened this week: ${facts.joinToString("; ")}. Start with \"あなたへ、\" and sign it from $blobName. " +
             "Reply with only the letter: no commands, and don't change anything on any device."
 
     /** Today's friendship milestone with someone met at [metMs], if any ("1 month", "6 months", "1 year"…). */
@@ -479,9 +479,9 @@ object FriendsBrain {
         val months = java.time.temporal.ChronoUnit.MONTHS.between(met, today)
         if (met.plusMonths(months) != today) return null
         return when {
-            months == 1L -> "1 month"
-            months == 6L -> "6 months"
-            months > 0 && months % 12 == 0L -> "${months / 12} year${if (months / 12 > 1) "s" else ""}"
+            months == 1L -> "1か月"
+            months == 6L -> "6か月"
+            months > 0 && months % 12 == 0L -> "${months / 12}年"
             else -> null
         }
     }
@@ -489,8 +489,8 @@ object FriendsBrain {
     val PET_SHOW_CATEGORIES = listOf("Shiniest shell", "Fastest snail", "Fluffiest", "Best trick", "Sleepiest", "Best dressed", "Most splashy")
 
     fun cardPrompt(holiday: String, blobName: String, friends: List<String>): String =
-        "$blobName and its friends ${friends.joinToString()} (little blobs on my Echo Show) made me (Rusty) a card for $holiday. " +
-            "Write what's inside it: 2 or 3 short, sweet sentences. Reply with only the card's message: no commands, and don't change any device."
+        "$blobName and its friends ${friends.joinToString()} (little blobs on my Echo Show) made me (the owner) a card for $holiday. " +
+            "Write what's inside it in Japanese: 2 or 3 short, sweet sentences. Reply with only the card's message: no commands, and don't change any device."
 
     /** A doodle for the day's weather. */
     fun weatherDoodle(summary: String?, tempF: Int?): String {
@@ -511,25 +511,25 @@ object FriendsBrain {
     fun upgradeLevel(closeness: Int) = when { closeness >= 85 -> 2; closeness >= 60 -> 1; else -> 0 }
 
     fun upgradeName(p: Personality, level: Int): String = when (p) {
-        Personality.BOUNCY -> if (level >= 2) "a treehouse with a slide" else "a treehouse"
-        Personality.SPARKLY -> if (level >= 2) "a disco balcony with a glitter ball" else "a disco balcony"
-        Personality.SLEEPY -> if (level >= 2) "a hammock porch with a star lamp" else "a hammock porch"
-        Personality.SHY -> if (level >= 2) "a rooftop greenhouse full of moss" else "a little rooftop garden"
-        Personality.TINY -> if (level >= 2) "a tiny lookout tower with a flag" else "a tiny lookout tower"
+        Personality.BOUNCY -> if (level >= 2) "滑り台付きツリーハウス" else "ツリーハウス"
+        Personality.SPARKLY -> if (level >= 2) "ミラーボール付きディスコバルコニー" else "ディスコバルコニー"
+        Personality.SLEEPY -> if (level >= 2) "星ランプ付きハンモックポーチ" else "ハンモックポーチ"
+        Personality.SHY -> if (level >= 2) "苔いっぱいの屋上温室" else "小さな屋上庭園"
+        Personality.TINY -> if (level >= 2) "旗付きの小さな見張り台" else "小さな見張り台"
     }
 
     /** What each kind of friend gives Puff on its birthday. */
     fun presentFor(p: Personality): Pair<String, String> = when (p) {
-        Personality.BOUNCY -> "⚽" to "a super-bouncy ball"
-        Personality.SHY -> "🌿" to "a tiny moss garden in a jar"
-        Personality.SLEEPY -> "🛏️" to "the fluffiest pillow"
-        Personality.SPARKLY -> "✨" to "a jar of glitter"
-        Personality.TINY -> "🎩" to "a very very small hat"
+        Personality.BOUNCY -> "⚽" to "超よく跳ねるボール"
+        Personality.SHY -> "🌿" to "瓶の中の小さな苔庭"
+        Personality.SLEEPY -> "🛏️" to "一番ふわふわの枕"
+        Personality.SPARKLY -> "✨" to "ラメの瓶"
+        Personality.TINY -> "🎩" to "とってもとっても小さな帽子"
     }
     fun constellationPrompt(by: String, blobName: String, taken: List<String>): String =
-        "$blobName and $by (little blobs) are stargazing and make up a new constellation. " +
+        "$blobName and $by (little blobs) are stargazing and make up a new constellation. Write NAME and SHAPE in Japanese. " +
             (if (taken.isNotEmpty()) "Not one of: ${taken.joinToString()}. " else "") +
-            "Reply in exactly this format and nothing else (no commands, don't change any device):\nNAME: a cute name (2-4 words)\nSHAPE: what it looks like, one short line"
+            "Reply in exactly this format and nothing else (no commands, don't change any device):\nNAME: a cute name\nSHAPE: what it looks like, one short line"
 
     fun parseConstellation(reply: String, by: String, date: String): Constellation? {
         fun f(k: String) = Regex("""(?im)^\W*$k\W*:\s*(.+)$""").find(reply)?.groupValues?.get(1)?.trim()?.trim('*', '"')?.trim()
@@ -546,32 +546,32 @@ object FriendsBrain {
 
     fun moonPhase(date: java.time.LocalDate): Pair<String, String> = moonAge(date).let { a ->
         when {
-            a < 1.85 || a >= 27.68 -> "🌑" to "new moon"
-            a < 5.54 -> "🌒" to "waxing crescent"
-            a < 9.23 -> "🌓" to "first quarter"
-            a < 12.92 -> "🌔" to "waxing gibbous"
-            a < 16.61 -> "🌕" to "full moon"
-            a < 20.30 -> "🌖" to "waning gibbous"
-            a < 23.99 -> "🌗" to "last quarter"
-            else -> "🌘" to "waning crescent"
+            a < 1.85 || a >= 27.68 -> "🌑" to "新月"
+            a < 5.54 -> "🌒" to "三日月"
+            a < 9.23 -> "🌓" to "上弦の月"
+            a < 12.92 -> "🌔" to "満ちゆく月"
+            a < 16.61 -> "🌕" to "満月"
+            a < 20.30 -> "🌖" to "欠けゆく月"
+            a < 23.99 -> "🌗" to "下弦の月"
+            else -> "🌘" to "有明月"
         }
     }
 
     /** A meteor shower near its peak (within a day) on [date], if any. */
     fun meteorShower(date: java.time.LocalDate): String? = listOf(
-        "01-03" to "the Quadrantids", "04-22" to "the Lyrids", "05-06" to "the Eta Aquariids", "08-12" to "the Perseids",
-        "10-21" to "the Orionids", "11-17" to "the Leonids", "12-14" to "the Geminids",
+        "01-03" to "しぶんぎ座流星群", "04-22" to "こと座流星群", "05-06" to "みずがめ座η流星群", "08-12" to "ペルセウス座流星群",
+        "10-21" to "オリオン座流星群", "11-17" to "しし座流星群", "12-14" to "ふたご座流星群",
     ).firstOrNull { (md, _) ->
         val peak = java.time.MonthDay.parse("--$md").atYear(date.year)
         kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(peak, date)) <= 1
     }?.second
 
     /** Souvenirs Puff brings back for Rusty from a trip. */
-    val SOUVENIRS = listOf("🐚" to "a shiny shell", "🌸" to "a pressed flower", "🖍️" to "a drawing of you", "🪨" to "a lucky pebble",
-        "⭐" to "a paper star", "🍪" to "a cookie (it only took one bite)", "🔑" to "a tiny mystery key", "🍂" to "the perfect leaf")
+    val SOUVENIRS = listOf("🐚" to "ピカピカの貝殻", "🌸" to "押し花", "🖍️" to "あなたの絵", "🪨" to "幸運の小石",
+        "⭐" to "紙の星", "🍪" to "クッキー（一口だけかじった）", "🔑" to "小さな謎の鍵", "🍂" to "完璧な葉っぱ")
 
     /** The street's festivals: the harvest fair (third weekend of October) and the winter lights parade (December Saturday evenings). */
-    enum class Festival(val label: String) { FAIR("🍎 Harvest fair today!"), PARADE("🏮 Winter lights parade tonight!") }
+    enum class Festival(val label: String) { FAIR("🍎 今日は収穫祭！"), PARADE("🏮 今夜は冬のイルミネーションパレード！") }
 
     fun festival(date: java.time.LocalDate, hour: Int): Festival? {
         val firstSat = date.withDayOfMonth(1).with(java.time.temporal.TemporalAdjusters.nextOrSame(java.time.DayOfWeek.SATURDAY))
@@ -592,34 +592,34 @@ object FriendsBrain {
         Personality.SPARKLY -> 150
     } + (f.id.hashCode() and 0x7fffffff) % 25
     fun activityLabel(a: String) = when (a) {
-        "tictactoe" -> "tic-tac-toe"
-        "rps" -> "rock-paper-scissors"
-        "hideseek" -> "hide and seek"
-        "tea" -> "tea time"
-        "movie" -> "movie night"
-        "dance" -> "a dance party"
-        "story" -> "storytime"
-        "party" -> "a party"
-        "comfort" -> "a cheer-up visit"
-        "gift" -> "a gift"
-        "redecorate" -> "redecorating"
-        "sleepover" -> "a sleepover"
-        "birthday" -> "a birthday party"
-        "trickortreat" -> "trick-or-treating"
-        "snowball" -> "a snowball fight"
-        "sad" -> "a cheer-up chat"
-        "treasure" -> "a treasure hunt"
-        "bookclub" -> "book club"
-        "danceclub" -> "dance club"
-        "gardenclub" -> "garden club"
-        "groupphoto" -> "group photo day"
-        "cheerrusty" -> "cheering Rusty up"
-        "puffbirthday" -> "a surprise birthday party"
-        "stargazing" -> "stargazing"
-        "welcome" -> "a welcome basket"
-        "boardgame" -> "snakes and ladders"
-        "firstsnow" -> "the first snow"
-        "nap" -> "a nap"
+        "tictactoe" -> "三目並べ"
+        "rps" -> "じゃんけん"
+        "hideseek" -> "かくれんぼ"
+        "tea" -> "お茶の時間"
+        "movie" -> "映画の夜"
+        "dance" -> "ダンスパーティー"
+        "story" -> "お話の時間"
+        "party" -> "パーティー"
+        "comfort" -> "励まし訪問"
+        "gift" -> "プレゼント"
+        "redecorate" -> "模様替え"
+        "sleepover" -> "お泊まり"
+        "birthday" -> "誕生日パーティー"
+        "trickortreat" -> "トリック・オア・トリート"
+        "snowball" -> "雪合戦"
+        "sad" -> "元気づけチャット"
+        "treasure" -> "宝探し"
+        "bookclub" -> "読書クラブ"
+        "danceclub" -> "ダンスクラブ"
+        "gardenclub" -> "ガーデンクラブ"
+        "groupphoto" -> "集合写真の日"
+        "cheerrusty" -> "あなたを励ます"
+        "puffbirthday" -> "サプライズ誕生日パーティー"
+        "stargazing" -> "星空観察"
+        "welcome" -> "歓迎バスケット"
+        "boardgame" -> "すごろく"
+        "firstsnow" -> "初雪"
+        "nap" -> "お昼寝"
         else -> a
     }
 
@@ -630,7 +630,7 @@ object FriendsBrain {
         append("The little blob on my Echo Show has a new friend who visits it: another blob, ")
         append("${f.p.label} (${f.p.blurb}), coloured ${colorName(f.color)}. ")
         if (others.isNotEmpty()) append("Its other friends are already called ${others.joinToString { it.name }}, so pick something different. ")
-        append("Give it a short, cute name (one word) and a two-sentence bio about who it is and what it likes. ")
+        append("Give it a short, cute name (one word) and a two-sentence bio in Japanese about who it is and what it likes. ")
         append("Reply in exactly this format and nothing else (no commands, don't change any device):\nNAME: the name\nBIO: the bio")
     }
 
@@ -652,7 +652,7 @@ object FriendsBrain {
 
     fun friendDiaryPrompt(f: Friend, did: List<String>, blobName: String = "the blob", alsoToday: List<String> = emptyList()): String =
         "Write a short diary entry (2 to 4 sentences, first person, cute and in character) for ${f.name}, a ${f.p.label} " +
-            "little blob (${f.p.blurb}; ${f.bio}) who visited its friend $blobName on my Echo Show today. " +
+            "little blob (${f.p.blurb}; ${f.bio}) who visited its friend $blobName on my Echo Show today. Write the diary in Japanese. " +
             "Today they did: ${did.joinToString { activityLabel(it) }}. " +
             (f.memories.lastOrNull()?.let { "Something memorable: $it. " } ?: "") +
             (if (alsoToday.isNotEmpty()) "Also today: ${alsoToday.joinToString("; ")}. " else "") +
@@ -705,37 +705,37 @@ object FriendsBrain {
     fun chat(f: Friend, rnd: java.util.Random): List<Pair<Boolean, String>> {
         val base = LifeMath.FRIEND_CHATS[rnd.nextInt(LifeMath.FRIEND_CHATS.size)]
         val opener = when (f.p) {
-            Personality.SHY -> false to "…hi. 👉👈"
-            Personality.SLEEPY -> false to "*yawn* …oh, hi. 😪"
-            Personality.SPARKLY -> false to "Darling! ✨ I've arrived!"
-            Personality.TINY -> false to "Hi!! (down here!) 👋"
-            Personality.BOUNCY -> false to "HI HI HI! 🎈"
+            Personality.SHY -> false to "…こんにちは。👉👈"
+            Personality.SLEEPY -> false to "*あくび* …あ、こんにちは。😪"
+            Personality.SPARKLY -> false to "ダーリン！✨ 来たわよ！"
+            Personality.TINY -> false to "こんにちは！！（ここだよ！）👋"
+            Personality.BOUNCY -> false to "やっほーやっほーやっほー！🎈"
         }
         // Now and then they bring up something from before.
         val memory = f.memories.takeIf { it.isNotEmpty() && rnd.nextInt(3) == 0 }?.let { m ->
-            listOf(true to "Remember $m? 😂", false to "How could I forget! 🤣")
+            listOf(true to "$m のこと覚えてる？😂", false to "忘れるわけない！🤣")
         }.orEmpty()
         return listOf(opener) + base.drop(1) + memory
     }
 
-    val STORY = listOf("Once upon a time…", "…there was a very round blob…", "…who lived on a shelf…", "…and dreamed of the moon…",
-        "…so it bounced, and bounced…", "…all the way up…", "…and the moon said hi. 🌙", "The end. 💤")
+    val STORY = listOf("むかしむかし…", "…とても丸いブロブがいました…", "…棚の上に住んでいました…", "…月に行くのが夢でした…",
+        "…だから跳んで、跳んで…", "…ずっと上まで…", "…月が「こんにちは」と言いました。🌙", "おしまい。💤")
 
-    val MAKE_UP = listOf(true to "…sorry. We can share? 🥺", false to "Halves! 🍪 Friends?", true to "Best friends. 💛")
+    val MAKE_UP = listOf(true to "…ごめんね。分け合える？🥺", false to "半分こ！🍪 友だち？", true to "大親友。💛")
 
-    val POSTCARDS = listOf("Hi from the beach! 🏖️ The sand gets everywhere.", "Greetings from the mountains! 🏔️ It's chilly up here.",
-        "Visiting my cousin in the fridge. 🧊 Brr!", "Hello from the library! 📚 Shhh.", "On a boat! ⛵ I'm a little seasick.",
-        "Camping under the stars! ⭐ Wish you were here.", "At a bakery. 🥐 Don't tell anyone.", "Hi from the moon! 🌙 (not really)")
+    val POSTCARDS = listOf("ビーチからこんにちは！🏖️ 砂があちこちに入る。", "山から挨拶！🏔️ ここは肌寒い。",
+        "冷蔵庫のいとこを訪問中。🧊 寒っ！", "図書館からこんにちは！📚 しーっ。", "船の上！⛵ ちょっと船酔い。",
+        "星空の下でキャンプ！⭐ 一緒だったらいいのに。", "パン屋さんにいます。🥐 内緒だよ。", "月からこんにちは！🌙（うそ）")
 
     val GIFTS = listOf(Decor.LAVA_LAMP, Decor.FRIENDSHIP_PHOTO, Decor.RARE_PLANT)
 
     /** Today's holiday, if any (a party day). */
     fun holiday(date: java.time.LocalDate): String? = when (date.monthValue to date.dayOfMonth) {
-        1 to 1 -> "New Year's Day"
-        2 to 14 -> "Valentine's Day"
-        7 to 4 -> "the Fourth of July"
-        10 to 31 -> "Halloween"
-        12 to 25 -> "Christmas"
-        else -> if (date.monthValue == 11 && date.dayOfWeek == java.time.DayOfWeek.THURSDAY && (date.dayOfMonth - 1) / 7 == 3) "Thanksgiving" else null
+        1 to 1 -> "元日"
+        2 to 14 -> "バレンタインデー"
+        7 to 4 -> "独立記念日"
+        10 to 31 -> "ハロウィン"
+        12 to 25 -> "クリスマス"
+        else -> if (date.monthValue == 11 && date.dayOfWeek == java.time.DayOfWeek.THURSDAY && (date.dayOfMonth - 1) / 7 == 3) "感謝祭" else null
     }
 }

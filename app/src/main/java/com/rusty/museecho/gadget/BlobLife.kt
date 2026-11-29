@@ -14,22 +14,22 @@ import kotlin.math.tan
 
 /** Things in the blob's room, unlocked over the weeks and by what happens. */
 enum class Decor(val label: String, val emoji: String) {
-    WINDOW("a window", "🪟"), RUG("a rug", "🟪"), PLANT("a plant", "🪴"), LAMP("a lamp", "💡"),
-    BOOKSHELF("a bookshelf", "📚"), STAR_POSTER("a star poster", "⭐"), FAIRY_LIGHTS("fairy lights", "✨"),
-    MOVIE_POSTER("a movie poster", "🎬"), UMBRELLA_STAND("an umbrella stand", "☂️"), SNOW_GLOBE("a snow globe", "❄️"),
-    PUMPKIN("a pumpkin", "🎃"), PHOTO_FRAME("a photo on the wall", "🖼️"), RECORD_PLAYER("a record player", "🎶"),
-    TROPHY("a little trophy", "🏆"),
+    WINDOW("窓", "🪟"), RUG("ラグ", "🟪"), PLANT("観葉植物", "🪴"), LAMP("ランプ", "💡"),
+    BOOKSHELF("本棚", "📚"), STAR_POSTER("星のポスター", "⭐"), FAIRY_LIGHTS("フェアリーライト", "✨"),
+    MOVIE_POSTER("映画のポスター", "🎬"), UMBRELLA_STAND("傘立て", "☂️"), SNOW_GLOBE("スノードーム", "❄️"),
+    PUMPKIN("かぼちゃ", "🎃"), PHOTO_FRAME("壁の写真", "🖼️"), RECORD_PLAYER("レコードプレーヤー", "🎶"),
+    TROPHY("小さなトロフィー", "🏆"),
     // Gifts from friends, and their postcards.
-    LAVA_LAMP("a lava lamp", "🫧"), FRIENDSHIP_PHOTO("a friendship photo", "📷"), RARE_PLANT("a rare glowing plant", "🌿"),
-    POSTCARDS("postcards on the wall", "💌"),
+    LAVA_LAMP("ラバランプ", "🫧"), FRIENDSHIP_PHOTO("友情の写真", "📷"), RARE_PLANT("珍しい光る植物", "🌿"),
+    POSTCARDS("壁のポストカード", "💌"),
     // From gifts.
-    WIND_CHIME("a wind chime", "🎐"), TEAPOT("a teapot", "🫖"), CUSHION("a big cushion", "🛋️"), BUNTING("bunting", "🎏"), WALL_CLOCK("a wall clock", "🕰️"),
+    WIND_CHIME("風鈴", "🎐"), TEAPOT("急須", "🫖"), CUSHION("大きなクッション", "🛋️"), BUNTING("ガーランド", "🎏"), WALL_CLOCK("壁時計", "🕰️"),
 }
 
 /** The room's seasonal decorations: a garland along the wall and something in the corner. */
 enum class RoomTheme(val label: String, val emoji: String) {
-    SPRING("spring", "🌸"), SUMMER("summer", "☀️"), AUTUMN("autumn", "🍂"), HALLOWEEN("Halloween", "🎃"),
-    WINTER_HOLIDAYS("the holidays", "🎄"), WINTER("winter", "❄️");
+    SPRING("春", "🌸"), SUMMER("夏", "☀️"), AUTUMN("秋", "🍂"), HALLOWEEN("ハロウィン", "🎃"),
+    WINTER_HOLIDAYS("ホリデーシーズン", "🎄"), WINTER("冬", "❄️");
 
     companion object {
         fun of(d: java.time.LocalDate): RoomTheme = when {
@@ -91,7 +91,7 @@ object LifeMath {
     fun clock(afterNoon: Int): String {
         val m = (afterNoon + 12 * 60) % (24 * 60)
         val h = m / 60
-        return "%d:%02d %s".format(if (h % 12 == 0) 12 else h % 12, m % 60, if (h < 12) "am" else "pm")
+        return "%d:%02d".format(h, m % 60)
     }
 
     /** Which room items are due after [days] of the blob having a room. */
@@ -105,12 +105,12 @@ object LifeMath {
     }
 
     val FRIEND_CHATS = listOf(
-        listOf(true to "Oh hi! 👋", false to "Hiii! I was in the neighbourhood.", true to "Want to see my room?", false to "Ooh, cozy! 🏠"),
-        listOf(false to "Knock knock!", true to "Who's there?", false to "Blob.", true to "Blob who?", false to "Blob-solutely happy to see you! 😄"),
-        listOf(false to "I brought snacks 🍪", true to "You're the best!", false to "Don't tell the humans.", true to "🤫"),
-        listOf(true to "Guess what I did today?", false to "Napped?", true to "...yes. 😴", false to "Same!"),
-        listOf(false to "Is it just me or is it bouncy in here?", true to "It's always bouncy here!", false to "Wheee! 🎈"),
-        listOf(true to "Look, I can do a hop!", false to "I can do two!", true to "Show-off. 😝"),
+        listOf(true to "あ、こんにちは！👋", false to "やっほー！近所にいたの。", true to "ぼくの部屋、見る？", false to "わあ、居心地いい！🏠"),
+        listOf(false to "トントン！", true to "だーれ？", false to "ブロブ。", true to "ブロブって？", false to "ブロブほど嬉しいことはないって意味！😄"),
+        listOf(false to "おやつ持ってきたよ 🍪", true to "最高！", false to "人間には内緒ね。", true to "🤫"),
+        listOf(true to "今日何したと思う？", false to "お昼寝？", true to "…うん。😴", false to "ぼくも！"),
+        listOf(false to "気のせい？ここ、よく跳ねる？", true to "ここはいつも跳ねるよ！", false to "わーい！🎈"),
+        listOf(true to "見て、ジャンプできるよ！", false to "ぼくは2回できる！", true to "自慢屋さん。😝"),
     )
 }
 
@@ -171,11 +171,11 @@ class BlobLife(
         prefs.edit().putString("room_decor", (have + d.name).joinToString(",")).apply()
         loadRoom()
         GadgetState.log("room: got ${d.name}")
-        DayLog.event("got ${d.label} for its room$why", "room")
+        DayLog.event("部屋に ${d.label} が増えた$why", "room")
         if (Prefs(context).blobRoom && !isQuiet() && !GadgetState.asleep.value && !quietly) {
             GadgetState.react(Reaction.HOP)
-            GadgetState.say("New for my room: ${d.label}! ${d.emoji}", 20)
-            snapshotSoon("Showing off ${d.label} ${d.emoji}", 1_500)
+            GadgetState.say("部屋に新しいもの: ${d.label}！${d.emoji}", 20)
+            snapshotSoon("${d.label} を見せびらかし中 ${d.emoji}", 1_500)
         }
     }
 
@@ -316,13 +316,13 @@ class BlobLife(
     private suspend fun albumLoop() {
         scope.launch {
             GadgetState.reaction.collect { r ->
-                if (r?.reaction == Reaction.CELEBRATE) snapshotSoon("Party time! 🎉", 1_200)
+                if (r?.reaction == Reaction.CELEBRATE) snapshotSoon("パーティーの時間！🎉", 1_200)
             }
         }
         scope.launch {
             GadgetState.style.collect { st ->
                 val acc = st.accessory?.takeIf { st.active(System.currentTimeMillis()) && it != Accessory.NONE } ?: return@collect
-                snapshotSoon("Trying on ${acc.name.lowercase().replace('_', ' ')}", 2_000)
+                snapshotSoon("${com.rusty.museecho.ui.outfitLabelJa(acc.name)} を試着中", 2_000)
             }
         }
         while (true) {
@@ -330,9 +330,9 @@ class BlobLife(
             val h = hour()
             if (h in 13..20 && !album.hasToday() && idle() && !isQuiet()) {
                 val caption = when (GadgetState.mood.value?.mood) {
-                    Mood.HAPPY -> "A happy afternoon ☀️"
-                    Mood.SLEEPY, Mood.DROWSY -> "A sleepy afternoon 😴"
-                    else -> listOf("Just hanging out", "Chilling at home 🏠", "Another day on the shelf").random()
+                    Mood.HAPPY -> "幸せな午後 ☀️"
+                    Mood.SLEEPY, Mood.DROWSY -> "眠い午後 😴"
+                    else -> listOf("のんびり中", "おうちでまったり 🏠", "棚の上の一日").random()
                 }
                 snapshot(caption)
             }
@@ -368,16 +368,16 @@ class BlobLife(
                 (h >= 23 || h < 4) && st.activeMinutes >= 15 && st.idleSeconds < 180 && lateNudgedFor != tonight -> {
                     lateNudgedFor = tonight
                     GadgetState.react(Reaction.YAWN)
-                    GadgetState.hold(HeldItem.NOTE, "🌙 It's late, time to wind down?", 10)
-                    GadgetState.say("It's getting late… maybe wrap up soon? 🌙", 30)
-                    DayLog.event("told you it was late while you were on the laptop", "laptop")
+                    GadgetState.hold(HeldItem.NOTE, "🌙 遅い時間。そろそろ切り上げる？", 10)
+                    GadgetState.say("もう遅いよ… そろそろ終わりにする？🌙", 30)
+                    DayLog.event("ノートPC中に、もう遅いと伝えた", "laptop")
                 }
                 st.activeMinutes >= 120 && !nudgedStreak && !isQuiet() -> {
                     nudgedStreak = true
                     GadgetState.react(Reaction.NUDGE)
-                    GadgetState.hold(HeldItem.NOTE, "💻 ${st.activeMinutes / 60} h at the laptop, take a break?", 15)
-                    GadgetState.say("You've been at it a while! Stretch? 🙆", 30)
-                    DayLog.event("suggested a break after ${st.activeMinutes / 60} hours on the laptop", "laptop")
+                    GadgetState.hold(HeldItem.NOTE, "💻 ノートPC ${st.activeMinutes / 60}時間。休憩しない？", 15)
+                    GadgetState.say("ずいぶん頑張ったね！ストレッチしない？🙆", 30)
+                    DayLog.event("ノートPC ${st.activeMinutes / 60}時間のあと、休憩をすすめた", "laptop")
                 }
             }
         }
@@ -439,7 +439,7 @@ class BlobLife(
         }
         val text = quietAsk(
             "Write my weekly report for the Echo Show screen, under 170 words, in three short parts, each starting on " +
-                "its own line with its heading: \"📚 School\", \"🫧 $blob's week\" and \"🖥️ Server\". Friendly and " +
+                "its own line with its heading: \"📚 学校\", \"🫧 $blob の1週間\" and \"🖥️ サーバー\". Write it in Japanese. Friendly and " +
                 "plain: what was due and what's coming up, the highlights of $blob's week, and anything that went wrong " +
                 "or stood out on the server (say so if it was a quiet week). Here are the real facts:\n$facts\n" +
                 "Reply with only the report: no title, no markdown symbols, no commands, and don't change anything on any device.",
@@ -449,8 +449,8 @@ class BlobLife(
         GadgetState.setWeekRecap(text.take(1500) to at)
         GadgetState.log("weekly report written")
         if (!isQuiet()) {
-            GadgetState.show(Screen.Text("📰 Your week", text.take(1500)))
-            GadgetState.say("Your weekly report is ready! 📰", 60)
+            GadgetState.show(Screen.Text("📰 今週のまとめ", text.take(1500)))
+            GadgetState.say("今週のまとめができました！📰", 60)
         }
         return true
     }
@@ -474,7 +474,7 @@ class BlobLife(
             ) {
                 hintedFor = tonight
                 GadgetState.react(Reaction.YAWN)
-                GadgetState.say("It's past your usual bedtime (about ${LifeMath.clock(usual)}) 🌙", 60)
+                GadgetState.say("いつもの就寝時間（${LifeMath.clock(usual)}ごろ）を過ぎています 🌙", 60)
             }
             delay(60_000)
         }

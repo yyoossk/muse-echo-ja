@@ -445,8 +445,8 @@ internal fun BookshelfTapTarget(blob: Offset, half: Float) {
         .size(with(density) { (38 * u).toDp() }, with(density) { (88 * u).toDp() })
         .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {
             val books = data.books
-            GadgetState.show(com.rusty.museecho.gadget.Screen.Reader("📚 Puff's bookshelf",
-                if (books.isEmpty()) "No books yet: they appear after book club, or when Puff curls up with one."
+            GadgetState.show(com.rusty.museecho.gadget.Screen.Reader("📚 ブロブの本棚",
+                if (books.isEmpty()) "まだ本がありません: 読書会のあとや、ブロブが本を読むと増えます。"
                 else books.reversed().joinToString("\n\n") { "**${it.title}**  \n_${it.reader}, ${it.date}_: ${it.review}" }))
         })
 }
@@ -460,7 +460,7 @@ internal fun SouvenirBadge(blob: Offset, half: Float) {
     val u = half / 110f
     Text(s.emoji, fontSize = 22.sp, modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset((blob.x + 62 * u).toInt(), (blob.y + 60 * u).toInt()) }
         .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {
-            GadgetState.show(com.rusty.museecho.gadget.Screen.Text("🎁 For Rusty", "${GadgetState.BlobCalled()} brought you ${s.what} from ${s.from}'s house! ${s.emoji}"))
+            GadgetState.show(com.rusty.museecho.gadget.Screen.Text("🎁 あなたへ", "${GadgetState.BlobCalled()} が ${s.from} の家から ${s.what} を持ってきました！${s.emoji}"))
         })
 }
 
@@ -476,7 +476,7 @@ internal fun WindowTapTarget(blob: Offset, half: Float) {
     Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((blob.x - 124 * u).toInt(), (blob.y - 114 * u).toInt()) }
         .size(with(density) { (50 * u).toDp() }, with(density) { (50 * u).toDp() })
         .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {
-            GadgetState.show(com.rusty.museecho.gadget.Screen.Reader("🔭 Constellations",
+            GadgetState.show(com.rusty.museecho.gadget.Screen.Reader("🔭 星座",
                 data.constellations.reversed().joinToString("\n\n") { "**⭐ ${it.name}**  \n${it.shape}  \n_${it.by}, ${it.date}_" }))
         })
 }

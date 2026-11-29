@@ -52,7 +52,7 @@ internal fun alarmDigitsToTime(digits: String): Pair<Int, Int>? {
 }
 
 private val TIMER_PRESETS = listOf(1, 3, 5, 10, 15, 20, 25, 30, 45, 60)
-private val DAYS = listOf("MONDAY" to "M", "TUESDAY" to "T", "WEDNESDAY" to "W", "THURSDAY" to "T", "FRIDAY" to "F", "SATURDAY" to "S", "SUNDAY" to "S")
+private val DAYS = listOf("MONDAY" to "月", "TUESDAY" to "火", "WEDNESDAY" to "水", "THURSDAY" to "木", "FRIDAY" to "金", "SATURDAY" to "土", "SUNDAY" to "日")
 
 /** Tap the clock: set a timer or an alarm by touch, no talking needed. */
 @Composable
@@ -90,7 +90,7 @@ private fun PadCard(actions: UiActions, onClose: () -> Unit) {
         // Left: mode, the time being typed, and presets / repeat days.
         Column(Modifier.weight(1f).fillMaxSize()) {
             Row(Modifier.background(Palette.night, RoundedCornerShape(50)).padding(4.dp)) {
-                listOf(false to "⏱  Timer", true to "⏰  Alarm").forEach { (mode, label) ->
+                listOf(false to "⏱  タイマー", true to "⏰  アラーム").forEach { (mode, label) ->
                     Text(label, color = if (alarmMode == mode) Palette.night else Palette.muted, fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.background(if (alarmMode == mode) Palette.amber else Color.Transparent, RoundedCornerShape(50))
@@ -103,15 +103,15 @@ private fun PadCard(actions: UiActions, onClose: () -> Unit) {
                 val d = digits.padStart(6, '0')
                 Text("${d.substring(0, 2)}:${d.substring(2, 4)}:${d.substring(4, 6)}",
                     color = if (digits.isEmpty()) Palette.muted else Palette.ink, fontSize = 50.sp, fontWeight = FontWeight.Light)
-                Text("hours : minutes : seconds", color = Palette.muted, fontSize = 12.sp)
+                Text("時 : 分 : 秒", color = Palette.muted, fontSize = 12.sp)
                 Spacer(Modifier.height(14.dp))
-                Text("Quick start", color = Palette.muted, fontSize = 13.sp)
+                Text("クイックスタート", color = Palette.muted, fontSize = 13.sp)
                 androidx.compose.foundation.layout.FlowRow(
                     Modifier.padding(top = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TIMER_PRESETS.forEach { m ->
-                        Text(if (m < 60) "$m min" else "1 hour", color = Palette.ink, fontSize = 15.sp,
+                        Text(if (m < 60) "$m 分" else "1時間", color = Palette.ink, fontSize = 15.sp,
                             modifier = Modifier.background(Palette.night, RoundedCornerShape(50)).clickable { startTimer(m * 60_000L) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp))
                     }
@@ -123,7 +123,7 @@ private fun PadCard(actions: UiActions, onClose: () -> Unit) {
                     Text(shown, color = if (t == null) Palette.muted else Palette.ink, fontSize = 56.sp, fontWeight = FontWeight.Light)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(false to "AM", true to "PM").forEach { (isPm, label) ->
+                        listOf(false to "午前", true to "午後").forEach { (isPm, label) ->
                             Text(label, color = if (pm == isPm) Palette.night else Palette.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.background(if (pm == isPm) Palette.amber else Palette.night, RoundedCornerShape(8.dp))
                                     .clickable { pm = isPm }.padding(horizontal = 10.dp, vertical = 4.dp))
@@ -131,7 +131,7 @@ private fun PadCard(actions: UiActions, onClose: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                Text(if (days.isEmpty()) "Rings once (tap days to repeat)" else "Repeats on the days picked", color = Palette.muted, fontSize = 13.sp)
+                Text(if (days.isEmpty()) "1回だけ（曜日をタップすると繰り返し）" else "選んだ曜日に繰り返し", color = Palette.muted, fontSize = 13.sp)
                 Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     DAYS.forEach { (day, letter) ->
                         val on = day in days
@@ -143,7 +143,7 @@ private fun PadCard(actions: UiActions, onClose: () -> Unit) {
                     }
                 }
                 Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Weekdays" to DAYS.take(5).map { it.first }.toSet(), "Every day" to DAYS.map { it.first }.toSet()).forEach { (label, set) ->
+                    listOf("平日" to DAYS.take(5).map { it.first }.toSet(), "毎日" to DAYS.map { it.first }.toSet()).forEach { (label, set) ->
                         Text(label, color = Palette.muted, fontSize = 13.sp,
                             modifier = Modifier.background(Palette.night, RoundedCornerShape(50)).clickable { days = set }
                                 .padding(horizontal = 12.dp, vertical = 6.dp))
@@ -184,7 +184,7 @@ private fun PadCard(actions: UiActions, onClose: () -> Unit) {
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(if (alarmMode) "Set alarm" else "Start timer", color = if (ready) Palette.ink else Palette.muted,
+                Text(if (alarmMode) "アラームをセット" else "タイマースタート", color = if (ready) Palette.ink else Palette.muted,
                     fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             }
         }

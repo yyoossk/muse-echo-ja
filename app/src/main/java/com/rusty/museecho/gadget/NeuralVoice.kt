@@ -124,8 +124,8 @@ class NeuralVoice(private val dir: File, private val log: (String) -> Unit) {
         staging.deleteRecursively()
         staging.mkdirs()
         http.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            if (!resp.isSuccessful) error("download failed (HTTP ${resp.code})")
-            val body = resp.body ?: error("empty download")
+            if (!resp.isSuccessful) error("ダウンロードに失敗しました（HTTP ${resp.code}）")
+            val body = resp.body ?: error("ダウンロードが空でした")
             val total = body.contentLength().takeIf { it > 0 } ?: (level.sizeMb * 1_048_576L)
             val counting = object : java.io.FilterInputStream(body.byteStream()) {
                 var read = 0L
@@ -144,7 +144,7 @@ class NeuralVoice(private val dir: File, private val log: (String) -> Unit) {
                     val rel = entry.name.substringAfter('/', "")
                     if (rel.isEmpty()) continue
                     val out = File(staging, rel)
-                    if (!out.canonicalPath.startsWith(root)) error("bad path in archive")
+                    if (!out.canonicalPath.startsWith(root)) error("アーカイブ内のパスが不正です")
                     if (entry.isDirectory) out.mkdirs() else {
                         out.parentFile?.mkdirs()
                         out.outputStream().use { tar.copyTo(it) }

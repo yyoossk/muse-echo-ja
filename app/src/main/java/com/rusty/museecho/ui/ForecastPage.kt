@@ -56,7 +56,7 @@ internal fun ForecastPage(actions: UiActions) {
         }
     }
     Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 64.dp, bottom = 84.dp)) {
-        Text("Forecast", color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+        Text("天気予報", color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
         val f = fc
         if (f == null) {
             Row(Modifier.fillMaxSize().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -101,14 +101,14 @@ private fun HourlyChart(f: Forecast, modifier: Modifier) {
     val tempStyle = TextStyle(color = Palette.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     val small = TextStyle(color = Palette.muted, fontSize = 12.sp)
     // Laid out once per forecast, not every frame.
-    val temps = remember(hours, Palette.theme) { hours.map { tm.measure("${it.tempF}°", tempStyle) } }
+    val temps = remember(hours, Palette.theme) { hours.map { tm.measure("${Weather.toC(it.tempF)}°", tempStyle) } }
     val labels = remember(hours, Palette.theme) {
-        hours.mapIndexed { i, h -> tm.measure(if (i == 0) "Now" else when (h.hour) { 0 -> "12a"; 12 -> "12p"; in 1..11 -> "${h.hour}a"; else -> "${h.hour - 12}p" }, small) }
+        hours.mapIndexed { i, h -> tm.measure(if (i == 0) "今" else "${h.hour}時", small) }
     }
     val rains = remember(hours, Palette.theme) { hours.map { tm.measure("${it.rainPct}%", TextStyle(color = Palette.teal, fontSize = 11.sp)) } }
     val sunLabels = remember(sunMarks, Palette.theme) {
         sunMarks.map { (up, _, time) ->
-            tm.measure((if (up) "↑ " else "↓ ") + time.format(java.time.format.DateTimeFormatter.ofPattern("h:mm")), TextStyle(color = Palette.amber, fontSize = 11.sp))
+            tm.measure((if (up) "↑ " else "↓ ") + time.format(java.time.format.DateTimeFormatter.ofPattern("H:mm")), TextStyle(color = Palette.amber, fontSize = 11.sp))
         }
     }
     if (hours.size < 2) return
@@ -200,14 +200,14 @@ private fun WeekList(f: Forecast, modifier: Modifier) {
     val weekHi = days.maxOf { it.highF }
     Column(modifier, verticalArrangement = Arrangement.SpaceBetween) {
         days.forEachIndexed { i, d ->
-            val name = if (i == 0) "Today" else runCatching {
-                java.time.LocalDate.parse(d.date).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.US)
+            val name = if (i == 0) "今日" else runCatching {
+                java.time.LocalDate.parse(d.date).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.JAPANESE)
             }.getOrDefault(d.date)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(name, color = if (i == 0) Palette.ink else Palette.muted, fontSize = 15.sp, modifier = Modifier.width(50.dp))
                 WeatherIcon(skyOf(d.code), 24.dp, Modifier.width(30.dp))
                 Text(if (d.rainPct >= 20) "${d.rainPct}%" else "", color = Palette.teal, fontSize = 12.sp, modifier = Modifier.width(36.dp))
-                Text("${d.lowF}°", color = Palette.muted, fontSize = 14.sp, modifier = Modifier.width(34.dp))
+                Text("${Weather.toC(d.lowF)}°", color = Palette.muted, fontSize = 14.sp, modifier = Modifier.width(34.dp))
                 // Where today's range sits within the week's.
                 Box(Modifier.weight(1f).height(6.dp).glass(RoundedCornerShape(50))) {
                     val span = (weekHi - weekLo).coerceAtLeast(1).toFloat()
@@ -220,7 +220,7 @@ private fun WeekList(f: Forecast, modifier: Modifier) {
                         if (end < 1f) Spacer(Modifier.weight(1f - end))
                     }
                 }
-                Text("${d.highF}°", color = Palette.ink, fontSize = 14.sp, modifier = Modifier.width(40.dp).padding(start = 8.dp))
+                Text("${Weather.toC(d.highF)}°", color = Palette.ink, fontSize = 14.sp, modifier = Modifier.width(40.dp).padding(start = 8.dp))
             }
         }
     }

@@ -15,23 +15,23 @@ internal data class ThemeColors(
 
 /** Whole-app colour themes (Setup > Theme, or the laptop settings page). */
 enum class AppTheme(val label: String, internal val colors: ThemeColors) {
-    MIDNIGHT("Midnight", ThemeColors(
+    MIDNIGHT("ミッドナイト", ThemeColors(
         night = Color(0xFF0E0B14), dusk = Color(0xFF1B1526), ink = Color(0xFFF3EEF8), muted = Color(0xFF9C93AB),
         violet = Color(0xFF8B6CFF), coral = Color(0xFFFF7A8A), teal = Color(0xFF45D3C7), amber = Color(0xFFFFC266), card = Color(0xFF231C30))),
-    FOREST("Forest", ThemeColors(
+    FOREST("フォレスト", ThemeColors(
         night = Color(0xFF0B1410), dusk = Color(0xFF13241B), ink = Color(0xFFEEF5EF), muted = Color(0xFF8FA597),
         violet = Color(0xFF5FBF7F), coral = Color(0xFFFF8A7A), teal = Color(0xFF7FD8C4), amber = Color(0xFFF2C66D), card = Color(0xFF1A2E23))),
-    SUNSET("Sunset", ThemeColors(
+    SUNSET("サンセット", ThemeColors(
         night = Color(0xFF160B14), dusk = Color(0xFF2A1220), ink = Color(0xFFFBEFF2), muted = Color(0xFFB293A2),
         violet = Color(0xFFFF7AA8), coral = Color(0xFFFF6F5E), teal = Color(0xFF7FC8D8), amber = Color(0xFFFFC266), card = Color(0xFF2B1626))),
-    OCEAN("Ocean", ThemeColors(
+    OCEAN("オーシャン", ThemeColors(
         night = Color(0xFF07121E), dusk = Color(0xFF0D2033), ink = Color(0xFFEAF4FA), muted = Color(0xFF8AA3B5),
         violet = Color(0xFF4FA3FF), coral = Color(0xFFFF7A8A), teal = Color(0xFF45D3C7), amber = Color(0xFFFFD58A), card = Color(0xFF13283D))),
-    MONO("Mono", ThemeColors(
+    MONO("モノ", ThemeColors(
         night = Color(0xFF000000), dusk = Color(0xFF111111), ink = Color(0xFFFFFFFF), muted = Color(0xFFB0B0B0),
         violet = Color(0xFFE6E6E6), coral = Color(0xFFFF6B6B), teal = Color(0xFFCFCFCF), amber = Color(0xFFFFD166), card = Color(0xFF1C1C1C))),
     /** Follows the laptop's ii dots colours (tools/desktop-sync); Midnight until they arrive. */
-    LAPTOP_COLOURS("Laptop colours", MIDNIGHT.colors),
+    LAPTOP_COLOURS("ノートPCの色", MIDNIGHT.colors),
     ;
 
     companion object {

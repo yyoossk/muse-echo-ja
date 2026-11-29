@@ -64,7 +64,7 @@ class Routines(file: File) : JsonFileState<RoutineList>(file, RoutineList.serial
     fun set(items: List<Routine>) = update {
         RoutineList(items.filter { r ->
             r.prompt.isNotBlank() && runCatching { java.time.LocalTime.parse(r.time) }.isSuccess
-        }.map { it.copy(label = it.label.trim().take(30).ifBlank { "Routine" }, prompt = it.prompt.trim().take(500),
+        }.map { it.copy(label = it.label.trim().take(30).ifBlank { "ルーティン" }, prompt = it.prompt.trim().take(500),
             days = it.days.filter { d -> runCatching { java.time.DayOfWeek.valueOf(d) }.isSuccess }) }.take(20))
     }
 }

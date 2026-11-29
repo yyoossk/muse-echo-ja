@@ -37,14 +37,14 @@ class OfflineAssistantTest {
 
     @Test
     fun answersTheBasics() {
-        assertEquals("Timer set for 5m.", bot.answer("Set a timer for five minutes"))
+        assertEquals("5分のタイマーをセットしました。", bot.answer("Set a timer for five minutes"))
         assertEquals(1, timers.items.value.size)
         val left = bot.answer("how much time is left on my timer")
-        assertTrue(left, left.startsWith("5m timer: 5m left"))
-        assertEquals("Cancelled 1 timer.", bot.answer("cancel the timer"))
-        assertEquals("It's 2:05 PM.", bot.answer("what time is it"))
-        assertTrue(bot.answer("set an alarm for seven a m").startsWith("Alarm set for 7:00 AM"))
-        assertTrue(bot.answer("what's the weather").contains("don't have the weather"))
-        assertTrue(bot.answer("tell me a joke").startsWith("I can't reach Pixel right now"))
+        assertTrue(left, left.startsWith("5分タイマー: あと 5分"))
+        assertEquals("1件のタイマーをキャンセルしました。", bot.answer("cancel the timer"))
+        assertEquals("14:05です。", bot.answer("what time is it"))
+        assertTrue(bot.answer("set an alarm for seven a m").startsWith("7:00 にアラームをセットしました"))
+        assertTrue(bot.answer("what's the weather").contains("天気の情報がありません"))
+        assertTrue(bot.answer("tell me a joke").startsWith("今は Pixel に届きません"))
     }
 }

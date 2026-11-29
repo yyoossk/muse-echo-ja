@@ -142,7 +142,7 @@ class Hub(private val context: Context) {
         val (code, body) = post("/homelab/restart", """{"name":${kotlinx.serialization.json.JsonPrimitive(name)}}""",
             mapOf("X-Requested-With" to "echo-settings"))
         val msg = body?.let { runCatching { ((json.parseToJsonElement(it) as JsonObject)["message"] as? kotlinx.serialization.json.JsonPrimitive)?.content }.getOrNull() }
-        (code == 200) to (msg ?: if (code == 0) "couldn't reach the Latitude" else "HTTP $code")
+        (code == 200) to (msg ?: if (code == 0) "Latitude に接続できませんでした" else "HTTP $code")
     }
 
     /** The Echo's settings, for echo-hub's /settings page on the laptop. */
@@ -222,28 +222,28 @@ class Hub(private val context: Context) {
     suspend fun backup(bundle: String): String? = withContext(Dispatchers.IO) {
         val key = backupKey
         val (reg, _) = post("/echo/register", """{"key":"$key"}""")
-        if (reg == 0) return@withContext "couldn't reach the echo-hub at $host"
-        if (reg != 200) return@withContext "the echo-hub knows a different Echo (reset its key on the Latitude)"
+        if (reg == 0) return@withContext "echo-hub（$host）に接続できませんでした"
+        if (reg != 200) return@withContext "echo-hub に別の Echo が登録されています（Latitude でキーをリセットしてください）"
         val (code, body) = post("/echo/backup", bundle, mapOf("X-Echo-Key" to key))
-        if (code == 200) null else "backup failed (HTTP $code${body?.let { ": " + it.take(80) } ?: ""})"
+        if (code == 200) null else "バックアップに失敗しました（HTTP $code${body?.let { ": " + it.take(80) } ?: ""}）"
     }
 
     /** The newest backup, or null with why. */
     suspend fun restore(): Pair<String?, String?> = withContext(Dispatchers.IO) {
         val key = backupKey
         val (reg, _) = post("/echo/register", """{"key":"$key"}""")
-        if (reg == 0) return@withContext null to "couldn't reach the echo-hub at $host"
-        if (reg != 200) return@withContext null to "the echo-hub knows a different Echo: on the Latitude run " +
+        if (reg == 0) return@withContext null to "echo-hub（$host）に接続できませんでした"
+        if (reg != 200) return@withContext null to "echo-hub に別の Echo が登録されています。Latitude で次を実行してください: " +
             "`python3 ~/.local/share/echo-hub/echo_hub.py reset-echo-key`, then try again"
         runCatching {
             http.newCall(Request.Builder().url("http://$host/echo/backup").header("X-Echo-Key", key).build()).execute().use {
                 when {
                     it.isSuccessful -> it.body?.string() to null
-                    it.code == 404 -> null to "no backup on the Latitude yet"
-                    else -> null to "restore failed (HTTP ${it.code})"
+                    it.code == 404 -> null to "Latitude にバックアップがまだありません"
+                    else -> null to "復元に失敗しました（HTTP ${it.code}）"
                 }
             }
-        }.getOrElse { null to "couldn't reach the echo-hub at $host" }
+        }.getOrElse { null to "echo-hub（$host）に接続できませんでした" }
     }
 
     suspend fun activity(): Activity? = withContext(Dispatchers.IO) {
@@ -258,13 +258,13 @@ class Hub(private val context: Context) {
     suspend fun download(release: Release): File = withContext(Dispatchers.IO) {
         val file = File(context.cacheDir, "update.apk")
         http.newCall(Request.Builder().url("http://$host/museecho/app.apk").build()).execute().use { resp ->
-            if (!resp.isSuccessful) error("download failed (HTTP ${resp.code})")
+            if (!resp.isSuccessful) error("ダウンロードに失敗しました（HTTP ${resp.code}）")
             resp.body!!.byteStream().use { input -> file.outputStream().use { input.copyTo(it) } }
         }
         val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
         if (!digest.equals(release.sha256, true)) {
             file.delete()
-            error("update failed its checksum")
+            error("更新ファイルのチェックサムが一致しませんでした")
         }
         file
     }
@@ -310,7 +310,7 @@ class InstallResultReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> com.rusty.museecho.gadget.GadgetState.log("update installed")
             else -> com.rusty.museecho.gadget.GadgetState.log(
-                "update not installed: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "cancelled"}")
+                "update not installed: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "キャンセルされました"}")
         }
     }
 }

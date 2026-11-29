@@ -52,14 +52,14 @@ internal fun DiaryContent(modifier: Modifier) {
         }
         val e = entries.getOrNull(entries.size - 1 - back)
         if (e == null) {
-            Text("Nothing yet. After 9 pm, ${GadgetState.museName.value} writes ${GadgetState.blobCalled()}'s day here.",
+            Text("まだ何もありません。夜9時を過ぎると、${GadgetState.museName.value} が${GadgetState.blobCalled()}の一日をここに書きます。",
                 color = Palette.muted, fontSize = 16.sp, modifier = Modifier.padding(top = 10.dp))
             return@Column
         }
         val date = runCatching {
-            java.time.LocalDate.parse(e.date).format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d", java.util.Locale.US))
+            java.time.LocalDate.parse(e.date).format(java.time.format.DateTimeFormatter.ofPattern("M月d日（E）", java.util.Locale.JAPANESE))
         }.getOrDefault(e.date)
-        Text("Dear diary · $date", color = Palette.muted, fontSize = 14.sp, fontStyle = FontStyle.Italic,
+        Text("日記 · $date", color = Palette.muted, fontSize = 14.sp, fontStyle = FontStyle.Italic,
             modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
         Box(Modifier.fillMaxWidth().weight(1f).glass(RoundedCornerShape(18.dp))) {
             Text(e.text, color = Palette.ink, fontSize = 16.sp, lineHeight = 23.sp,
@@ -83,7 +83,7 @@ internal fun DailyThingSign() {
     val thing by GadgetState.dailyThing.collectAsState()
     val t = thing ?: return
     if (t.date != java.time.LocalDate.now().toString()) return
-    val kind = when (t.kind) { "word" -> "Word of the day"; "history" -> "On this day"; else -> "Fact of the day" }
+    val kind = when (t.kind) { "word" -> "今日の言葉"; "history" -> "今日は何の日"; else -> "今日の豆知識" }
     // Short on the chip (the icon says which kind it is); tap for the whole thing on a card.
     Text("${DayWriting.thingIcon(t.kind)} ${t.title}", color = Palette.teal, fontSize = 13.sp, maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -101,12 +101,12 @@ internal fun DailyThingSign() {
 internal fun TreasureSign() {
     val data by GadgetState.friends.collectAsState()
     val t = data.treasure?.takeIf { !it.found && it.date == java.time.LocalDate.now().toString() } ?: return
-    val hider = data.friends.firstOrNull { it.id == t.friendId }?.shownName ?: "A friend"
-    Text("🗺️ Treasure hunt!", color = Palette.night, fontSize = 13.sp, maxLines = 1,
+    val hider = data.friends.firstOrNull { it.id == t.friendId }?.shownName ?: "友だち"
+    Text("🗺️ 宝探し！", color = Palette.night, fontSize = 13.sp, maxLines = 1,
         modifier = Modifier.background(Palette.amber, RoundedCornerShape(50))
             .clickable {
-                GadgetState.show(com.rusty.museecho.gadget.Screen.Text("🗺️ $hider's treasure hunt",
-                    t.riddle + "\n\nTap the right thing in ${GadgetState.blobCalled()}'s room to find it."))
+                GadgetState.show(com.rusty.museecho.gadget.Screen.Text("🗺️ $hider の宝探し",
+                    t.riddle + "\n\n${GadgetState.blobCalled()}の部屋で、正しいものをタップすると見つかります。"))
             }
             .padding(horizontal = 11.dp, vertical = 5.dp))
 }

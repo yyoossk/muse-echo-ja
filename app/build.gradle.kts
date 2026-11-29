@@ -5,6 +5,12 @@ import java.security.MessageDigest
 val gitCommitCount: Int = providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }
     .standardOutput.asText.get().trim().toIntOrNull() ?: 1
 
+// The release tag this build belongs to (e.g. "20261129-1100"), used by the
+// GitHub auto-update check. Pass -PbuildTag=<tag> or set BUILD_TAG when
+// building a release; plain dev builds get "dev" and are offered any release.
+val buildTag: String = (project.findProperty("buildTag") as String?)
+    ?: System.getenv("BUILD_TAG") ?: "dev"
+
 // The newest changes, shown once on the Echo after an update.
 val whatsNew: String = providers.exec { commandLine("git", "log", "-6", "--format=%s") }
     .standardOutput.asText.get().trim().lines().filter { it.isNotBlank() }
@@ -72,6 +78,7 @@ android {
         targetSdk = 34
         versionCode = gitCommitCount
         versionName = "0.3.$gitCommitCount"
+        buildConfigField("String", "BUILD_TAG", "\"" + buildTag.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
         buildConfigField("String", "WHATS_NEW", "\"" + whatsNew.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"")
         // The Echo Show 5 is 32-bit ARM; keeps Vosk's native libs for other ABIs out of the APK.
         ndk {

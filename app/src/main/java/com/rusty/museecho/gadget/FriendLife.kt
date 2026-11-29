@@ -107,7 +107,7 @@ class FriendLife(
                         Prefs(context).blobName = n
                         GadgetState.setBlobName(n)
                         GadgetState.log("the blob is called $n")
-                        if (!isQuiet()) GadgetState.say("My name is $n! 😊", 15)
+                        if (!isQuiet()) GadgetState.say("ぼくの名前は $n！😊", 15)
                     }
             }
             val f = store.data.friends.firstOrNull { it.name.isBlank() }
@@ -175,12 +175,12 @@ class FriendLife(
         val (item, lines) = when {
             prefs.getString("garden_watered", "") != today && rnd.nextBoolean() -> {
                 prefs.edit().putString("garden_watered", today).apply()
-                DayLog.event("watered the window-box garden", "garden")
-                HeldItem.WATERING_CAN to listOf("Watering my garden 🌱", "Grow, little plants! 🌿", "There. All watered! 💧")
+                DayLog.event("窓辺の庭に水をやった", "garden")
+                HeldItem.WATERING_CAN to listOf("庭に水やり中 🌱", "育て、小さな植物たち！🌿", "よし。水やり完了！💧")
             }
             rnd.nextInt(5) == 0 -> {
                 scope.launch { delay(40_000); addBook(GadgetState.BlobCalled()) }
-                HeldItem.NOTE to listOf("Reading a book 📖", "*turns a page*", "What a good story! ✨")
+                HeldItem.NOTE to listOf("本を読んでる 📖", "（ページをめくる）", "いいお話だな！✨")
             }
             else -> SOLO.random()
         }
@@ -199,13 +199,13 @@ class FriendLife(
     }
 
     private val SOLO = listOf(
-        HeldItem.NOTE to listOf("Writing in my diary 📝", "Dear diary… 🤔", "There. All written down! ✨"),
-        HeldItem.COFFEE to listOf("Coffee break ☕", "*sip*… ahh.", "Cozy. 😌"),
-        HeldItem.STAR to listOf("Star jumps! ⭐", "One… two… three… 💪", "Phew, that's my workout! 😅"),
-        HeldItem.CAMERA to listOf("Taking photos 📸", "Say cheese! 🧀", "That one's going in the album!"),
-        HeldItem.LETTER to listOf("Rereading old letters 💌", "Hehe, I love this one.", "My friends are the best. 💛"),
-        HeldItem.BALLOON to listOf("Look, a balloon! 🎈", "Don't float away… 🙈", "Got it! 😄"),
-        HeldItem.UMBRELLA to listOf("Practising my umbrella twirl ☂️", "*twirl*", "Ta-da! 🌂"),
+        HeldItem.NOTE to listOf("日記を書いてる 📝", "日記さん… 🤔", "よし。全部書いた！✨"),
+        HeldItem.COFFEE to listOf("コーヒーブレイク ☕", "（ひと口）… ああ。", "居心地いい。😌"),
+        HeldItem.STAR to listOf("スタージャンプ！⭐", "1… 2… 3… 💪", "ふう、いい運動！😅"),
+        HeldItem.CAMERA to listOf("写真を撮ってる 📸", "はい、チーズ！🧀", "これはアルバム行きだな！"),
+        HeldItem.LETTER to listOf("昔の手紙を読み返し 💌", "えへへ、これ大好き。", "ぼくの友だちは最高。💛"),
+        HeldItem.BALLOON to listOf("見て、風船！🎈", "飛んでいかないで… 🙈", "つかまえた！😄"),
+        HeldItem.UMBRELLA to listOf("傘回しの練習中 ☂️", "（くるっ）", "じゃーん！🌂"),
     )
 
     /** What to do, for the moment: music means dancing, the TV in the evening a movie, afternoons tea... */
@@ -314,8 +314,8 @@ class FriendLife(
             FriendsBrain.festival(today, h)?.let { once("fest_${it.name}") } == true -> {
                 val fest = FriendsBrain.festival(today, h)!!
                 GadgetState.react(Reaction.HOP)
-                GadgetState.say(if (fest == FriendsBrain.Festival.FAIR) "There's a harvest fair on our street today! 🍎🎪" else "The winter lights parade is tonight! 🏮✨", 12)
-                DayLog.event(if (fest == FriendsBrain.Festival.FAIR) "went to the harvest fair on the street" else "watched the winter lights parade", "festival")
+                GadgetState.say(if (fest == FriendsBrain.Festival.FAIR) "今日は通りに収穫祭があるよ！🍎🎪" else "今夜は冬のイルミネーションパレード！🏮✨", 12)
+                DayLog.event(if (fest == FriendsBrain.Festival.FAIR) "通りの収穫祭に行った" else "冬のイルミネーションパレードを見た", "festival")
             }
             // The first snow of the winter: everyone over to build a snowman.
             w != null && "snow" in w.summary.lowercase() && h in 8..19 &&
@@ -364,7 +364,7 @@ class FriendLife(
                 if (!isQuiet() && life.idle() && rnd.nextInt(4) == 0) {
                     val who = friends.maxByOrNull { it.closeness }!!
                     GadgetState.react(Reaction.PEEK)
-                    GadgetState.say("I wonder where ${who.name} is… 🪟", 20)
+                    GadgetState.say("${who.name} はどこかな… 🪟", 20)
                 }
             }
             // Away three days or more: a postcard (once per absence).
@@ -374,11 +374,11 @@ class FriendLife(
                     d.copy(postcards = (d.postcards + Postcard(f.id, text, java.time.LocalDate.now().toString())).takeLast(12),
                         friends = d.friends.map { if (it.id == f.id) it.copy(postcardMs = now) else it })
                 }
-                life.unlock(Decor.POSTCARDS, " from ${f.name}", quietly = true)
-                DayLog.event("got a postcard from ${f.name}: \"$text\"", "friend")
+                life.unlock(Decor.POSTCARDS, "（${f.name} から）", quietly = true)
+                DayLog.event("${f.name} からポストカードが届いた: 「$text」", "friend")
                 if (!isQuiet()) {
                     GadgetState.react(Reaction.HOP)
-                    GadgetState.hold(HeldItem.LETTER, "💌 Postcard from ${f.name}", 30)
+                    GadgetState.hold(HeldItem.LETTER, "💌 ${f.name} からのポストカード", 30)
                     GadgetState.say(text, 30)
                 }
             }
@@ -401,7 +401,7 @@ class FriendLife(
             else -> listOf("giggle", "wave", "blush").random()
         }
         GadgetState.scene { it.copy(tappedId = fid, tappedUntil = System.currentTimeMillis() + 2_500) }
-        GadgetState.setFriendSay(when (reaction) { "giggle" -> "Hehe! 😆"; "wave" -> "👋"; else -> "☺️" }, fid)
+        GadgetState.setFriendSay(when (reaction) { "giggle" -> "えへへ！😆"; "wave" -> "👋"; else -> "☺️" }, fid)
         scope.launch {
             delay(2_500)
             GadgetState.setFriendSay(null, fid)
@@ -443,7 +443,7 @@ class FriendLife(
         prefs.edit().putLong("friend_last", now).apply()
         GadgetState.log("friend visiting: ${f.shownName} ($act)")
         // Somewhere else (another page), the blob mentions who's over when you come back.
-        if (GadgetState.idlePage.value !in setOf(0, 8) && !isQuiet()) GadgetState.say("${f.shownName} came over! 👯", 8)
+        if (GadgetState.idlePage.value !in setOf(0, 8) && !isQuiet()) GadgetState.say("${f.shownName} が来た！👯", 8)
         val reunion = missing
         missing = false
         job = scope.launch {
@@ -454,17 +454,17 @@ class FriendLife(
                 delay(1_800) // walking in
                 if (reunion) {
                     GadgetState.react(Reaction.CELEBRATE)
-                    GadgetState.say("${f.shownName}! I missed you! 🥹", 6)
+                    GadgetState.say("${f.shownName}！会いたかった！🥹", 6)
                     hug(2_500)
                 }
                 // Two friends arriving together are often in the middle of something they did.
                 if (second != null) store.data.happenings.lastOrNull { !it.told && f.id in it.ids && second.id in it.ids }?.let { h ->
-                    say(f, FriendsBrain.hangoutLine(f, second, h.text.substringAfter(" and ").substringAfter(" ")), 3_800)
-                    say(second, "It's true! 😆", 2_500)
+                    say(f, FriendsBrain.hangoutLine(f, second, h.what()), 3_800)
+                    say(second, "ほんとだよ！😆", 2_500)
                     told(h)
                 }
                 playChapter(listOfNotNull(f, second))
-                scope.launch { delay(6_000); life.friendSnapshot("${FriendsBrain.activityLabel(act).replaceFirstChar { it.uppercase() }} with ${names(ids)}") }
+                scope.launch { delay(6_000); life.friendSnapshot("${names(ids)} と ${FriendsBrain.activityLabel(act)}") }
                 detail = when (act) {
                     "chat" -> chat(f, second)
                     "tag" -> tag(f, v)
@@ -503,8 +503,8 @@ class FriendLife(
                 linger(f, second, v)
                 // Good friends hug goodbye.
                 if (f.closeness >= 30) hug(2_000)
-                GadgetState.setFriendSay(if (act == "sleepover") "Thanks for having me! ☀️" else "Bye! 👋", f.id)
-                second?.let { GadgetState.setFriendSay("Bye bye! 👋", it.id) }
+                GadgetState.setFriendSay(if (act == "sleepover") "招いてくれてありがとう！☀️" else "バイバイ！👋", f.id)
+                second?.let { GadgetState.setFriendSay("バイバイバイ！👋", it.id) }
                 GadgetState.react(Reaction.WAVE)
                 delay(2_200)
             } finally {
@@ -515,10 +515,10 @@ class FriendLife(
                 record(f, act, detail, second)
             }
         }
-        return "${f.shownName} is visiting (${FriendsBrain.activityLabel(act)})"
+        return "${f.shownName} が来ています（${FriendsBrain.activityLabel(act)}）"
     }
 
-    private fun names(ids: List<String>) = ids.mapNotNull { store.friend(it)?.shownName }.joinToString(" and ")
+    private fun names(ids: List<String>) = ids.mapNotNull { store.friend(it)?.shownName }.joinToString(" と ")
 
     private fun record(f: Friend, act: String, detail: String, second: Friend?) {
         val today = java.time.LocalDate.now().toString()
@@ -540,7 +540,7 @@ class FriendLife(
         }
         if (second != null) bump(f.id, second.id, 4)
         val who = names(listOfNotNull(f.id, second?.id))
-        DayLog.friendVisited("$who came over for ${FriendsBrain.activityLabel(act)}" + if (detail.isNotEmpty()) " ($detail)" else "")
+        DayLog.friendVisited("$who が ${FriendsBrain.activityLabel(act)} に来た" + if (detail.isNotEmpty()) " ($detail)" else "")
     }
 
     private fun remember(f: Friend, memory: String) {
@@ -569,9 +569,9 @@ class FriendLife(
         delay((v.untilMs - System.currentTimeMillis() - leaveMs).coerceAtLeast(0))
 
     private val HANG_LINES = listOf(
-        false to "This is nice. ☺️", true to "Mm-hm. 😊", false to "What should we do next?", true to "Just hanging out is good.",
-        false to "Your room's so cozy!", true to "Thanks! 🏠", false to "*hums a little tune* ♪", true to "*bobs along* ♪",
-        false to "I like your window.", true to "You can see the weather from it! 🌤️", false to "Hehe. 😄", true to "Hehe! 😆",
+        false to "いい感じ。☺️", true to "うんうん。😊", false to "次は何する？", true to "のんびりするのもいいね。",
+        false to "あなたの部屋、居心地いい！", true to "ありがとう！🏠", false to "（鼻歌）♪", true to "（一緒に揺れる）♪",
+        false to "この窓、好き。", true to "天気が見えるもんね！🌤️", false to "えへ。😄", true to "えへへ！😆",
     )
 
     /** Quiet time together after the activity: the odd line or wiggle every so often, until the visit's up. */
@@ -581,11 +581,11 @@ class FriendLife(
             if (System.currentTimeMillis() >= v.untilMs - 6_000) break
             // Showing off a trick it's good at, now and then.
             store.data.tricks.filter { it.value >= 60 }.keys.randomOrNull()?.takeIf { rnd.nextInt(5) == 0 }?.let { trick ->
-                GadgetState.say("Watch this! 😎", 3)
+                GadgetState.say("見てて！😎", 3)
                 delay(1_500)
                 perform(trick, store.data.tricks[trick] ?: 0)
                 delay(3_000)
-                GadgetState.setFriendSay(listOf("Wow!! 👏", "How did you do that?! 😮", "Teach me! 🤩").random(), f.id)
+                GadgetState.setFriendSay(listOf("わあ！！👏", "どうやったの？！😮", "教えて！🤩").random(), f.id)
                 delay(3_000)
                 GadgetState.clearFriendSay()
                 continue
@@ -607,29 +607,29 @@ class FriendLife(
             val other = h.ids.firstOrNull { it != f.id }?.let { store.friend(it) }
             if (other != null) {
                 say(f, FriendsBrain.hangoutLine(f, other, h.what()), 4_200)
-                blob("No way! 😄", 2_500)
+                blob("うそ！😄", 2_500)
                 told(h)
             }
         }
         for ((mine, line) in FriendsBrain.chat(f, rnd)) if (mine) blob(line, 4_200) else say(f, line, 4_200)
-        second?.let { s -> say(s, "Can I join? 🙋", 3_000); blob("The more the merrier! 🎈", 3_000) }
+        second?.let { s -> say(s, "入れて？🙋", 3_000); blob("多いほうが楽しい！🎈", 3_000) }
         GadgetState.setMood(Mood.HAPPY, 30)
         return ""
     }
 
     private suspend fun tag(f: Friend, v: FriendVisit): String {
-        say(f, "Tag, you're it! 🏃", 2_000)
+        say(f, "鬼ごっこ、あなたが鬼！🏃", 2_000)
         while (System.currentTimeMillis() < v.untilMs - 4_000) {
             GadgetState.react(listOf(Reaction.WANDER, Reaction.HOP, Reaction.WANDER).random())
             delay(Reaction.WANDER.ms)
         }
         GadgetState.setMood(Mood.HAPPY, 30)
-        blob("Phew! 😅", 2_500)
+        blob("ふう！😅", 2_500)
         return ""
     }
 
     private suspend fun nap(f: Friend, v: FriendVisit): String {
-        say(f, if (f.p == Personality.SLEEPY) "*yaaawn* nap time? 😴" else "Mind if I nap here? 😴", 3_000)
+        say(f, if (f.p == Personality.SLEEPY) "*あくび* お昼寝の時間？😴" else "ここで昼寝していい？😴", 3_000)
         GadgetState.setMood(Mood.SLEEPY, ((v.untilMs - System.currentTimeMillis()) / 1000).toInt().coerceAtLeast(5))
         untilEnd(v)
         GadgetState.setMood(Mood.NEUTRAL, 0)
@@ -638,7 +638,7 @@ class FriendLife(
     }
 
     private suspend fun ticTacToe(f: Friend): String {
-        say(f, "Tic-tac-toe? I'm O! ⭕", 2_500)
+        say(f, "三目並べ？ぼくが O！⭕", 2_500)
         val (moves, winner) = FriendsBrain.ticTacToe(rnd)
         val cells = CharArray(9) { ' ' }
         moves.forEachIndexed { i, cell ->
@@ -649,19 +649,19 @@ class FriendLife(
         }
         delay(800)
         val result = when (winner) {
-            'X' -> { GadgetState.react(Reaction.CELEBRATE); say(f, "Rematch next time! 😤", 3_000); store.edit(f.id) { it.copy(losses = it.losses + 1) }; "the blob won" }
-            'O' -> { say(f, "I win! 🎉", 2_500); GadgetState.setMood(Mood.SAD, 8); blob("Aww. Good game! 🤝", 3_000); store.edit(f.id) { it.copy(wins = it.wins + 1) }; "${f.shownName} won" }
-            else -> { blob("A draw! 🤝", 3_000); "a draw" }
+            'X' -> { GadgetState.react(Reaction.CELEBRATE); say(f, "次は負けない！😤", 3_000); store.edit(f.id) { it.copy(losses = it.losses + 1) }; "ブロブの勝ち" }
+            'O' -> { say(f, "ぼくの勝ち！🎉", 2_500); GadgetState.setMood(Mood.SAD, 8); blob("あー。いい勝負だった！🤝", 3_000); store.edit(f.id) { it.copy(wins = it.wins + 1) }; "${f.shownName} の勝ち" }
+            else -> { blob("引き分け！🤝", 3_000); "引き分け" }
         }
         GadgetState.scene { it.copy(board = null) }
         return result
     }
 
     private suspend fun rps(f: Friend): String {
-        say(f, "Rock, paper, scissors! Best of three!", 2_500)
+        say(f, "じゃんけん！三本勝負！", 2_500)
         var score = 0
         repeat(3) {
-            say(f, "Rock… paper… scissors…", 1_800)
+            say(f, "じゃん… けん…", 1_800)
             val a = rnd.nextInt(3); val b = rnd.nextInt(3)
             GadgetState.say(FriendsBrain.RPS_EMOJI[a], 3)
             GadgetState.setFriendSay(FriendsBrain.RPS_EMOJI[b], f.id)
@@ -672,14 +672,14 @@ class FriendLife(
             GadgetState.setFriendSay(null, f.id)
         }
         return when {
-            score > 0 -> { GadgetState.react(Reaction.CELEBRATE); blob("I win! 🏆", 3_000); store.edit(f.id) { it.copy(losses = it.losses + 1) }; "the blob won" }
-            score < 0 -> { say(f, "Victory! 🏆", 3_000); store.edit(f.id) { it.copy(wins = it.wins + 1) }; "${f.shownName} won" }
-            else -> { blob("Tie! Again sometime 😄", 3_000); "a tie" }
+            score > 0 -> { GadgetState.react(Reaction.CELEBRATE); blob("ぼくの勝ち！🏆", 3_000); store.edit(f.id) { it.copy(losses = it.losses + 1) }; "ブロブの勝ち" }
+            score < 0 -> { say(f, "勝った！🏆", 3_000); store.edit(f.id) { it.copy(wins = it.wins + 1) }; "${f.shownName} の勝ち" }
+            else -> { blob("あいこ！また今度 😄", 3_000); "あいこ" }
         }
     }
 
     private suspend fun catch(f: Friend): String {
-        say(f, "Catch! ⚾", 2_000)
+        say(f, "キャッチ！⚾", 2_000)
         var bonked = false
         repeat(8) { i ->
             val toFriend = i % 2 == 0
@@ -688,17 +688,17 @@ class FriendLife(
             if (!toFriend && !bonked && rnd.nextFloat() < 0.18f) {
                 bonked = true
                 GadgetState.react(Reaction.STARTLE)
-                GadgetState.say("Ow! 😵", 3)
-                say(f, "Oops! Sorry!! 😅", 2_500)
+                GadgetState.say("いてっ！😵", 3)
+                say(f, "おっと！ごめん！！😅", 2_500)
                 remember(f, "the time the ball bonked you")
             } else delay(300)
         }
         GadgetState.scene { it.copy(throwAt = 0) }
-        return if (bonked) "the ball bonked the blob" else ""
+        return if (bonked) "ボールがブロブに当たった" else ""
     }
 
     private suspend fun dance(f: Friend, v: FriendVisit): String {
-        say(f, "I heard music! 💃", 2_500)
+        say(f, "音楽が聞こえた！💃", 2_500)
         GadgetState.setMood(Mood.HAPPY, ((v.untilMs - System.currentTimeMillis()) / 1000).toInt().coerceAtLeast(5))
         untilEnd(v)
         return ""
@@ -706,10 +706,10 @@ class FriendLife(
 
     private suspend fun movie(f: Friend, v: FriendVisit): String {
         GadgetState.scene { it.copy(popcorn = true) }
-        say(f, "Ooh, what are we watching? 🍿", 3_000)
-        blob("Shh, it's starting! 🎬", 3_000)
+        say(f, "お、何を見るの？🍿", 3_000)
+        blob("しーっ、始まるよ！🎬", 3_000)
         untilEnd(v)
-        say(f, "That was good! 🍿", 2_500)
+        say(f, "よかった！🍿", 2_500)
         GadgetState.scene { it.copy(popcorn = false) }
         return ""
     }
@@ -718,10 +718,10 @@ class FriendLife(
         val birthday = GadgetState.specialDays.value.any { "birthday" in it.title.lowercase() &&
             runCatching { java.time.LocalDate.parse(it.date.take(10)) == java.time.LocalDate.now() }.getOrDefault(false) }
         val snack = if (birthday) "🎂" else listOf("🍪", "🧁", "🍩").random()
-        say(f, "I brought ${if (birthday) "cake! 🎂" else "snacks! $snack"}", 3_000)
+        say(f, "${if (birthday) "ケーキ！🎂" else "おやつ！$snack"} を持ってきた！", 3_000)
         GadgetState.scene { it.copy(teacups = true, snack = snack) }
-        blob("Tea time! ☕", 3_000)
-        second?.let { say(it, "One lump or two? 🫖", 3_000) }
+        blob("お茶の時間！☕", 3_000)
+        second?.let { say(it, "お砂糖は1つ？2つ？🫖", 3_000) }
         untilEnd(v)
         GadgetState.scene { it.copy(teacups = false, snack = "") }
         return ""
@@ -729,8 +729,8 @@ class FriendLife(
 
     private suspend fun sleepover(f: Friend, v: FriendVisit): String {
         GadgetState.scene { it.copy(pillow = true) }
-        say(f, "Sleepover!! 🛏️", 3_000)
-        blob("Yay! 🌙", 2_500)
+        say(f, "お泊まり！！🛏️", 3_000)
+        blob("やった！🌙", 2_500)
         untilEnd(v, 2_000)
         return "a sleepover"
     }
@@ -738,17 +738,17 @@ class FriendLife(
     private suspend fun hideSeek(f: Friend): String {
         val spots = listOf(Decor.PLANT, Decor.LAMP, Decor.BOOKSHELF, Decor.RARE_PLANT).filter { life.has(it) }
         val spot = spots.randomOrNull() ?: Decor.RUG
-        say(f, "Hide and seek! Count to ten! 🙈", 2_500)
-        blob("1… 2… 3… …10! Ready or not! 👀", 3_000)
+        say(f, "かくれんぼ！10まで数えて！🙈", 2_500)
+        blob("1… 2… 3… …10！もういいかい！👀", 3_000)
         GadgetState.scene { it.copy(hidingAt = spot.name) }
         repeat(3) {
             GadgetState.react(listOf(Reaction.PEEK, Reaction.WANDER, Reaction.PEEK).random())
             delay(2_800)
         }
         GadgetState.react(Reaction.HOP)
-        blob("Found you! 😄", 2_000)
+        blob("見つけた！😄", 2_000)
         GadgetState.scene { it.copy(hidingAt = null) }
-        say(f, "Aww, again later! 😆", 2_500)
+        say(f, "あー、また今度ね！😆", 2_500)
         return "${f.shownName} hid behind the ${spot.name.lowercase().replace('_', ' ')}"
     }
 
@@ -759,70 +759,70 @@ class FriendLife(
             if (friendReads) say(f, line, 3_800) else blob(line, 3_800)
         }
         // The listener has dozed off by the end.
-        if (friendReads) GadgetState.setMood(Mood.SLEEPY, 20) else say(f, "Zzz… 💤", 3_000)
+        if (friendReads) GadgetState.setMood(Mood.SLEEPY, 20) else say(f, "すー… 💤", 3_000)
         GadgetState.scene { it.copy(book = false) }
-        return if (friendReads) "${f.shownName} read a story" else "the blob read ${f.shownName} a story"
+        return if (friendReads) "${f.shownName} が物語を読んだ" else "ブロブが ${f.shownName} に物語を読んだ"
     }
 
     private suspend fun party(f: Friend, v: FriendVisit): String {
-        val what = partyFor.ifBlank { FriendsBrain.holiday(java.time.LocalDate.now()) ?: "today" }
+        val what = partyFor.ifBlank { FriendsBrain.holiday(java.time.LocalDate.now()) ?: "今日" }
         GadgetState.scene { it.copy(party = true) }
         val now = System.currentTimeMillis()
         val keep = GadgetState.style.value
         GadgetState.setStyle(keep.copy(accessory = Accessory.PARTY_HAT, untilMs = v.untilMs))
         GadgetState.react(Reaction.CELEBRATE)
-        say(f, "Happy $what! 🎉", 3_000)
+        say(f, if (what == "今日") "お祝いだ！🎉" else "$what おめでとう！🎉", 3_000)
         GadgetState.hold(HeldItem.CAKE, "🎉 $what", ((v.untilMs - now) / 60_000).toInt().coerceAtLeast(1))
         untilEnd(v)
         GadgetState.setStyle(keep)
         GadgetState.scene { it.copy(party = false) }
-        remember(f, "the $what party")
-        return "a party for $what"
+        remember(f, "$what のパーティー")
+        return "$what のパーティー"
     }
 
     private suspend fun comfort(f: Friend): String {
-        say(f, "Hey… it'll be okay. 🤗", 3_000)
+        say(f, "ねえ… 大丈夫だよ。🤗", 3_000)
         hug(3_000)
-        blob("Thanks. I feel better. 💛", 3_000)
-        return "${f.shownName} came to cheer it up"
+        blob("ありがとう。元気出た。💛", 3_000)
+        return "${f.shownName} が励ましに来た"
     }
 
     private suspend fun gift(f: Friend): String {
         val d = FriendsBrain.GIFTS.firstOrNull { !life.has(it) } ?: return chat(f, null)
-        say(f, "I brought you something! 🎁", 3_000)
-        GadgetState.hold(HeldItem.GIFT, "From ${f.shownName}", 1)
+        say(f, "プレゼント持ってきた！🎁", 3_000)
+        GadgetState.hold(HeldItem.GIFT, "${f.shownName} から", 1)
         delay(2_500)
-        life.unlock(d, " from ${f.shownName}", quietly = true)
+        life.unlock(d, "（${f.shownName} から）", quietly = true)
         GadgetState.react(Reaction.CELEBRATE)
-        blob("${d.label.replaceFirstChar { it.uppercase() }}! Thank you!! 🥰", 3_500)
-        remember(f, "when you gave me ${d.label}")
-        return "${f.shownName} gave it ${d.label}"
+        blob("${d.label}！ありがとう！！🥰", 3_500)
+        remember(f, "${d.label} をくれたとき")
+        return "${f.shownName} が ${d.label} をくれた"
     }
 
     private suspend fun redecorate(f: Friend): String {
         val d = movable().randomOrNull() ?: return chat(f, null)
         val item = d.label.removePrefix("a ").removePrefix("an ")
-        say(f, "Ooh, what if the $item went over here? 🛋️", 3_000)
+        say(f, "ねえ、$item をこっちに置いたら？🛋️", 3_000)
         val shift = (if (rnd.nextBoolean()) 1 else -1) * (24f + rnd.nextInt(20))
         setShift(d, shift)
         delay(1_800)
         return if (rnd.nextBoolean()) {
             GadgetState.react(Reaction.NOD)
-            blob("I love it! 😍", 3_000)
+            blob("大好き！😍", 3_000)
             "${f.shownName} moved the $item (and it stayed)"
         } else {
             GadgetState.setMood(Mood.CURIOUS, 6)
-            blob("Hmm… 🤔", 3_000)
-            say(f, "No? 😅", 2_000)
+            blob("うーん… 🤔", 3_000)
+            say(f, "ちがう？😅", 2_000)
             setShift(d, 0f)
-            blob("Back where it was. 😌", 2_500)
-            "${f.shownName} moved the $item, and the blob moved it back"
+            blob("元の場所に戻した。😌", 2_500)
+            "${f.shownName} が $item を動かして、ブロブが戻した"
         }
     }
 
     // -- Friends with each other ------------------------------------------------------------------
 
-    private fun Happening.what() = text.substringAfter(" and ").substringAfter(" ")
+    private fun Happening.what() = if (" は " in text) text.substringAfter(" は ") else text.substringAfter(" and ").substringAfter(" ")
 
     /** Someone [f] gets on with (closer bonds likelier), for a visit together. */
     private fun pickBuddy(f: Friend): Friend? {
@@ -840,7 +840,7 @@ class FriendLife(
 
     private fun told(h: Happening) {
         store.update { d -> d.copy(happenings = d.happenings.map { if (it == h) it.copy(told = true) else it }) }
-        DayLog.event("heard that ${h.text}", "friend")
+        DayLog.event("${h.text}、と聞いた", "friend")
     }
 
     /** Two friends get up to something together right now (the playground). */
@@ -850,9 +850,9 @@ class FriendLife(
         val a = named.random()
         val b = pickBuddy(a)?.takeIf { it.name.isNotBlank() } ?: return null
         val what = FriendsBrain.HANGOUTS.random()
-        store.update { d -> d.copy(happenings = (d.happenings + Happening(java.time.LocalDate.now().toString(), listOf(a.id, b.id), "${a.name} and ${b.name} $what")).takeLast(40)) }
+        store.update { d -> d.copy(happenings = (d.happenings + Happening(java.time.LocalDate.now().toString(), listOf(a.id, b.id), "${a.name} と ${b.name} は $what")).takeLast(40)) }
         bump(a.id, b.id, 6)
-        return "${a.name} and ${b.name} $what"
+        return "${a.name} と ${b.name} は $what"
     }
 
     /** Now and then, two friends get up to something on their own (once or twice a day). */
@@ -866,7 +866,7 @@ class FriendLife(
             val a = named.random()
             val b = pickBuddy(a)?.takeIf { it.name.isNotBlank() } ?: continue
             val what = FriendsBrain.HANGOUTS.random()
-            store.update { d -> d.copy(happenings = (d.happenings + Happening(today, listOf(a.id, b.id), "${a.name} and ${b.name} $what")).takeLast(40)) }
+            store.update { d -> d.copy(happenings = (d.happenings + Happening(today, listOf(a.id, b.id), "${a.name} と ${b.name} は $what")).takeLast(40)) }
             bump(a.id, b.id, 6)
             GadgetState.log("friends hung out: ${a.name} and ${b.name} $what")
         }
@@ -906,10 +906,10 @@ class FriendLife(
         prefs.edit().putLong("letter_last", System.currentTimeMillis()).apply()
         store.update { it.copy(letters = (it.letters + Letter(f.id, java.time.LocalDate.now().toString(), text.take(1200), System.currentTimeMillis())).takeLast(60)) }
         GadgetState.log("letter from ${f.name}")
-        DayLog.event("got a letter from ${f.name}", "friend")
+        DayLog.event("${f.name} から手紙が届いた", "friend")
         if (!isQuiet() && !GadgetState.asleep.value) {
             GadgetState.react(Reaction.HOP)
-            GadgetState.hold(HeldItem.LETTER, "✉️ Letter from ${f.name}", 60)
+            GadgetState.hold(HeldItem.LETTER, "✉️ ${f.name} からの手紙", 60)
             // It reads the letter out, a sentence at a time, in its bubble.
             scope.launch {
                 delay(2_000)
@@ -946,11 +946,11 @@ class FriendLife(
         store.update { it.copy(letters = (it.letters + Letter(f.id, java.time.LocalDate.now().toString(), text.take(1200),
             System.currentTimeMillis(), read = true, fromBlob = true)).takeLast(80)) }
         GadgetState.log("wrote back to ${f.name}")
-        DayLog.event("wrote a letter back to ${f.name}", "friend")
+        DayLog.event("${f.name} に返事を書いた", "friend")
         if (!isQuiet() && !GadgetState.asleep.value) {
             GadgetState.react(Reaction.HOP)
-            GadgetState.hold(HeldItem.LETTER, "📮 To ${f.name}", 10)
-            GadgetState.say("Posting my reply to ${f.name}! 📮", 10)
+            GadgetState.hold(HeldItem.LETTER, "📮 ${f.name} 宛て", 10)
+            GadgetState.say("${f.name} に返事を出すよ！📮", 10)
         }
         return true
     }
@@ -976,7 +976,7 @@ class FriendLife(
                     val ids = story.cast.mapNotNull { n -> named.firstOrNull { it.name.equals(n, ignoreCase = true) }?.id }
                     store.update { it.copy(story = story.copy(cast = ids.ifEmpty { listOf(named.first().id) })) }
                     GadgetState.log("a new story: ${story.title}")
-                    DayLog.event("a new adventure began: \"${story.title}\"", "story")
+                    DayLog.event("新しい冒険が始まった: 「${story.title}」", "story")
                 }
             }
             delay(30 * 60_000L)
@@ -998,18 +998,18 @@ class FriendLife(
         when {
             speaker != null -> say(speaker, beat.line, 5_000)
             beat.who.equals(GadgetState.blobName.value, ignoreCase = true) || beat.who.equals("blob", true) -> blob(beat.line, 5_000)
-            else -> blob("${beat.who} says: \"${beat.line}\"", 5_000)
+            else -> blob("${beat.who}: 「${beat.line}」", 5_000)
         }
         val next = s.copy(at = s.at + 1, lastPlayed = today)
         store.update { it.copy(story = next) }
-        DayLog.event("story \"${s.title}\" (${s.at + 1}/${s.chapters.size}): ${beat.line}", "story")
+        DayLog.event("物語「${s.title}」（${s.at + 1}/${s.chapters.size}）: ${beat.line}", "story")
         if (next.done) {
             GadgetState.react(Reaction.CELEBRATE)
-            blob("The end! 🎉 What an adventure.", 3_000)
+            blob("おしまい！🎉 すごい冒険だった。", 3_000)
             for (id in s.cast) store.friend(id)?.let { remember(it, "our adventure \"${s.title}\"") }
             store.update { it.copy(pastStories = (it.pastStories + s.title).takeLast(20)) }
             prefs.edit().putLong("story_ended", System.currentTimeMillis()).apply()
-        } else blob(listOf("Ooh! 😮", "No way!", "And then what?! 👀", "I can't wait! ✨").random(), 2_500)
+        } else blob(listOf("おお！😮", "うそ！", "それでそれで？！👀", "続きが待ちきれない！✨").random(), 2_500)
     }
 
     // -- The garden ---------------------------------------------------------------------
@@ -1036,9 +1036,9 @@ class FriendLife(
         prefs.edit().putInt("gifts_sent", prefs.getInt("gifts_sent", 0) + 1).apply()
         GadgetState.lastTouch = System.currentTimeMillis()
         GadgetState.setAsleep(false)
-        GadgetState.hold(HeldItem.GIFT, "🎁 From Rusty", 1)
+        GadgetState.hold(HeldItem.GIFT, "🎁 あなたから", 1)
         GadgetState.react(Reaction.HOP)
-        GadgetState.say("A present? For me?! 🎁", 4)
+        GadgetState.say("プレゼント？ぼくに？！🎁", 4)
         delay(3_500)
         GadgetState.react(Reaction.CELEBRATE)
         val what = when (kind) {
@@ -1046,21 +1046,21 @@ class FriendLife(
                 addOutfit(a.name)
                 GadgetState.setStyle(GadgetState.style.value.copy(accessory = a, untilMs = System.currentTimeMillis() + 86_400_000L))
                 BlobStyles.save(context, GadgetState.style.value)
-                "a ${a.name.lowercase().replace('_', ' ')}"
-            } ?: "a hat"
+                "${com.rusty.museecho.ui.outfitLabelJa(a.name)}"
+            } ?: "帽子"
             "snack" -> {
                 val item = if (value.equals("coffee", true)) HeldItem.COFFEE else HeldItem.CAKE
                 GadgetState.hold(item, "", 15)
-                value.ifBlank { "a snack" }
+                value.ifBlank { "おやつ" }
             }
             "room" -> {
                 val d = FriendsBrain.MARKET.firstOrNull { !life.has(it) } ?: FriendsBrain.GIFTS.firstOrNull { !life.has(it) }
-                if (d != null) { life.unlock(d, " from Rusty", quietly = true); d.label } else { GadgetState.hold(HeldItem.STAR, "", 15); "a shiny star" }
+                if (d != null) { life.unlock(d, "（あなたから）", quietly = true); d.label } else { GadgetState.hold(HeldItem.STAR, "", 15); "キラキラの星" }
             }
-            else -> { GadgetState.hold(HeldItem.STAR, "", 15); "a shiny star" }
+            else -> { GadgetState.hold(HeldItem.STAR, "", 15); "キラキラの星" }
         }
-        GadgetState.say("$what! Thank you, Rusty!! 🥰" + if (note.isNotBlank()) "  \"${note.take(80)}\"" else "", 12)
-        DayLog.event("got a gift from Rusty: $what" + if (note.isNotBlank()) " (note: \"$note\")" else "", "gift")
+        GadgetState.say("$what！ありがとう！！🥰" + if (note.isNotBlank()) "  「${note.take(80)}」" else "", 12)
+        DayLog.event("あなたからプレゼントをもらった: $what" + if (note.isNotBlank()) "（メモ: 「$note」）" else "", "gift")
     }
 
     // -- Wardrobe --------------------------------------------------------------------------------
@@ -1068,7 +1068,7 @@ class FriendLife(
     fun addOutfit(name: String) {
         if (name in store.data.wardrobe || Accessory.entries.none { it.name == name }) return
         store.update { it.copy(wardrobe = it.wardrobe + name) }
-        DayLog.event("got ${name.lowercase().replace('_', ' ')} for its wardrobe", "wardrobe")
+        DayLog.event("衣装に ${com.rusty.museecho.ui.outfitLabelJa(name)} が増えた", "wardrobe")
     }
 
     /** Wear [name] for the rest of today (from the Wardrobe tab, or Puff's own morning pick). */
@@ -1081,7 +1081,7 @@ class FriendLife(
         store.update { it.copy(outfit = "$today|${acc.name}") }
         if (announce && acc != Accessory.NONE && !isQuiet()) {
             GadgetState.react(Reaction.HOP)
-            GadgetState.say("Today's outfit: ${acc.name.lowercase().replace('_', ' ')}! ✨", 8)
+            GadgetState.say("今日の衣装: ${com.rusty.museecho.ui.outfitLabelJa(acc.name)}！✨", 8)
         }
     }
 
@@ -1100,8 +1100,8 @@ class FriendLife(
                 GadgetState.setRoomTheme(theme.name)
                 if (!old.isNullOrEmpty()) {
                     GadgetState.react(Reaction.HOP)
-                    GadgetState.say("Decorating for ${theme.label}! ${theme.emoji}", 15)
-                    DayLog.event("decorated its room for ${theme.label}", "room")
+                    GadgetState.say("${theme.label} の飾り付け！${theme.emoji}", 15)
+                    DayLog.event("${theme.label} に部屋を飾った", "room")
                 }
             }
             if (!isQuiet() && h in 6..11) {
@@ -1125,13 +1125,13 @@ class FriendLife(
                 bigDayToday()?.takeIf { prefs.getString("bigday_luck", "") != today.toString() }?.let { note ->
                     prefs.edit().putString("bigday_luck", today.toString()).apply()
                     GadgetState.react(Reaction.CELEBRATE)
-                    GadgetState.say("Good luck with $note today, Rusty! 🍀", 60)
+                    GadgetState.say("今日の $note、頑張って！🍀", 60)
                 }
             }
             // Evening after a big day: how did it go?
             if (!isQuiet() && h in 18..21) bigDayToday()?.takeIf { prefs.getString("bigday_ask", "") != today.toString() }?.let { note ->
                 prefs.edit().putString("bigday_ask", today.toString()).apply()
-                GadgetState.say("How did $note go? 💛", 120)
+                GadgetState.say("$note はどうだった？💛", 120)
             }
             delay(15 * 60_000L)
         }
@@ -1149,7 +1149,7 @@ class FriendLife(
         val skill = FriendsBrain.practiced(store.data.tricks[trick] ?: 0, goes)
         store.update { d -> d.copy(tricks = d.tricks + (trick to skill), practice = d.practice.filterKeys { it.startsWith(today) } + (key to goes + 1)) }
         scope.launch { perform(trick, skill) }
-        if (skill >= 90 && (store.data.tricks[trick] ?: 0) < 90) DayLog.event("mastered ${FriendsBrain.TRICKS.toMap()[trick] ?: trick}", "trick")
+        if (skill >= 90 && (store.data.tricks[trick] ?: 0) < 90) DayLog.event("${FriendsBrain.TRICKS.toMap()[trick] ?: trick} をマスターした", "trick")
         return skill
     }
 
@@ -1170,8 +1170,8 @@ class FriendLife(
         delay(1_500)
         if (lands) {
             if (skill >= 90) GadgetState.react(Reaction.CELEBRATE)
-            GadgetState.say(if (skill >= 90) "Ta-da! ✨ Perfect!" else "Did it! 😄", 4)
-        } else GadgetState.say(listOf("Oops! 😅", "Wobbly… 🙃", "Almost! 🤏").random(), 4)
+            GadgetState.say(if (skill >= 90) "じゃーん！✨ 完璧！" else "できた！😄", 4)
+        } else GadgetState.say(listOf("おっと！😅", "よろよろ… 🙃", "あと少し！🤏").random(), 4)
     }
 
     // -- The Sunday paper --------------------------------------------------------------------------
@@ -1181,12 +1181,12 @@ class FriendLife(
     private suspend fun birthday(f: Friend, second: Friend?, v: FriendVisit): String {
         GadgetState.scene { it.copy(party = true) }
         GadgetState.react(Reaction.CELEBRATE)
-        blob("Happy birthday, ${f.shownName}! 🎂", 3_500)
-        GadgetState.hold(HeldItem.CAKE, "🎂 ${f.shownName}'s birthday", ((v.untilMs - System.currentTimeMillis()) / 60_000).toInt().coerceAtLeast(1))
-        say(f, if (f.p == Personality.SHY) "…for me? 🥹" else "My birthday!! 🎉", 3_000)
+        blob("${f.shownName}、誕生日おめでとう！🎂", 3_500)
+        GadgetState.hold(HeldItem.CAKE, "🎂 ${f.shownName} の誕生日", ((v.untilMs - System.currentTimeMillis()) / 60_000).toInt().coerceAtLeast(1))
+        say(f, if (f.p == Personality.SHY) "…ぼくに？🥹" else "ぼくの誕生日！！🎉", 3_000)
         second?.let { s ->
-            say(s, "I got you something! 🎁", 3_000)
-            say(f, "Aww, thank you!! 💛", 2_500)
+            say(s, "プレゼント持ってきた！🎁", 3_000)
+            say(f, "わあ、ありがとう！！💛", 2_500)
         }
         untilEnd(v)
         GadgetState.scene { it.copy(party = false) }
@@ -1200,30 +1200,30 @@ class FriendLife(
         GadgetState.scene { it.copy(sadId = f.id) }
         say(f, reason, 4_000)
         GadgetState.setMood(Mood.WORRIED, 6)
-        blob("Oh no! 🥺 Come here.", 2_500)
+        blob("大変！🥺 こっちおいで。", 2_500)
         hug(3_000)
-        blob(listOf("It's okay. I'm here. 💛", "Let's have some tea and forget about it. ☕", "You're the best, you know that? ✨").random(), 3_500)
+        blob(listOf("大丈夫。ぼくがいるよ。💛", "お茶を飲んで忘れよう。☕", "あなたは最高だよ、知ってた？✨").random(), 3_500)
         GadgetState.scene { it.copy(sadId = null) }
-        say(f, "Thanks, ${GadgetState.blobName.value.ifBlank { "friend" }}. I feel better. 💛", 3_500)
+        say(f, "ありがとう、${GadgetState.blobName.value.ifBlank { "友だち" }}。元気出た。💛", 3_500)
         remember(f, "when ${GadgetState.blobCalled()} cheered me up (${reason.replace(Regex("[^\\p{L}\\p{N} ,'!?]+$"), "").trimEnd('…', ' ')})")
         store.update { it.copy(owesThanks = f.id) }
-        return "cheered up ${f.shownName}, who was sad"
+        return "落ち込んでいた ${f.shownName} を励ました"
     }
 
     // -- Group photo day -------------------------------------------------------------------------------
 
     private suspend fun groupPhoto(f: Friend, v: FriendVisit): String {
         GadgetState.scene { it.copy(groupPhoto = true) }
-        blob("It's group photo day! 📸", 3_000)
-        say(f, "Everyone squeeze in! 🤗", 3_000)
+        blob("今日は集合写真の日！📸", 3_000)
+        say(f, "みんな詰めて！🤗", 3_000)
         delay(2_000)
-        blob("Say cheese! 🧀", 2_000)
+        blob("はい、チーズ！🧀", 2_000)
         GadgetState.scene { it.copy(flashAt = System.currentTimeMillis()) }
         delay(400)
         val month = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.US))
         life.groupSnapshot("Group photo · $month")
         GadgetState.react(Reaction.CELEBRATE)
-        say(f, "Perfect! 📸", 2_500)
+        say(f, "完璧！📸", 2_500)
         for (id in v.friendIds) store.friend(id)?.let { remember(it, "the group photo in $month") }
         untilEnd(v)
         GadgetState.scene { it.copy(groupPhoto = false) }
@@ -1249,11 +1249,11 @@ class FriendLife(
         prefs.edit().putString("trip_day", java.time.LocalDate.now().toString()).apply()
         GadgetState.react(Reaction.WAVE)
         GadgetState.hold(HeldItem.SUITCASE, "", 1)
-        GadgetState.say("I'm off to ${f.shownName}'s! Back soon! 🧳", 5)
+        GadgetState.say("${f.shownName} の家に行ってくる！すぐ戻る！🧳", 5)
         delay(4_000)
         val until = System.currentTimeMillis() + minutes * 60_000L
         GadgetState.setTrip(GadgetState.Trip(f.id, until))
-        DayLog.event("went round to ${f.shownName}'s house", "trip")
+        DayLog.event("${f.shownName} の家に行った", "trip")
         GadgetState.log("trip to ${f.shownName}'s")
         val left = GadgetState.lastHuman
         // Home on time, or straight away if Rusty needs it (a touch or talking).
@@ -1267,17 +1267,17 @@ class FriendLife(
             else -> listOf("a smooth pebble", "a pressed flower", "a tiny drawing", "a cookie for later", "a friendship bracelet").random()
         }
         GadgetState.react(Reaction.HOP)
-        GadgetState.hold(HeldItem.GIFT, "🎁 Souvenir from ${f.shownName}'s", 10)
-        GadgetState.say("I'm back! ${f.shownName} gave me $souvenir! 😊", 10)
+        GadgetState.hold(HeldItem.GIFT, "🎁 ${f.shownName} からのお土産", 10)
+        GadgetState.say("ただいま！${f.shownName} が $souvenir をくれた！😊", 10)
         val (e, gift) = FriendsBrain.SOUVENIRS.random()
         val today = java.time.LocalDate.now().toString()
         prefs.edit().putString("souvenir", "$e|$gift|${f.shownName}|$today").apply()
         scope.launch {
             delay(12_000)
             GadgetState.setSouvenir(GadgetState.Souvenir(e, gift, f.shownName, today))
-            GadgetState.say("And I brought YOU something, Rusty: $gift! $e", 10)
+            GadgetState.say("そしてあなたにもプレゼント: $gift！$e", 10)
         }
-        DayLog.event("came home from ${f.shownName}'s with $souvenir", "trip")
+        DayLog.event("${f.shownName} の家から $souvenir を持って帰った", "trip")
         remember(f, "when ${GadgetState.blobCalled()} came over to my house")
     }
 
@@ -1290,10 +1290,10 @@ class FriendLife(
     fun rustyFeels(feeling: String, note: String, date: String?): String {
         when (feeling.lowercase()) {
             "rough", "sad", "bad" -> {
-                GadgetState.hold(HeldItem.HEART, "💛 For Rusty", 120)
+                GadgetState.hold(HeldItem.HEART, "💛 あなたへ", 120)
                 GadgetState.setMood(Mood.WORRIED, 20)
-                GadgetState.say("Sending you a big hug, Rusty. 💛", 30)
-                DayLog.event("heard Rusty was having a rough day" + if (note.isNotBlank()) " ($note)" else "", "rusty")
+                GadgetState.say("あなたに大きなハグを送るよ。💛", 30)
+                DayLog.event("あなたが大変な一日だと聞いた" + if (note.isNotBlank()) " ($note)" else "", "rusty")
                 // A friend comes over to cheer Rusty up (soon, if nobody's over).
                 scope.launch {
                     delay(90_000)
@@ -1302,26 +1302,26 @@ class FriendLife(
             }
             "great", "good", "happy" -> {
                 GadgetState.react(Reaction.CELEBRATE)
-                GadgetState.say("Yay, Rusty! 🎉" + if (note.isNotBlank()) " $note!" else "", 30)
+                GadgetState.say("やったね！🎉" + if (note.isNotBlank()) " $note！" else "", 30)
                 GadgetState.setMood(Mood.HAPPY, 600)
-                DayLog.event("celebrated Rusty's good news" + if (note.isNotBlank()) " ($note)" else "", "rusty")
+                DayLog.event("あなたの良いニュースを祝った" + if (note.isNotBlank()) " ($note)" else "", "rusty")
             }
             else -> {
                 val d = date?.takeIf { runCatching { java.time.LocalDate.parse(it) }.isSuccess } ?: return "date (yyyy-MM-dd) is needed for a big day"
                 val list = (prefs.getString("big_days", "")!!.split('\n').filter { it.isNotBlank() } + "$d|${note.take(60)}").takeLast(20)
                 prefs.edit().putString("big_days", list.joinToString("\n")).apply()
-                GadgetState.say("I'll remember! 📝 Good luck with ${note.ifBlank { "your big day" }}!", 15)
+                GadgetState.say("覚えておく！📝 ${note.ifBlank { "大事な日" }}、頑張って！", 15)
             }
         }
         return "ok"
     }
 
     private suspend fun cheerRusty(f: Friend, second: Friend?): String {
-        say(f, "We heard you're having a rough day, Rusty… 💛", 4_000)
-        second?.let { say(it, "We made you a card! 💌", 3_000) }
+        say(f, "あなたが大変な一日だと聞いたよ… 💛", 4_000)
+        second?.let { say(it, "カードを作ったよ！💌", 3_000) }
         hug(3_000)
-        blob("You've got this, Rusty. We're all here. 🤗", 4_000)
-        return "came over to cheer Rusty up"
+        blob("大丈夫、あなたならできる。みんないるよ。🤗", 4_000)
+        return "あなたを励ましに来た"
     }
 
     /** Big days: good luck in the morning, "how did it go?" in the evening. */
@@ -1339,10 +1339,10 @@ class FriendLife(
         GadgetState.react(Reaction.HOP)
         GadgetState.hold(HeldItem.HEART, "", 1)
         val lines = listOfNotNull(
-            "Good morning, Rusty! 🤗",
-            w?.let { "Today: ${it.summary.lowercase()}, up to ${it.highF}°." },
-            bigDayToday()?.let { "Big day: $it! Good luck! 🍀" }
-                ?: first?.let { "First up: ${if (it.time.isNotBlank()) "${it.time} " else ""}${it.title}." } ?: "Nothing on the calendar today. 😌",
+            "おはよう！🤗",
+            w?.let { "今日: ${com.rusty.museecho.integrations.Weather.summaryJa(it.summary)}、最高 ${com.rusty.museecho.integrations.Weather.toC(it.highF)}°。" },
+            bigDayToday()?.let { "大事な日: $it！頑張って！🍀" }
+                ?: first?.let { "最初は: ${if (it.time.isNotBlank()) "${it.time} " else ""}${it.title}。" } ?: "今日はカレンダーが空っぽ。😌",
         )
         for (line in lines) {
             GadgetState.say(line, 5)
@@ -1353,15 +1353,15 @@ class FriendLife(
     /** A one-line bedtime story starring Puff's friends. */
     fun bedtimeStory(): String {
         val friends = store.data.friends.filter { it.name.isNotBlank() }
-        val a = friends.randomOrNull()?.name ?: "a little blob"
-        val b = friends.filter { it.name != a }.randomOrNull()?.name ?: "the moon"
-        val pet = "a sleepy snail"
+        val a = friends.randomOrNull()?.name ?: "小さなブロブ"
+        val b = friends.filter { it.name != a }.randomOrNull()?.name ?: "月"
+        val pet = "眠いカタツムリ"
         return listOf(
-            "Once upon a time, $pet raced the moon… and won. The end. 🌙",
-            "Once, $a found a star in the garden and gave it to $b to keep. Goodnight. ⭐",
-            "Long ago, $a and $b built a pillow fort so big the clouds came to sleep in it. 💤",
-            "Once upon a time, ${GadgetState.BlobCalled()} wished for a dream, and the night said yes. 🌌",
-            "$pet carried a tiny lantern all the way to dreamland, very slowly. 🏮",
+            "むかしむかし、$pet が月と競争して… 勝ちました。おしまい。🌙",
+            "あるとき、$a が庭で星を見つけて、$b にあげました。おやすみ。⭐",
+            "ずっと昔、$a と $b が大きなクッションの砦を作ったら、雲が寝に来ました。💤",
+            "むかしむかし、${GadgetState.BlobCalled()} が夢をお願いしたら、夜が「いいよ」と言いました。🌌",
+            "$pet が小さな提灯を、ゆっくりゆっくり夢の国まで運びました。🏮",
         ).random()
     }
 
@@ -1375,7 +1375,7 @@ class FriendLife(
                 quietAsk(FriendsBrain.penpalPrompt(GadgetState.blobCalled()))?.let(FriendsBrain::parsePenpal)?.let { p ->
                     store.update { it.copy(penpal = p) }
                     GadgetState.log("pen pal: ${p.name} in ${p.place}")
-                    DayLog.event("got a pen pal: ${p.name}, who lives in ${p.place}", "letter")
+                    DayLog.event("ペンフレンドができた: ${p.name}（${p.place}）", "letter")
                 }
             }
             val p = store.data.penpal
@@ -1392,18 +1392,18 @@ class FriendLife(
         prefs.edit().putLong("penpal_last", System.currentTimeMillis()).apply()
         store.update { d ->
             d.copy(letters = (d.letters + Letter(FriendsBrain.PENPAL_ID, java.time.LocalDate.now().toString(), text.take(1200), System.currentTimeMillis())).takeLast(80),
-                postcards = (d.postcards + Postcard(FriendsBrain.PENPAL_ID, "Greetings from ${p.place}! 🌍", java.time.LocalDate.now().toString())).takeLast(12))
+                postcards = (d.postcards + Postcard(FriendsBrain.PENPAL_ID, "${p.place} から挨拶！🌍", java.time.LocalDate.now().toString())).takeLast(12))
         }
-        life.unlock(Decor.POSTCARDS, " from ${p.place}", quietly = true)
-        DayLog.event("got a letter from its pen pal ${p.name} in ${p.place}", "letter")
+        life.unlock(Decor.POSTCARDS, "（${p.place} から）", quietly = true)
+        DayLog.event("ペンフレンド ${p.name}（${p.place}）から手紙が届いた", "letter")
         if (!isQuiet()) {
             GadgetState.react(Reaction.HOP)
             if (birthday) {
-                GadgetState.hold(HeldItem.PACKAGE, "📦 Parcel from ${p.name} (${p.place})", 60)
-                GadgetState.say("A birthday parcel from my pen pal in ${p.place}! 📦", 12)
+                GadgetState.hold(HeldItem.PACKAGE, "📦 ${p.name} からの小包（${p.place}）", 60)
+                GadgetState.say("${p.place} のペンフレンドから誕生日の小包！📦", 12)
             } else {
-                GadgetState.hold(HeldItem.LETTER, "🌍 Letter from ${p.name} (${p.place})", 60)
-                GadgetState.say("A letter from my pen pal in ${p.place}! 🌍", 12)
+                GadgetState.hold(HeldItem.LETTER, "🌍 ${p.name} からの手紙（${p.place}）", 60)
+                GadgetState.say("${p.place} のペンフレンドから手紙！🌍", 12)
             }
         }
         return true
@@ -1416,7 +1416,7 @@ class FriendLife(
         val b = quietAsk(FriendsBrain.bookPrompt(reader, store.data.books.map { it.title }.takeLast(15)))
             ?.let { FriendsBrain.parseBook(it, reader, java.time.LocalDate.now().toString()) } ?: return
         store.update { it.copy(books = (it.books + b).takeLast(40)) }
-        DayLog.event("$reader read \"${b.title}\"", "book")
+        DayLog.event("$reader が「${b.title}」を読んだ", "book")
         GadgetState.log("book: ${b.title}")
     }
 
@@ -1430,25 +1430,25 @@ class FriendLife(
         val everyone = v.friendIds.mapNotNull { store.friend(it) }
         // Lights off while they hide...
         GadgetState.scene { it.copy(lightsOff = true) }
-        blob("Huh? Why's it so dark in here? 🤔", 3_500)
+        blob("あれ？なんで暗いの？🤔", 3_500)
         delay(1_500)
         GadgetState.scene { it.copy(lightsOff = false, party = true) }
-        everyone.forEach { GadgetState.setFriendSay("SURPRISE!! 🎉", it.id) }
+        everyone.forEach { GadgetState.setFriendSay("サプライズ！！🎉", it.id) }
         GadgetState.react(Reaction.CELEBRATE)
         delay(3_000)
         GadgetState.clearFriendSay()
-        blob("For ME?! 🥹 You remembered!", 3_000)
+        blob("ぼくに？！🥹 覚えててくれたんだ！", 3_000)
         val keep = GadgetState.style.value
         GadgetState.setStyle(keep.copy(accessory = Accessory.PARTY_HAT, untilMs = v.untilMs))
-        GadgetState.hold(HeldItem.CAKE, "🎂 ${GadgetState.BlobCalled()}'s birthday", ((v.untilMs - System.currentTimeMillis()) / 60_000).toInt().coerceAtLeast(1))
+        GadgetState.hold(HeldItem.CAKE, "🎂 ${GadgetState.BlobCalled()} の誕生日", ((v.untilMs - System.currentTimeMillis()) / 60_000).toInt().coerceAtLeast(1))
         // A present from each of them.
         val presents = everyone.map { fr ->
             val (e, what) = FriendsBrain.presentFor(fr.p)
-            say(fr, "Happy birthday! I got you $what! $e", 3_200)
-            blob("Thank you, ${fr.shownName}! 💛", 2_000)
+            say(fr, "誕生日おめでとう！$what を持ってきた！$e", 3_200)
+            blob("ありがとう、${fr.shownName}！💛", 2_000)
             "$what from ${fr.shownName}"
         }
-        DayLog.event("had a surprise birthday party; presents: ${presents.joinToString()}", "birthday")
+        DayLog.event("サプライズ誕生日パーティーを開いてもらった。プレゼント: ${presents.joinToString()}", "birthday")
         scope.launch { delay(4_000); life.groupSnapshot("${GadgetState.BlobCalled()}'s birthday · ${today.year}") }
         // The pen pal's parcel arrives later in the day.
         if (store.data.penpal != null) scope.launch { delay(20 * 60_000L); penpalLetterNow(birthday = true) }
@@ -1474,22 +1474,22 @@ class FriendLife(
         val today = java.time.LocalDate.now()
         val (moon, phase) = FriendsBrain.moonPhase(today)
         val shower = FriendsBrain.meteorShower(today)
-        say(f, "Look at all the stars! ✨", 3_000)
-        blob("And the moon's a $phase tonight! $moon", 3_500)
-        shower?.let { say(f, "It's $it tonight! Wish on a shooting star! 🌠", 4_000) }
-        val by = listOfNotNull(GadgetState.BlobCalled(), f.shownName, second?.shownName).joinToString(" & ")
+        say(f, "星がいっぱい！✨", 3_000)
+        blob("今夜の月は $phase だね！$moon", 3_500)
+        shower?.let { say(f, "今夜は $it！流れ星にお願いして！🌠", 4_000) }
+        val by = listOfNotNull(GadgetState.BlobCalled(), f.shownName, second?.shownName).joinToString(" と ")
         val c = askWithin(FriendsBrain.constellationPrompt(f.shownName, GadgetState.blobCalled(), store.data.constellations.map { it.name }.takeLast(20)), 45_000) {
             FriendsBrain.parseConstellation(it, by, today.toString())
         }
         if (c != null) {
             store.update { it.copy(constellations = (it.constellations + c).takeLast(40)) }
-            say(f, "Those stars look like ${c.shape.trimEnd('.')}! 🔭", 3_800)
-            blob("Let's call it ${c.name}! ⭐", 3_500)
-            DayLog.event("named a constellation \"${c.name}\" with ${f.shownName}", "stars")
+            say(f, "あの星、${c.shape.trimEnd('。')} みたい！🔭", 3_800)
+            blob("${c.name} って名前にしよう！⭐", 3_500)
+            DayLog.event("${f.shownName} と星座に「${c.name}」と名付けた", "stars")
         }
         untilEnd(v)
         GadgetState.scene { it.copy(stargaze = false) }
-        return "stargazing ($phase${shower?.let { ", $it" } ?: ""}${c?.let { "; named ${it.name}" } ?: ""})"
+        return "星空観察（$phase${shower?.let { "、$it" } ?: ""}${c?.let { "、「${it.name}」と命名" } ?: ""}）"
     }
 
     // -- Sniffles ------------------------------------------------------------------------------------
@@ -1502,12 +1502,12 @@ class FriendLife(
                 GadgetState.setSniffles(true, prefs.getBoolean("sniffle_blanket", false))
                 if (!isQuiet() && life.idle() && !GadgetState.asleep.value && rnd.nextInt(5) == 0) {
                     GadgetState.react(Reaction.STARTLE)
-                    GadgetState.say(listOf("Achoo! 🤧", "*sniff* 🤧", "Ah… ah… ACHOO! 🤧").random(), 4)
+                    GadgetState.say(listOf("くしゅん！🤧", "（鼻をすする）🤧", "は… は… ハクション！🤧").random(), 4)
                 }
             } else {
                 if (GadgetState.sniffles.value) {
                     GadgetState.setSniffles(false, false)
-                    if (!isQuiet()) GadgetState.say("I feel all better today! 💪", 10)
+                    if (!isQuiet()) GadgetState.say("今日はすっかり元気！💪", 10)
                 }
                 if (on() && Prefs(context).puffSniffles && life.hour() in 7..10 && prefs.getString("sniffle_checked", "") != today.toString()) {
                     prefs.edit().putString("sniffle_checked", today.toString()).apply()
@@ -1523,8 +1523,8 @@ class FriendLife(
         val today = java.time.LocalDate.now().toString()
         prefs.edit().putString("sniffle_day", today).putString("sniffle_last", today).putBoolean("sniffle_blanket", false).apply()
         GadgetState.setSniffles(true, false)
-        DayLog.event("woke up with the sniffles", "sick")
-        if (!isQuiet()) GadgetState.say("*sniff* I think I've got a cold… 🤧", 10)
+        DayLog.event("鼻風邪で目覚めた", "sick")
+        if (!isQuiet()) GadgetState.say("（鼻をすする）風邪ひいたかも… 🤧", 10)
     }
 
     /** Sniffly days switched off: better straight away. */
@@ -1539,8 +1539,8 @@ class FriendLife(
         prefs.edit().putBoolean("sniffle_blanket", true).apply()
         GadgetState.react(Reaction.TUCK_IN)
         GadgetState.setSniffles(true, true)
-        GadgetState.say("Thank you, Rusty… so cozy 🥹", 8)
-        DayLog.event("Rusty tucked it in with a blanket", "sick")
+        GadgetState.say("ありがとう… あったかい 🥹", 8)
+        DayLog.event("あなたが毛布で寝かしつけてくれた", "sick")
         return true
     }
 
@@ -1549,7 +1549,7 @@ class FriendLife(
     private fun startBuilding() {
         if (store.data.building != null || store.data.friends.size >= 12) return
         store.update { it.copy(building = Building(java.time.LocalDate.now().toString())) }
-        DayLog.event("saw builders start a new house down the street", "friend")
+        DayLog.event("通りの向こうで新しい家の工事が始まったのを見た", "friend")
         GadgetState.log("a new house is going up")
     }
 
@@ -1576,8 +1576,8 @@ class FriendLife(
             b.friendId.isEmpty() && days >= 7 -> {
                 val f = newFriend()
                 store.update { it.copy(building = b.copy(friendId = f.id)) }
-                DayLog.event("someone moved into the new house down the street!", "friend")
-                if (!isQuiet()) GadgetState.say("Someone's moved into the new house! 🏡", 10)
+                DayLog.event("通りの新しい家に誰か引っ越してきた！", "friend")
+                if (!isQuiet()) GadgetState.say("新しい家に誰か引っ越してきた！🏡", 10)
             }
             b.friendId.isNotEmpty() && !b.welcomed -> {
                 val f = store.friend(b.friendId)
@@ -1589,13 +1589,13 @@ class FriendLife(
     }
 
     private suspend fun welcome(f: Friend): String {
-        say(f, "Hi! I just moved in down the street! 👋", 3_500)
-        GadgetState.hold(HeldItem.BAG, "🧺 Welcome basket", 3)
-        blob("Welcome to the street, ${f.shownName}! I made you a basket! 🧺", 3_500)
-        say(f, "For me? Thank you!! 🥹", 3_000)
-        blob("There's jam, cookies and a map of the neighbourhood! 🗺️", 3_500)
+        say(f, "こんにちは！通りの向こうに引っ越してきたばかり！👋", 3_500)
+        GadgetState.hold(HeldItem.BAG, "🧺 歓迎バスケット", 3)
+        blob("通りにようこそ、${f.shownName}！バスケットを作ったよ！🧺", 3_500)
+        say(f, "ぼくに？ありがとう！！🥹", 3_000)
+        blob("ジャムとクッキーとご近所の地図が入ってる！🗺️", 3_500)
         store.update { d -> d.copy(building = d.building?.copy(welcomed = true)) }
-        DayLog.event("welcomed the new neighbour ${f.shownName} with a basket", "friend")
+        DayLog.event("新しい隣人 ${f.shownName} をバスケットで歓迎した", "friend")
         return "welcomed new neighbour ${f.shownName} with a basket"
     }
 
@@ -1605,7 +1605,7 @@ class FriendLife(
         var a = 1
         var b = 1
         GadgetState.scene { it.copy(snakes = Triple(a, b, 0)) }
-        say(f, "Snakes and ladders? 🎲", 2_500)
+        say(f, "すごろくしない？🎲", 2_500)
         var puffTurn = true
         while (a < 30 && b < 30 && System.currentTimeMillis() < v.untilMs - 15_000) {
             val roll = 1 + rnd.nextInt(6)
@@ -1620,9 +1620,9 @@ class FriendLife(
         val winner = when { a >= 30 -> GadgetState.BlobCalled(); b >= 30 -> f.shownName; else -> null }
         if (winner != null) store.update { it.copy(boardWins = it.boardWins + (winner to (it.boardWins[winner] ?: 0) + 1)) }
         when {
-            a >= 30 -> { GadgetState.react(Reaction.CELEBRATE); blob("I won! 🎉", 3_000); say(f, "Rematch! 😤", 2_500) }
-            b >= 30 -> { say(f, "I won! 🏆", 3_000); blob("Good game! 🤝", 2_500) }
-            else -> blob("Let's finish it next time! 🎲", 2_500)
+            a >= 30 -> { GadgetState.react(Reaction.CELEBRATE); blob("ぼくの勝ち！🎉", 3_000); say(f, "もう一回！😤", 2_500) }
+            b >= 30 -> { say(f, "ぼくの勝ち！🏆", 3_000); blob("いい勝負！🤝", 2_500) }
+            else -> blob("次に終わらせよう！🎲", 2_500)
         }
         untilEnd(v)
         GadgetState.scene { it.copy(snakes = null) }
@@ -1631,17 +1631,17 @@ class FriendLife(
 
     private suspend fun firstSnow(f: Friend, v: FriendVisit): String {
         val others = v.friendIds.drop(1).mapNotNull { store.friend(it) }
-        say(f, "IT'S SNOWING!! ❄️", 3_000)
-        others.take(3).forEach { GadgetState.setFriendSay("Snow! Snow! ☃️", it.id) }
+        say(f, "雪だ！！❄️", 3_000)
+        others.take(3).forEach { GadgetState.setFriendSay("雪！雪！☃️", it.id) }
         delay(2_500)
         GadgetState.clearFriendSay()
-        blob("The first snow! Let's build a snowman! ⛄", 3_500)
+        blob("初雪だ！雪だるまを作ろう！⛄", 3_500)
         delay(4_000)
         prefs.edit().putBoolean("snowman", true).apply()
         GadgetState.setSnowman(true)
         GadgetState.react(Reaction.CELEBRATE)
-        say(f, "Perfect! He's staying till he melts! ⛄", 3_500)
-        DayLog.event("built a snowman in its room on the first snow of the winter", "snow")
+        say(f, "完璧！溶けるまでいてくれる！⛄", 3_500)
+        DayLog.event("冬の初雪で部屋に雪だるまを作った", "snow")
         untilEnd(v)
         return "the first snow, and a snowman"
     }
@@ -1660,17 +1660,17 @@ class FriendLife(
         val trip = GadgetState.Trip(f.id, System.currentTimeMillis() + (testMs ?: (12 * 60 * 60_000L)), overnight = true)
         GadgetState.setTrip(trip)
         if (testMs != null) scope.launch { delay(testMs); if (GadgetState.trip.value == trip) homeFromSleepover(trip) }
-        DayLog.event("went for a sleepover at ${f.shownName}'s house", "trip")
+        DayLog.event("${f.shownName} の家にお泊まりに行った", "trip")
         GadgetState.log("sleepover at ${f.shownName}'s")
-        remember(f, "when ${GadgetState.blobCalled()} slept over at my house")
+        remember(f, "${GadgetState.blobCalled()} がうちにお泊まりしたとき")
     }
 
     private fun homeFromSleepover(t: GadgetState.Trip) {
         GadgetState.setTrip(null)
-        val who = store.friend(t.friendId)?.shownName ?: "my friend"
+        val who = store.friend(t.friendId)?.shownName ?: "友だち"
         GadgetState.react(Reaction.HOP)
-        GadgetState.say("I'm home! I slept over at $who's 😴💛", 10)
-        DayLog.event("came home from the sleepover at $who's", "trip")
+        GadgetState.say("ただいま！${who} の家にお泊まりした 😴💛", 10)
+        DayLog.event("${who} の家のお泊まりから帰った", "trip")
     }
 
     // -- Every half hour: Rusty's letter, anniversaries, the weather calendar, the snowman, house upgrades, cards --
@@ -1706,8 +1706,8 @@ class FriendLife(
         if (GadgetState.snowman.value && w != null && w.tempF >= 42 && "snow" !in w.summary.lowercase()) {
             prefs.edit().putBoolean("snowman", false).apply()
             GadgetState.setSnowman(false)
-            DayLog.event("found its snowman had melted", "snow")
-            if (!isQuiet()) GadgetState.say("Oh no… the snowman melted. 💧 Bye, snowman!", 10)
+            DayLog.event("雪だるまが溶けたのを見つけた", "snow")
+            if (!isQuiet()) GadgetState.say("ああ… 雪だるまが溶けちゃった。💧 バイバイ、雪だるま！", 10)
         }
         if (!on()) return
         // Friendship anniversaries: they swap cards (theirs goes on the wall).
@@ -1716,12 +1716,12 @@ class FriendLife(
             val key = "anniv_${f.id}_$today"
             if (prefs.getBoolean(key, false)) continue
             prefs.edit().putBoolean(key, true).apply()
-            store.update { it.copy(postcards = (it.postcards + Postcard(f.id, "Happy $mark of friendship! 💌", today.toString())).takeLast(12)) }
-            life.unlock(Decor.POSTCARDS, " from ${f.shownName}", quietly = true)
-            DayLog.event("swapped cards with ${f.shownName}: $mark of friendship", "friend")
+            store.update { it.copy(postcards = (it.postcards + Postcard(f.id, "出会って $mark の記念！💌", today.toString())).takeLast(12)) }
+            life.unlock(Decor.POSTCARDS, "（${f.shownName} から）", quietly = true)
+            DayLog.event("${f.shownName} とカードを交換した: 友情の $mark", "friend")
             if (!isQuiet()) {
-                GadgetState.hold(HeldItem.HEART, "💌 $mark with ${f.shownName}", 60)
-                GadgetState.say("It's $mark since I met ${f.shownName}! We made each other cards 💌", 10)
+                GadgetState.hold(HeldItem.HEART, "💌 ${f.shownName} と $mark", 60)
+                GadgetState.say("${f.shownName} と出会って $mark だね！お互いにカードを作った 💌", 10)
             }
         }
         // Houses grow as friends get closer.
@@ -1730,12 +1730,12 @@ class FriendLife(
             if (lvl <= (d.upgrades[f.id] ?: 0)) continue
             store.update { it.copy(upgrades = it.upgrades + (f.id to lvl)) }
             val what = FriendsBrain.upgradeName(f.p, lvl)
-            DayLog.event("${f.shownName} built $what onto its house", "friend")
-            if (!isQuiet()) GadgetState.say("${f.shownName} built $what! 🏗️ Come see on the street", 10)
+            DayLog.event("${f.shownName} が家に $what を建てた", "friend")
+            if (!isQuiet()) GadgetState.say("${f.shownName} が $what を建てた！🏗️ 通りに見に来て", 10)
         }
         // A holiday with no card yet (no time to make one yesterday): a quick one this morning.
         FriendsBrain.holiday(today)?.let { hol ->
-            if (d.cards.none { it.date == today.toString() }) addCard(hol, today.toString(), "Happy $hol, Rusty! Love from all of us. 💛")
+            if (d.cards.none { it.date == today.toString() }) addCard(hol, today.toString(), "$hol おめでとう！みんなから愛を込めて 💛")
         }
         // Sunday evening: Puff writes Rusty a letter about its week.
         if (today.dayOfWeek == java.time.DayOfWeek.SUNDAY && h in 18..21 && prefs.getString("rusty_letter_day", "") != today.toString() && !isQuiet()) {
@@ -1755,10 +1755,10 @@ class FriendLife(
         }.ifEmpty { listOf("a quiet, cozy week at home") }
         val text = quietAsk(FriendsBrain.letterToRustyPrompt(GadgetState.BlobCalled(), facts)) ?: return false
         store.update { it.copy(letters = (it.letters + Letter("rusty", today.toString(), text.take(1500), System.currentTimeMillis(), read = false, fromBlob = true)).takeLast(80)) }
-        DayLog.event("wrote Rusty a letter about its week", "letter")
+        DayLog.event("あなたに1週間の手紙を書いた", "letter")
         if (!isQuiet()) {
-            GadgetState.hold(HeldItem.LETTER, "💌 A letter for Rusty", 120)
-            GadgetState.say("I wrote you a letter, Rusty! It's in my ✉️ mailbox 💌", 12)
+            GadgetState.hold(HeldItem.LETTER, "💌 あなたへの手紙", 120)
+            GadgetState.say("あなたに手紙を書いたよ！✉️ のメールボックスにあるよ 💌", 12)
         }
         return true
     }
@@ -1769,20 +1769,20 @@ class FriendLife(
     fun doingLine(): String {
         val d = store.data
         GadgetState.trip.value?.let { t ->
-            val who = d.friends.firstOrNull { it.id == t.friendId }?.shownName ?: "a friend"
-            return if (t.overnight) "Sleeping over at $who's 😴" else "Round at $who's house 🧳"
+            val who = d.friends.firstOrNull { it.id == t.friendId }?.shownName ?: "友だち"
+            return if (t.overnight) "${who} の家にお泊まり中 😴" else "${who} の家にいる 🧳"
         }
-        if (GadgetState.asleep.value || GadgetState.tuckedIn.value) return "Fast asleep 😴"
+        if (GadgetState.asleep.value || GadgetState.tuckedIn.value) return "ぐっすり 😴"
         GadgetState.friend.value?.let { v ->
             val names = v.friendIds.mapNotNull { id -> d.friends.firstOrNull { it.id == id }?.shownName ?: GadgetState.guest.value?.takeIf { it.id == id }?.shownName }
             val who = when {
-                names.size > 3 -> "everyone"
-                else -> names.joinToString(" & ")
+                names.size > 3 -> "みんな"
+                else -> names.joinToString(" と ")
             }
-            return FriendsBrain.activityLabel(v.activity).replaceFirstChar { it.uppercase() } + if (who.isNotEmpty()) " with $who" else ""
+            return FriendsBrain.activityLabel(v.activity) + if (who.isNotEmpty()) "（$who と）" else ""
         }
-        if (GadgetState.sniffles.value) return "Got the sniffles 🤧"
-        return if (isQuiet()) "Winding down for the night 🌙" else "Hanging out at home 🏠"
+        if (GadgetState.sniffles.value) return "鼻風邪 🤧"
+        return if (isQuiet()) "夜の仕度中 🌙" else "おうちでのんびり 🏠"
     }
 
     /** Where everyone is on the street, for the phone's Neighbourhood map. */
@@ -1811,11 +1811,11 @@ class FriendLife(
         prefs.edit().putInt(key, prefs.getInt(key, 0) + 1).apply()
         val name = GadgetState.BlobCalled()
         when (outcome) {
-            1 -> { GadgetState.setMood(Mood.SAD, 6); GadgetState.say("You beat me on your phone! 😤 Rematch?", 8) }
-            -1 -> { GadgetState.react(Reaction.CELEBRATE); GadgetState.say("I won on your phone! 🎉", 8) }
-            else -> { GadgetState.react(Reaction.NOD); GadgetState.say("A draw on your phone! 🤝", 8) }
+            1 -> { GadgetState.setMood(Mood.SAD, 6); GadgetState.say("スマホで負けた！😤 もう一回？", 8) }
+            -1 -> { GadgetState.react(Reaction.CELEBRATE); GadgetState.say("スマホで勝った！🎉", 8) }
+            else -> { GadgetState.react(Reaction.NOD); GadgetState.say("スマホで引き分け！🤝", 8) }
         }
-        DayLog.event("played $game with Rusty on the phone (${when (outcome) { 1 -> "Rusty won"; -1 -> "$name won"; else -> "a draw" }})", "game")
+        DayLog.event("スマホであなたと $game をした（${when (outcome) { 1 -> "あなたの勝ち"; -1 -> "$name の勝ち"; else -> "引き分け" }}）", "game")
         checkStickers()
     }
 
@@ -1862,11 +1862,11 @@ class FriendLife(
         // One ceremony at a time (the rest just appear in the book).
         val s = new.first()
         GadgetState.log("sticker: ${s.title}")
-        DayLog.event("earned the \"${s.title}\" sticker", "sticker")
+        DayLog.event("「${s.title}」ステッカーを手に入れた", "sticker")
         if (!isQuiet() && !GadgetState.asleep.value) {
             GadgetState.react(Reaction.CELEBRATE)
             GadgetState.hold(HeldItem.STAR, "${s.emoji} ${s.title}", 5)
-            GadgetState.say(if (s.who == "you") "🏅 New sticker for you, Rusty: ${s.title}!" else "🏅 New sticker: ${s.title}!", 10)
+            GadgetState.say(if (s.who == "you") "🏅 あなたの新しいステッカー: ${s.title}！" else "🏅 新しいステッカー: ${s.title}！", 10)
         }
     }
 
@@ -1874,10 +1874,10 @@ class FriendLife(
 
     private suspend fun bookClub(f: Friend, second: Friend?, v: FriendVisit): String {
         GadgetState.scene { it.copy(book = true) }
-        say(f, "Book club is now in session! 📚", 3_000)
-        second?.let { say(it, "I couldn't put it down! 📖", 3_000) }
-        blob(listOf("The ending surprised me! 😮", "I liked the part with the dragon. 🐉", "I read it twice! ✨").random(), 3_000)
-        say(f, "Same time next week? 🤓", 2_500)
+        say(f, "読書クラブを始めます！📚", 3_000)
+        second?.let { say(it, "夢中で置けなかった！📖", 3_000) }
+        blob(listOf("結末に驚いた！😮", "ドラゴンが出るところが好き。🐉", "2回読んだ！✨").random(), 3_000)
+        say(f, "来週も同じ時間に？🤓", 2_500)
         scope.launch { delay(60_000); addBook(f.shownName) }
         untilEnd(v)
         GadgetState.scene { it.copy(book = false) }
@@ -1886,10 +1886,10 @@ class FriendLife(
 
     private suspend fun danceClub(f: Friend, second: Friend?, v: FriendVisit): String {
         GadgetState.scene { it.copy(party = true) }
-        say(f, "Dance club! Five, six, seven, eight! 💃", 3_000)
-        second?.let { say(it, "Spin! 🌀", 2_000) }
+        say(f, "ダンスクラブ！5、6、7、8！💃", 3_000)
+        second?.let { say(it, "回って！🌀", 2_000) }
         GadgetState.react(Reaction.WANDER)
-        blob("I'm getting the hang of it! 🕺", 3_000)
+        blob("コツをつかんできた！🕺", 3_000)
         GadgetState.setMood(Mood.HAPPY, ((v.untilMs - System.currentTimeMillis()) / 1000).toInt().coerceAtLeast(5))
         untilEnd(v)
         GadgetState.scene { it.copy(party = false) }
@@ -1897,12 +1897,12 @@ class FriendLife(
     }
 
     private suspend fun gardenClub(f: Friend, second: Friend?, v: FriendVisit): String {
-        say(f, "Garden club is here to help! 🌻", 3_000)
+        say(f, "ガーデンクラブがお手伝いに来たよ！🌻", 3_000)
         GadgetState.hold(HeldItem.WATERING_CAN, "", 2)
-        second?.let { say(it, "Your window box looks lovely! 🌱", 3_000) }
+        second?.let { say(it, "窓辺のプランター、素敵だね！🌱", 3_000) }
         // A good watering counts like a rainy day for the garden.
         prefs.edit().putInt("garden_rain", prefs.getInt("garden_rain", 0) + 1).apply()
-        blob("Thank you, garden club! 🌸", 3_000)
+        blob("ありがとう、ガーデンクラブ！🌸", 3_000)
         untilEnd(v)
         return "garden club (they helped the window box grow)"
     }
@@ -1940,7 +1940,7 @@ class FriendLife(
             // Someone's already over: the hider leaves it as a note instead.
             pendingRiddle?.let { tr -> store.update { d -> d.copy(treasure = tr) } }
             pendingRiddle = null
-            GadgetState.hold(HeldItem.NOTE, "🗺️ Treasure hunt from ${f.name}", 30)
+            GadgetState.hold(HeldItem.NOTE, "🗺️ ${f.name} からの宝探し", 30)
         }
         return true
     }
@@ -1948,11 +1948,11 @@ class FriendLife(
     private suspend fun hideTreasure(f: Friend): String {
         val t = pendingRiddle ?: return chat(f, null)
         pendingRiddle = null
-        say(f, "Psst… I hid something in your room! 🤫", 3_000)
+        say(f, "しーっ… あなたの部屋に何か隠したよ！🤫", 3_000)
         store.update { it.copy(treasure = t) }
         say(f, t.riddle, 6_000)
-        blob("A treasure hunt! Can you find it, Rusty? 🗺️", 3_500)
-        return "${f.shownName} hid a treasure"
+        blob("宝探し！見つけられる、あなた？🗺️", 3_500)
+        return "${f.shownName} が宝物を隠した"
     }
 
     /** Rusty tapped [item] (a Decor name) in Puff's room during a hunt. */
@@ -1964,9 +1964,9 @@ class FriendLife(
             return
         }
         store.update { it.copy(treasure = t.copy(wrong = t.wrong + 1)) }
-        val hint = if (t.wrong + 1 >= 2) " Hint: it starts with \"${Decor.valueOf(t.item).label.removePrefix("a ").removePrefix("an ").first().uppercase()}\"." else ""
+        val hint = if (t.wrong + 1 >= 2) " ヒント: 「${Decor.valueOf(t.item).label.first()}」で始まるもの。" else ""
         GadgetState.react(Reaction.SHAKE)
-        GadgetState.say("Not there! 🤔$hint", 6)
+        GadgetState.say("そこじゃない！🤔$hint", 6)
     }
 
     private suspend fun finishTreasure(byPuff: Boolean) {
@@ -1977,23 +1977,23 @@ class FriendLife(
         // The prize: a new outfit if there's one to get, else something for the room, else a shiny star.
         val outfit = listOf("CROWN", "SCARF", "SUNGLASSES", "PARTY_HAT", "FLOWER", "BOW").firstOrNull { it !in store.data.wardrobe }
         val prize = when {
-            outfit != null -> { addOutfit(outfit); "a ${outfit.lowercase().replace('_', ' ')}" }
+            outfit != null -> { addOutfit(outfit); com.rusty.museecho.ui.outfitLabelJa(outfit) }
             FriendsBrain.MARKET.any { !life.has(it) } -> FriendsBrain.MARKET.first { !life.has(it) }.let { life.unlock(it, " from a treasure hunt", quietly = true); it.label }
-            else -> { GadgetState.hold(HeldItem.STAR, "", 30); "a shiny star" }
+            else -> { GadgetState.hold(HeldItem.STAR, "", 30); "キラキラの星" }
         }
         GadgetState.react(Reaction.CELEBRATE)
-        GadgetState.say(if (byPuff) "I found the treasure under the $where! It's $prize! ✨" else "You found it! Under the $where: $prize! 🎉", 12)
-        DayLog.event((if (byPuff) "found" else "Rusty found") + " ${hider?.name ?: "a friend"}'s treasure under the $where ($prize)", "treasure")
-        hider?.let { remember(it, "the treasure I hid under the $where") }
+        GadgetState.say(if (byPuff) "宝物を見つけた、$where の下！$prize だ！✨" else "見つけた！$where の下: $prize！🎉", 12)
+        DayLog.event((if (byPuff) "ブロブが" else "あなたが") + " ${hider?.name ?: "友だち"} の宝物を $where の下で見つけた（$prize）", "treasure")
+        hider?.let { remember(it, "$where の下に隠した宝物") }
     }
 
     private suspend fun trickOrTreat(f: Friend, second: Friend?, v: FriendVisit): String {
         GadgetState.scene { it.copy(costume = true) }
-        say(f, "Trick or treat! 🎃", 3_000)
-        second?.let { say(it, "Trick or treat!! 👻", 2_500) }
-        blob("Here's some candy! 🍬", 3_000)
+        say(f, "トリック・オア・トリート！🎃", 3_000)
+        second?.let { say(it, "トリック・オア・トリート！！👻", 2_500) }
+        blob("お菓子をどうぞ！🍬", 3_000)
         GadgetState.scene { it.copy(teacups = false, snack = "🍬") }
-        say(f, "Happy Halloween! 🦇", 2_500)
+        say(f, "ハッピーハロウィン！🦇", 2_500)
         untilEnd(v)
         GadgetState.scene { it.copy(costume = false, snack = "") }
         return "trick-or-treating"
@@ -2001,7 +2001,7 @@ class FriendLife(
 
     private suspend fun snowball(f: Friend): String {
         GadgetState.scene { it.copy(snow = true) }
-        say(f, "Snowball fight! ❄️", 2_000)
+        say(f, "雪合戦！❄️", 2_000)
         var hits = 0
         repeat(8) { i ->
             val toFriend = i % 2 == 0
@@ -2009,7 +2009,7 @@ class FriendLife(
             delay(1_300)
             if (rnd.nextFloat() < 0.3f) {
                 hits++
-                if (toFriend) say(f, "Brr! 🥶", 1_500) else { GadgetState.react(Reaction.STARTLE); GadgetState.say("Eek! 🥶", 2) }
+                if (toFriend) say(f, "寒っ！🥶", 1_500) else { GadgetState.react(Reaction.STARTLE); GadgetState.say("ひゃっ！🥶", 2) }
             } else delay(300)
         }
         GadgetState.scene { it.copy(throwAt = 0, snow = false) }

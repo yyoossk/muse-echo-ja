@@ -36,7 +36,7 @@ class DayLifeTest {
 
     @Test
     fun awayFor() {
-        assertEquals("25 min", DayWriting.awayFor(25 * 60_000L))
-        assertEquals("3 h 10 min", DayWriting.awayFor((3 * 60 + 10) * 60_000L))
+        assertEquals("25分", DayWriting.awayFor(25 * 60_000L))
+        assertEquals("3時間10分", DayWriting.awayFor((3 * 60 + 10) * 60_000L))
     }
 }

@@ -109,22 +109,22 @@ internal fun TriviaOverlay() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
         Column(Modifier.fillMaxWidth(0.64f).fillMaxHeight().background(Palette.night.copy(alpha = 0.9f), RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
             .clickable(enabled = false) {}.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text("🧠 Trivia night · ${g.theme}", color = Palette.amber, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text("🧠 クイズの夜 · ${g.theme}", color = Palette.amber, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
             when {
                 g.failed -> {
-                    Text("Pixel's question book got stuck 😅 Try again in a bit?", color = Palette.ink, fontSize = 20.sp, textAlign = TextAlign.Center)
+                    Text("ブロブの問題集が止まってしまった 😅 少し待ってからもう一度？", color = Palette.ink, fontSize = 20.sp, textAlign = TextAlign.Center)
                 }
-                g.loading -> Text("Pixel is writing the questions… ✏️", color = Palette.ink, fontSize = 20.sp)
+                g.loading -> Text("ブロブが問題を作っています… ✏️", color = Palette.ink, fontSize = 20.sp)
                 g.done -> {
                     val n = g.questions.size
-                    Text(if (g.score == n) "🏆 $n out of $n!" else "${g.score} out of $n", color = Palette.ink, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                    Text(if (g.score == n) "🏆 全問正解！$n / $n" else "${g.score} / $n 問正解", color = Palette.ink, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                     val stats = GadgetState.friends.collectAsState().value.trivia
-                    Text("Best streak: ${stats.bestStreak} in a row · games played: ${stats.played}", color = Palette.muted, fontSize = 14.sp)
+                    Text("最高連続正解: ${stats.bestStreak} · プレイ回数: ${stats.played}", color = Palette.muted, fontSize = 14.sp)
                 }
                 else -> {
                     val q = g.questions[g.at]
-                    Text("Question ${g.at + 1} of ${g.questions.size} · score ${g.score}", color = Palette.muted, fontSize = 13.sp)
+                    Text("第${g.at + 1}問 / 全${g.questions.size}問 · スコア ${g.score}", color = Palette.muted, fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(q.q, color = Palette.ink, fontSize = 22.sp, textAlign = TextAlign.Center, lineHeight = 28.sp)
                     Spacer(Modifier.height(14.dp))
@@ -148,7 +148,7 @@ internal fun TriviaOverlay() {
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Text(if (g.done || g.failed) "Close" else "Stop playing", color = Palette.muted, fontSize = 15.sp,
+            Text(if (g.done || g.failed) "閉じる" else "やめる", color = Palette.muted, fontSize = 15.sp,
                 modifier = Modifier.clickable { fl?.closeTrivia() }.padding(10.dp))
         }
     }

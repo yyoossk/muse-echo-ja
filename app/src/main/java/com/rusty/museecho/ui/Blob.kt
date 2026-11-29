@@ -797,13 +797,13 @@ internal fun Blob(
         val tickCal = Calendar.getInstance().apply { timeInMillis = tick }
         if (tickCal.get(Calendar.HOUR_OF_DAY) >= 18 && !quiet && !guest) {
             tomorrowEvents(agenda).firstOrNull()?.let { e ->
-                cards += ("🎒 Tomorrow: " + (if (e.time.isNotBlank()) "${e.time} " else "") + e.title) to Palette.violet.copy(alpha = 0.9f).let { lerp(it, Palette.ink, 0.5f) }
+                cards += ("🎒 明日: " + (if (e.time.isNotBlank()) "${e.time} " else "") + e.title) to Palette.violet.copy(alpha = 0.9f).let { lerp(it, Palette.ink, 0.5f) }
             }
         }
         if (!guest) specialDays.firstOrNull()?.let { d ->
             sleepsUntil(d)?.takeIf { it in 0..60 }?.let { n ->
                 val e = d.emoji.ifEmpty { "🗓" }
-                cards += (if (n == 0) "$e ${d.title} is today!" else "$e $n sleep${if (n == 1) "" else "s"} until ${d.title}") to Palette.amber
+                cards += (if (n == 0) "$e ${d.title} は今日！" else "$e ${d.title} まであと $n 晩") to Palette.amber
             }
         }
         val s = server
@@ -898,24 +898,24 @@ private fun checkIn(weather: WeatherNow?, agenda: AgendaDay, server: ServerStatu
     }
     server?.let { s ->
         parts += when (s.overall) {
-            "up" -> "servers all good"
+            "up" -> "サーバーは全部正常"
             "down" -> {
                 worries++
                 val down = s.monitors.filter { it.status == "down" }.map { it.name }
-                if (down.size == 1) "${down[0]} is down" else "${down.size} services down"
+                if (down.size == 1) "${down[0]} がダウン" else "${down.size} 件のサービスがダウン"
             }
-            else -> "servers being checked"
+            else -> "サーバーを確認中"
         }
     }
     weather?.takeIf { it.tomorrowSummary.isNotEmpty() && Calendar.getInstance().get(Calendar.HOUR_OF_DAY) >= 17 }?.let { w ->
-        parts += "tomorrow ${w.tomorrowSummary.lowercase()}" + (w.tomorrowHighF?.let { ", $it°" } ?: "")
+        parts += "明日は ${com.rusty.museecho.integrations.Weather.summaryJa(w.tomorrowSummary)}" + (w.tomorrowHighF?.let { "、最高 ${com.rusty.museecho.integrations.Weather.toC(it)}°" } ?: "")
     }
     if (!guest) GadgetState.specialDays.value.firstOrNull()?.let { d ->
         val days = sleepsUntil(d)
-        if (days != null && days in 0..60) parts += if (days == 0) "${d.title} is today!" else "$days sleep${if (days == 1) "" else "s"} until ${d.title}"
+        if (days != null && days in 0..60) parts += if (days == 0) "${d.title} は今日！" else "${d.title} まであと $days 晩"
     }
-    val opener = if (morning) "Good morning!" else "Today:"
-    GadgetState.say(if (parts.isEmpty()) "$opener Nothing to report." else "$opener " + parts.joinToString(" · "), seconds)
+    val opener = if (morning) "おはよう！" else "今日は:"
+    GadgetState.say(if (parts.isEmpty()) "$opener 報告することはありません。" else "$opener " + parts.joinToString(" · "), seconds)
     GadgetState.setMood(
         when {
             worries == 0 -> Mood.HAPPY

@@ -147,7 +147,7 @@ class Chores(
             put("laptop", buildJsonObject { put("playing", l.playing); put("track", l.track); put("artist", l.artist); l.batteryPercent?.let { put("battery", it) } })
         }
         GadgetState.trip.value?.let { t ->
-            put("away_at", GadgetState.friends.value.friends.firstOrNull { it.id == t.friendId }?.shownName ?: "a friend's")
+            put("away_at", GadgetState.friends.value.friends.firstOrNull { it.id == t.friendId }?.shownName ?: "友だち")
             put("away_overnight", t.overnight)
         }
         if (GadgetState.sniffles.value) put("sniffles", true)
@@ -163,7 +163,7 @@ class Chores(
             put("friend", v.activity)
             val f = v.friendIds.firstOrNull()?.let { id -> GadgetState.friends.value.friends.firstOrNull { it.id == id } }
             put("friend_id", f?.id ?: "")
-            put("friend_name", f?.shownName ?: "Friend")
+            put("friend_name", f?.shownName ?: "友だち")
             put("friend_color", "#%06X".format((f?.color ?: v.color) and 0xFFFFFF))
             GadgetState.friendSay.value[f?.id]?.let { put("friend_says", it) }
         }
@@ -184,7 +184,7 @@ class Chores(
                         val made = runCatching { timers.addTimer(secs * 1000L, label) }.getOrNull() ?: continue
                         GadgetState.log("timer from the watch: ${made.label}")
                         GadgetState.react(Reaction.HOP)
-                        GadgetState.say("⏱ ${made.label}, from your watch", 8)
+                        GadgetState.say("⏱ ${made.label}（ウォッチから）", 8)
                         postState()
                     }
                     "screen" -> {
@@ -215,7 +215,7 @@ class Chores(
                         GadgetState.react(if (Math.random() < 0.5) Reaction.HOP else Reaction.WINK)
                         if (!isQuiet()) {
                             GadgetState.chirp(BlobSound.TAP)
-                            GadgetState.say(if ((item["from"] as? JsonPrimitive)?.contentOrNull == "phone") "👋 Hi from your phone!" else "👋 Hi from your wrist!", 6)
+                            GadgetState.say(if ((item["from"] as? JsonPrimitive)?.contentOrNull == "phone") "👋 スマホからこんにちは！" else "👋 ウォッチからこんにちは！", 6)
                         }
                         postState()
                     }
@@ -243,7 +243,7 @@ class Chores(
                     // Shared from the phone: a card on the Echo.
                     "card" -> {
                         val text = (item["text"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
-                        val title = (item["title"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: "📱 From your phone"
+                        val title = (item["title"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: "📱 スマホから"
                         GadgetState.lastTouch = System.currentTimeMillis()
                         GadgetState.setAsleep(false)
                         GadgetState.show(Screen.Text(title, text))
@@ -264,7 +264,7 @@ class Chores(
                     }
                     "game" -> {
                         val outcome = (item["outcome"] as? JsonPrimitive)?.intOrNull ?: continue
-                        val game = (item["game"] as? JsonPrimitive)?.contentOrNull ?: "a game"
+                        val game = (item["game"] as? JsonPrimitive)?.contentOrNull ?: "ゲーム"
                         GadgetService.instance?.life?.friends?.phoneGame(game, outcome)
                         postState()
                     }
@@ -305,7 +305,7 @@ class Chores(
                             return@launch
                         }
                         GadgetState.log("world import: $n files; restarting")
-                        GadgetState.show(Screen.Text("📦 Restored", "Puff's world was restored from a file. Restarting…"))
+                        GadgetState.show(Screen.Text("📦 復元しました", "ファイルから復元しました。再起動します…"))
                         delay(2_000)
                         context.getSharedPreferences("museecho", Context.MODE_PRIVATE).edit().putLong("last_crash_relaunch", 0).commit()
                         ErrorLog.scheduleRelaunch(context)
@@ -318,7 +318,7 @@ class Chores(
                         GadgetState.lastTouch = System.currentTimeMillis()
                         GadgetState.setAsleep(false)
                         GadgetState.react(Reaction.WAVE)
-                        GadgetState.show(Screen.Text("📣 Announcement", text))
+                        GadgetState.show(Screen.Text("📣 お知らせ", text))
                         toFront()
                         if (!isQuiet()) say(text) else chime()
                     }
@@ -380,8 +380,8 @@ class Chores(
     private suspend fun phonePhoto(id: String, dest: String, caption: String) {
         val bytes = hub.phonePhoto(id) ?: return GadgetState.log("phone photo $id: couldn't fetch it")
         if (dest == "album") {
-            GadgetService.instance?.life?.addPhonePhoto(bytes, caption.ifBlank { "From Rusty's phone" })
-            GadgetState.say("Ooh, a photo from Rusty! It's in my album 📸", 8)
+            GadgetService.instance?.life?.addPhonePhoto(bytes, caption.ifBlank { "あなたのスマホから" })
+            GadgetState.say("わあ、あなたの写真！アルバムに入れたよ 📸", 8)
         } else {
             withContext(Dispatchers.IO) {
                 frame.dir.mkdirs()
@@ -390,7 +390,7 @@ class Chores(
                 tmp.writeBytes(bytes)
                 tmp.renameTo(f)
             }
-            GadgetState.say("A new photo for the slideshow, from your phone 🖼️", 8)
+            GadgetState.say("スマホからスライドショー用の新しい写真 🖼️", 8)
         }
         GadgetState.log("photo from the phone → $dest")
     }
@@ -496,7 +496,7 @@ class Chores(
                     val title = key.substringBefore('|')
                     GadgetState.log("time to leave for an event")
                     GadgetState.react(Reaction.NUDGE)
-                    GadgetState.say("Time to leave for $title! 🚗", 600)
+                    GadgetState.say("$title の時間だよ、出発！🚗", 600)
                     if (!isQuiet()) chime()
                     toFront()
                 }
@@ -558,7 +558,7 @@ class Chores(
             val (latest, items) = r
             if (after >= 0) {
                 for (n in items) {
-                    val app = n.app.ifBlank { "Laptop" }
+                    val app = n.app.ifBlank { "ノートPC" }
                     if (app !in p.laptopKnownApps) p.laptopKnownApps = p.laptopKnownApps + app
                     if (app in p.laptopMutedApps || isQuiet() || GadgetState.guestMode()) continue
                     GadgetState.addLaptopNote(n)
@@ -660,9 +660,9 @@ class Chores(
             })
             put("choice_hints", buildJsonObject {
                 put("wake_sensitivity", buildJsonObject {
-                    put("LOW", "Needs a clear, close phrase it's very sure of (92%). Fewest false wake-ups.")
-                    put("MEDIUM", "Hears you across the room; needs the whole phrase, clearly (85%). A good default.")
-                    put("HIGH", "Wakes most easily: quiet speech and the last word alone (76%). Most false wake-ups.")
+                    put("LOW", "はっきりした近い声のフレーズが必要（確信度 92%）。誤作動が一番少ない。")
+                    put("MEDIUM", "部屋の向こうからでも聞き取る。フレーズ全体をはっきりと（85%）。おすすめの既定。")
+                    put("HIGH", "一番起きやすい: 小さい声や最後の単語だけでも反応（76%）。誤作動が一番多い。")
                 })
             })
             put("choices", buildJsonObject {
@@ -713,7 +713,7 @@ class Chores(
             "reaction" -> Reaction.entries.firstOrNull { it.name == value }?.let { GadgetState.react(it) }
             "mood" -> Mood.entries.firstOrNull { it.name == value }?.let { GadgetState.setMood(it, 5) }
             "state" -> when (value) {
-                "BUBBLE" -> GadgetState.say("Hi there! 👋 This is a speech bubble.", 5)
+                "BUBBLE" -> GadgetState.say("こんにちは！👋 これは吹き出しだよ。", 5)
                 // A short real visit (a minute), since a friend can't pop in for just 5 seconds.
                 "FRIEND" -> GadgetService.instance?.life?.visit("chat", 1)
                 else -> GadgetState.preview(kind, value, PREVIEW_MS)
@@ -738,12 +738,12 @@ class Chores(
                 }
                 "CARD" -> GadgetService.instance?.life?.friends?.store?.let { st ->
                     val today = java.time.LocalDate.now().toString()
-                    if (st.data.cards.none { it.date == today }) st.update { it.copy(cards = it.cards + HolidayCard("Card Test", today,
-                        "Just a test card, Rusty! 💛", GadgetState.BlobCalled())) }
+                    if (st.data.cards.none { it.date == today }) st.update { it.copy(cards = it.cards + HolidayCard("テストカード", today,
+                        "テストのカードだよ！💛", GadgetState.BlobCalled())) }
                 }
                 "FAIR", "PARADE" -> GadgetState.previewFestival(value.uppercase(), System.currentTimeMillis() + 10 * 60_000L)
                 "SOUVENIR" -> FriendsBrain.SOUVENIRS.random().let { (e, what) ->
-                    GadgetState.setSouvenir(GadgetState.Souvenir(e, what, GadgetService.instance?.life?.friends?.store?.data?.friends?.firstOrNull { it.name.isNotBlank() }?.shownName ?: "a friend",
+                    GadgetState.setSouvenir(GadgetState.Souvenir(e, what, GadgetService.instance?.life?.friends?.store?.data?.friends?.firstOrNull { it.name.isNotBlank() }?.shownName ?: "友だち",
                         java.time.LocalDate.now().toString()))
                 }
                 "REPLY" -> GadgetService.instance?.life?.friends?.let { fl ->
@@ -762,6 +762,6 @@ class Chores(
         prefs.edit().putInt("last_version_seen", BuildConfig.VERSION_CODE).apply()
         // First run after a fresh install: nothing to compare against, so stay quiet.
         if (seen == 0 || seen >= BuildConfig.VERSION_CODE || BuildConfig.WHATS_NEW.isBlank()) return
-        GadgetState.show(Screen.Text("What's new in ${BuildConfig.VERSION_NAME}", BuildConfig.WHATS_NEW))
+        GadgetState.show(Screen.Text("${BuildConfig.VERSION_NAME} の新着情報", BuildConfig.WHATS_NEW))
     }
 }

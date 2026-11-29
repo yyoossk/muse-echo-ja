@@ -46,13 +46,13 @@ class FunLife(
         val name = GadgetState.blobCalled()
         val ok = quietAsk(
             "An update about $name's world on my Echo Show (the blob that lives there); no need to do anything now, just reply \"got it\".\n" +
-                "Rusty trimmed it down. These are GONE, so don't bring them up or offer them: $name's pet (and the friends' pets), " +
+                "The owner trimmed it down. These are GONE, so don't bring them up or offer them: $name's pet (and the friends' pets), " +
                 "pet tricks, the comic strip, the Blob Gazette, dreams, the cookbook and baking, the collections cabinet, the talent " +
                 "show, the disco, the umbrella-or-raincoat debate, the mystery visitor, the radio show, and the rarer visits " +
                 "(squabbles, cousins, market day, puppet shows, block parties, kites, puddles, ice lollies, blanket forts, soup, picnics, card-making).\n" +
-                "Still here and new-ish: fortune cookies (blob.fortune), trivia night (trivia.start), letters Rusty writes $name from " +
+                "Still here and new-ish: fortune cookies (blob.fortune), trivia night (trivia.start), letters the owner writes $name from " +
                 "his phone (they come by mail truck the next morning and $name writes back), a new costume in the closet each " +
-                "month, and phone.find to ring Rusty's phone. For the current state (outfit, closet, trivia streaks, letters in the post, recent fortunes) call blob.world.",
+                "month, and phone.find to ring the owner's phone. The owner speaks Japanese: write letters, fortunes, trivia and diary text in Japanese. For the current state (outfit, closet, trivia streaks, letters in the post, recent fortunes) call blob.world.",
         )
         if (ok != null) {
             prefs.edit().putInt("pixel_briefed", BRIEFING_VERSION).apply()
@@ -72,8 +72,8 @@ class FunLife(
         store.update { it.copy(fortunes = (it.fortunes + Fortune(today(), text)).takeLast(60)) }
         GadgetState.react(Reaction.HOP)
         GadgetState.hold(HeldItem.FORTUNE, "🥠 $text", 2)
-        GadgetState.say("🥠 *crack!* \"$text\"", 15)
-        DayLog.event("opened a fortune cookie: \"$text\"", "fortune")
+        GadgetState.say("🥠 パリッ！「$text」", 15)
+        DayLog.event("フォーチュンクッキーを開けた: 「$text」", "fortune")
         scope.launch { delay(30_000); refillFortune() }
         return text
     }
@@ -82,8 +82,8 @@ class FunLife(
         if (!prefs.getString("fortune_next", null).isNullOrBlank()) return
         val recent = store.data.fortunes.takeLast(10).joinToString("; ") { it.text }
         val text = quietAsk(
-            "Write one fortune-cookie fortune for ${GadgetState.blobCalled()}, the little blob on my Echo Show, and the person who " +
-                "lives with it: silly, sweet or wise, under 15 words, like a real fortune cookie slip. Not like these recent ones: " +
+            "Write one fortune-cookie fortune in Japanese for ${GadgetState.blobCalled()}, the little blob on my Echo Show, and the person who " +
+                "lives with it: silly, sweet or wise, under 30 characters, like a real fortune cookie slip. Not like these recent ones: " +
                 "$recent. Reply with only the fortune, no quotes, no commands, and don't change anything on any device.",
         )?.lines()?.firstOrNull { it.isNotBlank() }?.trim()?.trim('"', '“', '”', '*')?.take(120) ?: return
         if (text.length >= 8) prefs.edit().putString("fortune_next", text).apply()
@@ -95,7 +95,7 @@ class FunLife(
     fun letterFromRusty(text: String) {
         val clean = text.trim().take(1000).takeIf { it.isNotEmpty() } ?: return
         store.update { it.copy(mail = (it.mail + MailFromRusty(clean, System.currentTimeMillis(), LocalDate.now().plusDays(1).toString())).takeLast(20)) }
-        DayLog.event("Rusty posted it a letter (it comes tomorrow)", "mail")
+        DayLog.event("あなたが手紙を出した（明日届く）", "mail")
     }
 
     private suspend fun mailLoop() {
@@ -117,33 +117,33 @@ class FunLife(
         GadgetState.log("a letter from Rusty arrived")
         delay(2_800) // the truck pulls up
         GadgetState.react(Reaction.HOP)
-        GadgetState.hold(HeldItem.LETTER, "💌 From Rusty", 30)
-        GadgetState.say("The mail truck! A letter… from RUSTY!! 💌", 12)
+        GadgetState.hold(HeldItem.LETTER, "💌 あなたからの手紙", 30)
+        GadgetState.say("郵便トラックだ！手紙… あなたから！！💌", 12)
         val now = System.currentTimeMillis()
         store.update { d ->
             d.copy(mail = d.mail.map { if (it.sentMs == m.sentMs) it.copy(delivered = true, deliveredMs = now) else it },
                 letters = (d.letters + Letter("rusty", today(), m.text, now, read = true)).takeLast(80))
         }
-        DayLog.event("got a letter from Rusty in the mail", "mail")
+        DayLog.event("あなたからの手紙が郵便で届いた", "mail")
     }
 
     private suspend fun answer(m: MailFromRusty) {
         val name = GadgetState.blobCalled()
         val lately = DayLog.today().events.takeLast(6)
         val reply = quietAsk(
-            "You are $name, the little blob who lives on Rusty's Echo Show. Rusty sent you this letter:\n\"${m.text}\"\n" +
-                "Write your reply letter: warm and playful, 3 to 6 short sentences, answering what he wrote" +
+            "You are $name, the little blob who lives on the owner's Echo Show. The owner sent you this letter:\n\"${m.text}\"\n" +
+                "Write your reply letter in Japanese: warm and playful, 3 to 6 short sentences, answering what he wrote" +
                 (if (lately.isNotEmpty()) " and mentioning something from your day (${lately.joinToString("; ")})" else "") +
-                ". Start with \"Dear Rusty,\" and sign it from $name. Reply with only the letter: no commands, and don't change anything on any device.",
+                ". Start with \"あなたへ、\" and sign it from $name. Reply with only the letter: no commands, and don't change anything on any device.",
         ) ?: return
         val now = System.currentTimeMillis()
         store.update { d ->
             d.copy(mail = d.mail.map { if (it.sentMs == m.sentMs) it.copy(replied = true) else it },
                 letters = (d.letters + Letter("rusty", today(), reply.take(1500), now, read = false, fromBlob = true)).takeLast(80))
         }
-        GadgetState.hold(HeldItem.LETTER, "📮 Wrote back to Rusty", 10)
-        GadgetState.say("I wrote back to Rusty! 📮", 10)
-        DayLog.event("wrote back to Rusty's letter", "mail")
+        GadgetState.hold(HeldItem.LETTER, "📮 あなたに返事を書いた", 10)
+        GadgetState.say("あなたに返事を書いたよ！📮", 10)
+        DayLog.event("あなたの手紙に返事を書いた", "mail")
     }
 
     // -- The costume closet --------------------------------------------------------------------------
@@ -159,9 +159,9 @@ class FunLife(
                 life.friends.addOutfit(c)
                 store.update { it.copy(costumeMonth = month) }
                 GadgetState.react(Reaction.CELEBRATE)
-                GadgetState.hold(HeldItem.PACKAGE, "📦 This month's costume!", 3)
-                GadgetState.say("A box! This month's costume: ${costumeLabel(c)}! ✨", 15)
-                DayLog.event("got this month's costume: ${costumeLabel(c)}", "wardrobe")
+                GadgetState.hold(HeldItem.PACKAGE, "📦 今月の衣装！", 3)
+                GadgetState.say("箱だ！今月の衣装: ${costumeLabel(c)}！✨", 15)
+                DayLog.event("今月の衣装をもらった: ${costumeLabel(c)}", "wardrobe")
                 delay(5_000)
                 life.friends.wearToday(c)
             }
@@ -184,7 +184,7 @@ class FunLife(
         triviaJob?.cancel()
         triviaJob = scope.launch {
             val reply = GadgetService.instance?.askQuietlyNow(
-                "Make 5 multiple-choice trivia questions on the theme \"$th\" for a fun quiz night on my Echo Show: friendly, " +
+                "Make 5 multiple-choice trivia questions in Japanese on the theme \"$th\" for a fun quiz night on my Echo Show: friendly, " +
                     "mixed difficulty, facts you're sure of. Reply with only JSON, no markdown: [{\"q\": \"the question, under 90 " +
                     "characters\", \"options\": [four short answers, under 28 characters each], \"answer\": the index (0-3) of the " +
                     "right one}]. Vary where the right answer is. Don't run any commands or change anything on any device.",
@@ -219,10 +219,10 @@ class FunLife(
         }
         if (right) {
             GadgetState.react(Reaction.CELEBRATE)
-            GadgetState.say(listOf("YES!! 🎉", "You know everything! 🤩", "Correct! 🧠✨").random(), 3)
+            GadgetState.say(listOf("やった！！🎉", "何でも知ってる！🤩", "正解！🧠✨").random(), 3)
         } else {
             GadgetState.react(Reaction.SHAKE)
-            GadgetState.say("Aww, nooo! 😩", 3)
+            GadgetState.say("あー、ちがう！😩", 3)
         }
         scope.launch {
             delay(2_800)
@@ -242,11 +242,11 @@ class FunLife(
         val n = g.questions.size
         GadgetState.react(if (g.score * 2 >= n) Reaction.CELEBRATE else Reaction.HOP)
         GadgetState.say(when {
-            g.score == n -> "A PERFECT $n/$n!! 🏆"
-            g.score * 2 >= n -> "${g.score} out of $n! Nice! 🎉"
-            else -> "${g.score} out of $n… rematch? 😅"
+            g.score == n -> "全問正解 $n/$n！！🏆"
+            g.score * 2 >= n -> "$n 問中 ${g.score} 問正解！すごい！🎉"
+            else -> "$n 問中 ${g.score} 問… もう一回？😅"
         }, 10)
-        DayLog.event("played trivia night (${g.theme}): ${g.score}/$n", "trivia")
+        DayLog.event("クイズの夜で遊んだ（${g.theme}）: ${g.score}/$n", "trivia")
     }
 
     fun closeTrivia() {
@@ -262,7 +262,7 @@ class FunLife(
         val COSTUMES = mapOf(1 to "EARMUFFS", 2 to "HEART_GLASSES", 3 to "CLOVER_HAT", 4 to "BUNNY_EARS", 5 to "FLOWER_CROWN",
             6 to "SUNHAT", 7 to "STAR_GLASSES", 8 to "SNORKEL", 9 to "GRAD_CAP", 10 to "SCARECROW_HAT", 11 to "LEAF_CROWN", 12 to "ANTLERS")
 
-        fun costumeLabel(name: String) = name.lowercase().replace('_', ' ')
+        fun costumeLabel(name: String) = com.rusty.museecho.ui.outfitLabelJa(name)
 
         /** Emoji for each outfit (the Wardrobe tab and the phone's closet). */
         val OUTFIT_EMOJI = mapOf("PARTY_HAT" to "🎉", "SANTA_HAT" to "🎅", "WITCH_HAT" to "🧙", "SUNGLASSES" to "😎", "SCARF" to "🧣",
@@ -272,16 +272,16 @@ class FunLife(
             "LEAF_CROWN" to "🍂", "ANTLERS" to "🦌")
 
         private val LOCAL_FORTUNES = listOf(
-            "A small kindness today will come back as a big smile.",
-            "You will find something you lost. Probably a sock.",
-            "Today is a good day to have a snack.",
-            "Someone is thinking nice thoughts about you right now.",
-            "Your next nap will be legendary.",
-            "Big things are coming. Also small, cute things.",
-            "Help! I'm stuck in a fortune cookie factory! (Just kidding.)",
-            "The best is yet to come, and it might have sprinkles.",
-            "You are braver than you think and comfier than you know.",
-            "A surprise is waiting where you least expect it.",
+            "今日の小さな親切は、大きな笑顔になって返ってきます。",
+            "なくしたものが見つかります。たぶん靴下。",
+            "今日はおやつにぴったりの日です。",
+            "今この瞬間、誰かがあなたのことを優しく思っています。",
+            "次のお昼寝は伝説級になります。",
+            "大きなことが来ます。小さくてかわいいことも。",
+            "助けて！フォーチュンクッキー工場に閉じ込められた！（冗談です）",
+            "一番いいことはこれから。トッピング付きかも。",
+            "あなたは思うより勇敢で、知るより居心地がいい。",
+            "思いがけないところで驚きが待っています。",
         )
 
         /** Pixel's questions, from JSON (forgiving about extra text around it). */

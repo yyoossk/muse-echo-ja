@@ -29,13 +29,13 @@ import kotlinx.coroutines.delay
 
 /** What the screen shows when it goes to sleep overnight (Setup > Night screen). */
 enum class NightScene(val label: String, val blurb: String) {
-    BLACK("Black", "Screen fully off"),
-    STARS("Starry night", "{name} asleep among slowly drifting stars"),
-    AQUARIUM("Aquarium", "{name} dozing in a dark, bubbly tank"),
-    STREET("Puff's street", "The street at night, windows going dark one by one"),
-    AURORA("Aurora", "Slow green and violet curtains of light over a dark hill"),
-    CAMPFIRE("Campfire", "{name} dozing by a softly crackling fire"),
-    RAIN_WINDOW("Rain on the window", "Raindrops trickling down a dark window"),
+    BLACK("真っ暗", "画面を完全にオフ"),
+    STARS("星空", "ゆっくり流れる星の中で眠る{name}"),
+    AQUARIUM("水族館", "暗い水槽の中でうとうとする{name}"),
+    STREET("ブロブの通り", "夜の通り、窓の明かりが一つずつ消えていく"),
+    AURORA("オーロラ", "暗い丘の上にゆっくり揺れる緑と紫の光のカーテン"),
+    CAMPFIRE("焚き火", "パチパチと燃える火のそばでうとうとする{name}"),
+    RAIN_WINDOW("窓の雨", "暗い窓を雨粒が伝い落ちる"),
     ;
 
     companion object {

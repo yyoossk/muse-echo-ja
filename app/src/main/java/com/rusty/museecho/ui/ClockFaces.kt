@@ -53,16 +53,16 @@ import kotlin.math.sin
 
 /** The idle screen's clock styles (Setup > Clock face). */
 enum class ClockFace(val label: String, val blurb: String) {
-    CLASSIC("Classic", "Big, light numerals"),
-    ANALOG("Analog", "A dial with a ticking second hand"),
-    WORDS("Words", "\"It's almost quarter past six\""),
-    STACKED("Stacked", "Hours over minutes, in two colours"),
-    FLIP("Flip", "Split-flap cards that roll over"),
-    RINGS("Rings", "Hour, minute and second rings"),
-    TERMINAL("Terminal", "A prompt with a blinking cursor"),
-    LCD("Retro LCD", "Glowing seven-segment digits, like an old alarm clock"),
-    NIXIE("Nixie tubes", "Orange glowing numerals in glass tubes"),
-    SUNPATH("Sun path", "The sun (or moon) where it really is on its arc today, with the time"),
+    CLASSIC("クラシック", "大きく軽い数字"),
+    ANALOG("アナログ", "秒針が動く文字盤"),
+    WORDS("言葉", "「もうすぐ6時15分」のように言葉で表示"),
+    STACKED("2段", "時と分を2色で上下に"),
+    FLIP("フリップ", "めくれるカード式"),
+    RINGS("リング", "時・分・秒のリング"),
+    TERMINAL("ターミナル", "点滅カーソル付きプロンプト"),
+    LCD("レトロLCD", "昔の目覚まし時計のような光る7セグ数字"),
+    NIXIE("ニキシー管", "ガラス管の中でオレンジに光る数字"),
+    SUNPATH("太陽の軌道", "今日の太陽（月）の位置を弧で表示、時刻付き"),
     ;
 
     companion object {
@@ -158,28 +158,31 @@ private fun AnalogFace(now: Date, modifier: Modifier, s: Float) {
 
 // -- Words -------------------------------------------------------------------------------
 
-private val HOUR_WORDS = listOf("twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven")
-
-/** "It's almost quarter past six": the time to the nearest five minutes, with a hint of which side. */
+/** The time in Japanese words, to the nearest five minutes: 「もうすぐ 午後6時 15分」 style. */
 internal fun timeInWords(hour24: Int, minute: Int): Pair<String, List<String>> {
     val rounded = ((minute + 2) / 5) * 5
     val nudge = when (minute - rounded) {
-        -2, -1 -> "almost "
-        1, 2 -> "just after "
+        -2, -1 -> "もうすぐ"
+        1, 2 -> "すぎたところ"
         else -> ""
     }
-    var hour = hour24 % 12
-    val phrase = when (rounded) {
-        0, 60 -> "o'clock"
-        5 -> "five past"; 10 -> "ten past"; 15 -> "quarter past"; 20 -> "twenty past"; 25 -> "twenty-five past"
-        30 -> "half past"
-        35 -> "twenty-five to"; 40 -> "twenty to"; 45 -> "quarter to"; 50 -> "ten to"; 55 -> "five to"
-        else -> ""
+    var h24 = hour24
+    if (rounded == 60) h24 = (h24 + 1) % 24
+    val ampm = if (h24 < 12) "午前" else "午後"
+    val h12 = (h24 % 12).let { if (it == 0) 12 else it }
+    val hourPart = "$ampm$h12" + "時"
+    val minPart = when (rounded) {
+        0, 60 -> "ちょうど"
+        30 -> "半"
+        else -> "${rounded}分"
     }
-    if (rounded >= 35) hour = (hour + 1) % 12
-    val name = HOUR_WORDS[hour]
-    val text = if (rounded == 0 || rounded == 60) "It's $nudge$name o'clock" else "It's $nudge$phrase $name"
-    return text to (phrase.split(' ').filter { it != "o'clock" } + name)
+    val parts = listOfNotNull(
+        nudge.takeIf { it == "もうすぐ" },
+        hourPart,
+        minPart,
+        nudge.takeIf { it == "すぎたところ" },
+    )
+    return parts.joinToString(" ") to listOf(hourPart, minPart)
 }
 
 @Composable
@@ -213,7 +216,7 @@ private fun StackedFace(now: Date, modifier: Modifier, s: Float) {
                 fontSize = (70 * s).sp, lineHeight = (64 * s).sp, fontWeight = FontWeight.Light))
         }
         Column(Modifier.padding(start = (10 * s).dp), verticalArrangement = Arrangement.spacedBy((4 * s).dp)) {
-            Text(if (now.pm()) "PM" else "AM", color = Palette.amber, fontSize = (14 * s).sp, fontWeight = FontWeight.SemiBold)
+            Text(if (now.pm()) "午後" else "午前", color = Palette.amber, fontSize = (14 * s).sp, fontWeight = FontWeight.SemiBold)
             // A thin bar filling up through the minute.
             Box(Modifier.width((3 * s).dp).height((60 * s).dp).glass(RoundedCornerShape(50))) {
                 Box(Modifier.width((3 * s).dp).height((60 * s * now.second() / 59f).dp).background(Palette.teal, RoundedCornerShape(50)))
@@ -291,7 +294,7 @@ private fun TerminalFace(now: Date, modifier: Modifier, s: Float) {
     val green = Color(0xFF7CF2A2)
     val mono = FontFamily.Monospace
     Column(modifier) {
-        Text("pixel@echo:~$ date +%R", color = Palette.muted.copy(alpha = 0.8f), fontFamily = mono, fontSize = (14 * s).sp)
+        Text("echo:~$ date +%R", color = Palette.muted.copy(alpha = 0.8f), fontFamily = mono, fontSize = (14 * s).sp)
         Row(verticalAlignment = Alignment.Bottom) {
             Text("%02d:%02d".format(now.cal().get(Calendar.HOUR_OF_DAY), now.minute()), color = green, fontFamily = mono,
                 fontSize = (66 * s).sp, fontWeight = FontWeight.Medium)
@@ -425,7 +428,7 @@ private fun SunPathFace(now: Date, modifier: Modifier, s: Float) {
     val day = nowMin in rise until set
     val frac = if (day) (nowMin - rise).toFloat() / (set - rise)
         else ((nowMin - set + 1440) % 1440).toFloat() / (1440 - (set - rise))
-    fun hm(m: Int) = "%d:%02d".format(((m / 60) % 12).let { if (it == 0) 12 else it }, m % 60)
+    fun hm(m: Int) = "%d:%02d".format(m / 60, m % 60)
     val tm = androidx.compose.ui.text.rememberTextMeasurer()
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         androidx.compose.foundation.Canvas(Modifier.width((280 * s).dp).height((96 * s).dp)) {
@@ -465,7 +468,7 @@ private fun SunPathFace(now: Date, modifier: Modifier, s: Float) {
             drawText(r1, topLeft = androidx.compose.ui.geometry.Offset(0f, left.y - r1.size.height - 4.dp.toPx()))
             drawText(r2, topLeft = androidx.compose.ui.geometry.Offset(size.width - r2.size.width, left.y - r2.size.height - 4.dp.toPx()))
         }
-        RollingText("${now.hour12()}:%02d".format(now.minute()) + if (now.pm()) " pm" else " am",
+        RollingText((if (now.pm()) "午後 " else "午前 ") + "${now.hour12()}:%02d".format(now.minute()),
             TextStyle(color = Palette.ink, fontSize = (40 * s).sp, fontWeight = FontWeight.Light))
     }
 }

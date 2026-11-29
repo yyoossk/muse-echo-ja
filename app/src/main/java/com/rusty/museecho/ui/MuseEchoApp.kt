@@ -102,6 +102,7 @@ import com.rusty.museecho.gadget.GadgetState
 import com.rusty.museecho.gadget.Link
 import com.rusty.museecho.gadget.Screen
 import com.rusty.museecho.gadget.Talk
+import com.rusty.museecho.integrations.Weather
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -317,37 +318,37 @@ fun MuseEchoApp(actions: UiActions) {
             UpdateChip(Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp), actions)
             Row(Modifier.align(Alignment.TopEnd).padding(6.dp).onSizeChanged { iconsWidth = it.width }) {
                 IconButton(onClick = { actions.setMicOff(!micOff) }) {
-                    Icon(if (micOff) Icons.Filled.MicOff else Icons.Filled.Mic, if (micOff) "Turn mic on" else "Turn mic off",
+                    Icon(if (micOff) Icons.Filled.MicOff else Icons.Filled.Mic, if (micOff) "マイクをオンにする" else "マイクをオフにする",
                         tint = if (micOff) Palette.coral else Palette.muted)
                 }
                 IconButton(onClick = actions::morningBrief) {
-                    Icon(Icons.Filled.WbSunny, "Morning brief", tint = Palette.muted)
+                    Icon(Icons.Filled.WbSunny, "朝のブリーフィング", tint = Palette.muted)
                 }
                 // Guest Wi-Fi: a QR code visitors can scan to join.
                 val guestWifi by GadgetState.guestWifi.collectAsState()
                 if (guestWifi) {
                     val ctxQr = androidx.compose.ui.platform.LocalContext.current
-                    IconButton(onClick = { showWifiQr(ctxQr) }) { Icon(Icons.Filled.Wifi, "Guest Wi-Fi code", tint = Palette.muted) }
+                    IconButton(onClick = { showWifiQr(ctxQr) }) { Icon(Icons.Filled.Wifi, "ゲストWi-Fiコード", tint = Palette.muted) }
                 }
                 val guest = rememberGuest()
                 // Guest mode: hides personal things (agenda, notes, history, reminders) for 4 hours.
                 IconButton(onClick = { actions.setGuestMode(if (guest) 0 else 4) }) {
                     Icon(if (guest) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                        if (guest) "Guest mode on (tap to end)" else "Guest mode", tint = if (guest) Palette.coral else Palette.muted)
+                        if (guest) "ゲストモード中（タップで終了）" else "ゲストモード", tint = if (guest) Palette.coral else Palette.muted)
                 }
                 if (!guest) {
                     IconButton(onClick = actions::findPhone) {
-                        Icon(Icons.Filled.PhoneAndroid, "Find my phone", tint = Palette.muted)
+                        Icon(Icons.Filled.PhoneAndroid, "スマホを探す", tint = Palette.muted)
                     }
                     IconButton(onClick = { showHistory = true }) {
-                        Icon(Icons.Filled.History, "History", tint = Palette.muted)
+                        Icon(Icons.Filled.History, "履歴", tint = Palette.muted)
                     }
                 }
                 IconButton(onClick = { showKeyboard = true }) {
-                    Icon(Icons.Filled.Keyboard, "Type to Muse", tint = Palette.muted)
+                    Icon(Icons.Filled.Keyboard, "文字で入力", tint = Palette.muted)
                 }
                 IconButton(onClick = { showSetup = true }) {
-                    Icon(Icons.Filled.Settings, "Setup", tint = Palette.muted)
+                    Icon(Icons.Filled.Settings, "設定", tint = Palette.muted)
                 }
             }
             Spotlight()
@@ -383,6 +384,8 @@ fun MuseEchoApp(actions: UiActions) {
             val padOpen by GadgetState.timePad.collectAsState()
             TimePad(padOpen, actions) { GadgetState.setTimePad(false) }
             VisitorPrompt(actions)
+            // GitHub auto-update for this fork: checked once per launch, silent when offline.
+            GithubUpdateGate()
             // Warm evenings: a faint orange wash from around sunset to sunrise (touches pass through).
             val warmth by GadgetState.warmth.collectAsState()
             val warmNow by androidx.compose.animation.core.animateFloatAsState(warmth, tween(4000), label = "warm")
@@ -526,10 +529,11 @@ private fun IdleFace(actions: UiActions) {
             // "Good evening, Rusty" and the date, set above the clock.
             val looks by GadgetState.looks.collectAsState()
             val hourNow = java.util.Calendar.getInstance().apply { time = now }.get(java.util.Calendar.HOUR_OF_DAY)
-            val greeting = when (hourNow) { in 5..11 -> "Good morning"; in 12..16 -> "Good afternoon"; in 17..21 -> "Good evening"; else -> "Hello, night owl" }
-            Text(if (hourNow in 5..21) "$greeting, ${looks.userName}" else "$greeting 🌙", color = Palette.ink, fontSize = if (hasNote) 17.sp else 20.sp,
+            val greeting = when (hourNow) { in 5..11 -> "おはようございます"; in 12..16 -> "こんにちは"; in 17..21 -> "こんばんは"; else -> "こんばんは" }
+            val who = looks.userName.trim()
+            Text(if (hourNow in 5..21) { if (who.isEmpty()) greeting else "$greeting、${who}さん" } else "$greeting 🌙", color = Palette.ink, fontSize = if (hasNote) 17.sp else 20.sp,
                 fontWeight = FontWeight.Medium)
-            Text(SimpleDateFormat("EEEE  ·  MMMM d", Locale.US).format(now).uppercase(), color = Palette.amber.copy(alpha = 0.85f), fontSize = 12.sp,
+            Text(SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(now), color = Palette.amber.copy(alpha = 0.85f), fontSize = 12.sp,
                 letterSpacing = 2.sp, modifier = Modifier.padding(bottom = 4.dp))
             // Hold the clock for 3 seconds: the screen ignores touches for 30, so it can be wiped.
             ClockFaceView(ClockFace.of(faceName), now, compact = hasNote, modifier = Modifier.pointerInput(Unit) {
@@ -548,7 +552,7 @@ private fun IdleFace(actions: UiActions) {
             weather?.let { w ->
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                     WeatherIcon(skyOf(w.summary, hourNow !in 7..18), 28.dp)
-                    Text("  ${w.tempF}° ${w.summary}  ·  H ${w.highF}° L ${w.lowF}°", color = Palette.ink.copy(alpha = 0.85f), fontSize = 17.sp)
+                    Text("  ${Weather.toC(w.tempF)}° ${Weather.summaryJa(w.summary)}  ·  最高 ${Weather.toC(w.highF)}° 最低 ${Weather.toC(w.lowF)}°", color = Palette.ink.copy(alpha = 0.85f), fontSize = 17.sp)
                 }
             }
             val line = glanceLine.text.takeIf { glanceLine.untilMs == 0L || now.time < glanceLine.untilMs }.orEmpty()
@@ -571,7 +575,7 @@ private fun IdleFace(actions: UiActions) {
             }
             if (trouble != null) TroubleCard(trouble, name)
             else if (chipsShowing.isEmpty() && !hasThing || link != Link.CONNECTED) Text(
-                if (link == Link.CONNECTED) "Tap the mic to talk to $name" else "Connecting to $name…",
+                if (link == Link.CONNECTED) "マイクをタップして $name と話そう" else "$name に接続中…",
                 color = Palette.muted.copy(alpha = 0.8f), fontSize = 15.sp,
             )
             BlobCards()
@@ -612,7 +616,7 @@ private fun AlertBanner() {
             val warningsFirst = alerts.sortedWith(compareBy({ rank[it.severity.lowercase()] ?: 4 }, { if ("warning" in it.event.lowercase()) 0 else 1 }))
             warningsFirst.take(2).forEach { a ->
                 val severe = a.severity.equals("Severe", true) || a.severity.equals("Extreme", true)
-                val until = if (a.endsMs > 0) " until " + SimpleDateFormat("EEE h a", Locale.US).format(Date(a.endsMs)) else ""
+                val until = if (a.endsMs > 0) "（" + SimpleDateFormat("H時", Locale.JAPANESE).format(Date(a.endsMs)) + "まで）" else ""
                 Row(
                     Modifier.padding(bottom = 4.dp).glass(RoundedCornerShape(50)),
                     verticalAlignment = Alignment.CenterVertically,
@@ -732,7 +736,7 @@ private fun IdlePages(actions: UiActions) {
 private fun AgendaPage(actions: UiActions) {
     val day by actions.agenda().collectAsState()
     val name by GadgetState.museName.collectAsState()
-    val today = SimpleDateFormat("EEEE, MMMM d", Locale.US).format(Date())
+    val today = SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(Date())
     val scroll = rememberScrollState()
     // A little blob keeps you company here, reading along as you scroll through the day.
     val frac = if (scroll.maxValue > 0) scroll.value.toFloat() / scroll.maxValue else 0f
@@ -754,7 +758,7 @@ private fun AgendaPage(actions: UiActions) {
     Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 180.dp, top = 64.dp, bottom = 84.dp)) {
         // Pixel often writes the date as 2026-10-14: shown as a day.
         val heading = day.date.ifEmpty { today }.let { d ->
-            runCatching { java.time.LocalDate.parse(d.trim().take(10)).format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.US)) }.getOrDefault(d)
+            runCatching { java.time.LocalDate.parse(d.trim().take(10)).format(java.time.format.DateTimeFormatter.ofPattern("M月d日（E）", Locale.JAPANESE)) }.getOrDefault(d)
         }
         Text(heading, color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
         if (!isToday) {
@@ -762,7 +766,7 @@ private fun AgendaPage(actions: UiActions) {
         }
         Spacer(Modifier.height(10.dp))
         if (day.items.isEmpty()) {
-            EmptyState(EmptyArt.LAZY_DAY, "Nothing on today. $name checks your calendars each morning,\nor ask \"what's on today?\"",
+            EmptyState(EmptyArt.LAZY_DAY, "今日の予定はありません。$name が毎朝カレンダーを確認します。\n「今日の予定は？」と聞いてみてください。",
                 Modifier.fillMaxWidth().padding(top = 8.dp))
         }
         Column(Modifier.verticalScroll(scroll)) {
@@ -819,7 +823,7 @@ private fun TodayTimeline(items: List<com.rusty.museecho.integrations.AgendaItem
                 drawCircle(Palette.amber, 5.dp.toPx(), center)
             }
             Box(Modifier.weight(1f).height(2.dp).background(Brush.horizontalGradient(listOf(Palette.amber.copy(alpha = pulse), Color.Transparent))))
-            Text("  現在 · " + SimpleDateFormat("h:mm a", Locale.US).format(Date()), color = Palette.amber, fontSize = 14.sp)
+            Text("  現在 · " + SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date()), color = Palette.amber, fontSize = 14.sp)
         }
     }
     Column {
@@ -841,7 +845,7 @@ private fun TodayTimeline(items: List<com.rusty.museecho.integrations.AgendaItem
                     if (!past) drawCircle(Palette.night, 2.5f.dp.toPx(), Offset(x, 16.dp.toPx()))
                 }
                 Column(Modifier.padding(start = 8.dp, top = 4.dp, bottom = 10.dp).alpha(alpha)) {
-                    Text(item.time.ifBlank { "All day" }, color = Palette.teal, fontSize = 15.sp)
+                    Text(item.time.ifBlank { "終日" }, color = Palette.teal, fontSize = 15.sp)
                     Text(item.title, color = Palette.ink, fontSize = 20.sp, lineHeight = 26.sp)
                     if (item.location.isNotBlank()) Text("📍 ${item.location}", color = Palette.muted, fontSize = 13.sp)
                 }
@@ -856,11 +860,13 @@ internal fun dueInDays(a: com.rusty.museecho.integrations.Assignment): Int? = ru
     java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.now(), java.time.LocalDate.parse(a.due)).toInt()
 }.getOrNull()
 
-internal fun dueLabel(days: Int?): String = when (days) {
-    null -> "?"
-    0 -> "Today"
-    1 -> "Tomorrow"
-    else -> if (days < 7) java.time.LocalDate.now().plusDays(days.toLong()).dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() }.take(3) else "in $days days"
+internal fun dueLabel(days: Int?): String = when {
+    days == null -> "?"
+    days == 0 -> "今日"
+    days == 1 -> "明日"
+    days < 0 -> "${-days}日遅れ"
+    days < 7 -> java.time.LocalDate.now().plusDays(days.toLong()).format(java.time.format.DateTimeFormatter.ofPattern("E", Locale.JAPANESE)) + "曜日"
+    else -> "あと${days}日"
 }
 
 /** Red on the day, amber the day before, teal otherwise. */
@@ -875,7 +881,7 @@ internal fun dueColor(days: Int?): Color = when {
 @Composable
 private fun SpeedChart(tests: List<com.rusty.museecho.integrations.SpeedTest>) {
     val last = tests.last()
-    Text("Internet  ↓ ${last.down?.toInt() ?: "?"} / ↑ ${last.up?.toInt() ?: "?"} Mbps", color = Palette.ink, fontSize = 14.sp,
+    Text("インターネット  ↓ ${last.down?.toInt() ?: "?"} / ↑ ${last.up?.toInt() ?: "?"} Mbps", color = Palette.ink, fontSize = 14.sp,
         modifier = Modifier.padding(top = 8.dp))
     Canvas(Modifier.fillMaxWidth().height(46.dp).padding(top = 4.dp)) {
         val max = (tests.maxOf { it.down ?: 0.0 } * 1.1).coerceAtLeast(1.0)
@@ -896,9 +902,9 @@ private fun friendlyDate(date: String): String {
     val d = runCatching { java.time.LocalDate.parse(date.trim().take(10)) }.getOrNull() ?: return date
     val today = java.time.LocalDate.now()
     return when (d) {
-        today -> "Today"
-        today.plusDays(1) -> "Tomorrow"
-        else -> d.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US))
+        today -> "今日"
+        today.plusDays(1) -> "明日"
+        else -> d.format(java.time.format.DateTimeFormatter.ofPattern("M月d日（E）", Locale.JAPANESE))
     }
 }
 
@@ -925,13 +931,13 @@ private fun HomelabPage(actions: UiActions) {
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     confirmRestart = null
-                    restartNote = "Restarting $name…"
+                    restartNote = "$name を再起動中…"
                     restarting = restarting + name
                     scope.launch {
                         val (ok, msg) = actions.restartContainer(name)
                         delay(4_000)
                         restarting = restarting - name
-                        restartNote = if (ok) "✓ $name restarted" else "✗ $msg"
+                        restartNote = if (ok) "✓ $name を再起動しました" else "✗ $msg"
                         actions.homelab()?.let { GadgetState.setHomelab(it) }
                     }
                 }) { Text("再起動") }
@@ -956,9 +962,9 @@ private fun HomelabPage(actions: UiActions) {
             val h = lab
             if (h != null) {
                 val (color, label) = when (h.overall) {
-                    "up" -> Palette.teal to "all up"
-                    "down" -> Palette.coral to "something's down"
-                    else -> Palette.amber to "checking"
+                    "up" -> Palette.teal to "すべて正常"
+                    "down" -> Palette.coral to "一部ダウン"
+                    else -> Palette.amber to "確認中"
                 }
                 Box(Modifier.size(10.dp).background(color, CircleShape))
                 Text("  $label", color = Palette.muted, fontSize = 15.sp)
@@ -968,10 +974,10 @@ private fun HomelabPage(actions: UiActions) {
             val recap by GadgetState.weekRecap.collectAsState()
             recap?.let { (text, at) ->
                 Spacer(Modifier.weight(1f))
-                val day = java.text.SimpleDateFormat("MMM d", Locale.US).format(Date(at))
-                Text("📰 This week ($day)", color = Palette.ink, fontSize = 14.sp,
+                val day = java.text.SimpleDateFormat("M月d日", Locale.JAPANESE).format(Date(at))
+                Text("📰 今週（$day）", color = Palette.ink, fontSize = 14.sp,
                     modifier = Modifier.glass(RoundedCornerShape(50))
-                        .clickable { GadgetState.show(Screen.Text("📰 Your week", text)) }
+                        .clickable { GadgetState.show(Screen.Text("📰 今週のまとめ", text)) }
                         .padding(horizontal = 12.dp, vertical = 6.dp))
             }
         }
@@ -987,13 +993,13 @@ private fun HomelabPage(actions: UiActions) {
         Row(Modifier.fillMaxSize()) {
             // Services: tap one to have Pixel look into it.
             Column(Modifier.weight(1.1f).verticalScroll(rememberScrollState())) {
-                Text("Services · 24 h uptime  (tap to ask Pixel)", color = Palette.muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp))
+                Text("サービス · 24時間の稼働率（タップで確認）", color = Palette.muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp))
                 h.monitors.forEach { m ->
                     val color = when (m.status) { "up" -> Palette.teal; "down" -> Palette.coral; else -> Palette.amber }
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
                             actions.ask("Check on ${m.name} on the Latitude and tell me in a sentence or two how it's doing " +
-                                "(Kuma says ${m.status}). Don't change anything.", "Checking ${m.name}")
+                                "(Kuma says ${m.status}). Don't change anything.", "${m.name} を確認中")
                         }.padding(vertical = 7.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1004,7 +1010,7 @@ private fun HomelabPage(actions: UiActions) {
                     }
                 }
                 if (h.overall == "up" && h.containers.all { it.state == "running" && it.health != "unhealthy" })
-                    EmptyState(EmptyArt.HAPPY_SERVER, "All quiet on the Latitude", Modifier.fillMaxWidth().padding(top = 12.dp))
+                    EmptyState(EmptyArt.HAPPY_SERVER, "Latitude は平常通り", Modifier.fillMaxWidth().padding(top = 12.dp))
             }
             Spacer(Modifier.width(24.dp))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -1021,22 +1027,22 @@ private fun HomelabPage(actions: UiActions) {
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                meter("Disk", h.disk.used_pct, "${h.disk.used_pct.toInt()}% of ${h.disk.total_gb.toInt()} GB")
-                meter("Memory", h.memory.used_pct, "${h.memory.used_pct?.toInt() ?: "?"}%")
+                meter("ディスク", h.disk.used_pct, "${h.disk.total_gb.toInt()} GB 中 ${h.disk.used_pct.toInt()}%")
+                meter("メモリ", h.memory.used_pct, "${h.memory.used_pct?.toInt() ?: "?"}%")
                 val load = h.load.firstOrNull() ?: 0.0
-                meter("Load", 100.0 * load / h.cpus.coerceAtLeast(1), "%.2f".format(load))
-                h.battery?.let { b -> meter("Battery", b.percent.toDouble().let { 100 - it }, "${b.percent}%${if (b.on_ac) " ⚡" else " (battery!)"}") }
+                meter("負荷", 100.0 * load / h.cpus.coerceAtLeast(1), "%.2f".format(load))
+                h.battery?.let { b -> meter("バッテリー", b.percent.toDouble().let { 100 - it }, "${b.percent}%${if (b.on_ac) " ⚡" else "（バッテリー駆動！）"}") }
                 if (h.speed.size >= 2) SpeedChart(h.speed)
                 val backupLine = h.backup.at?.let { at ->
                     val then = runCatching { java.time.OffsetDateTime.parse(at).toInstant().toEpochMilli() }.getOrNull()
                     val ago = then?.let { ((System.currentTimeMillis() - it) / 3_600_000).toInt() }
-                    (if (h.backup.ok) "✓ " else "✗ ") + (ago?.let { if (it < 48) "${it}h ago" else "${it / 24}d ago" } ?: at)
-                } ?: "never"
-                Text("Backup  $backupLine${if (h.backup.running) " (running)" else ""}",
+                    (if (h.backup.ok) "✓ " else "✗ ") + (ago?.let { if (it < 48) "${it}時間前" else "${it / 24}日前" } ?: at)
+                } ?: "まだなし"
+                Text("バックアップ  $backupLine${if (h.backup.running) "（実行中）" else ""}",
                     color = if (h.backup.ok) Palette.ink else Palette.coral, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
-                h.uptime_s?.let { Text("Up ${it / 86_400}d ${(it % 86_400) / 3600}h", color = Palette.muted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp)) }
+                h.uptime_s?.let { Text("稼働 ${it / 86_400}日 ${(it % 86_400) / 3600}時間", color = Palette.muted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp)) }
 
-                Text("Containers  (press and hold to restart)", color = Palette.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
+                Text("コンテナ（長押しで再起動）", color = Palette.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
                 restartNote?.let { Text(it, color = Palette.teal, fontSize = 13.sp) }
                 ServerRack(h.containers, restarting) { confirmRestart = it }
             }
@@ -1095,9 +1101,9 @@ private fun ServerLight(modifier: Modifier) {
     var open by remember { mutableStateOf(false) }
     val down = s.monitors.filter { it.status == "down" }
     val (color, label) = when (s.overall) {
-        "up" -> Palette.teal to "Server OK"
-        "down" -> Palette.coral to "Server: ${down.size} down"
-        else -> Palette.amber to "Server: check"
+        "up" -> Palette.teal to "サーバー正常"
+        "down" -> Palette.coral to "サーバー: ${down.size}件ダウン"
+        else -> Palette.amber to "サーバー: 要確認"
     }
     Column(modifier) {
         Row(
@@ -1119,7 +1125,7 @@ private fun ServerLight(modifier: Modifier) {
                             else -> Palette.amber
                         }, CircleShape))
                         Spacer(Modifier.width(8.dp))
-                        Text("${m.name}: ${m.status}", color = Palette.ink, fontSize = 13.sp)
+                        Text("${m.name}: ${when (m.status) { "up" -> "正常"; "down" -> "ダウン"; else -> "確認中" }}", color = Palette.ink, fontSize = 13.sp)
                     }
                 }
             }
@@ -1133,10 +1139,10 @@ private fun UpdateChip(modifier: Modifier, actions: UiActions) {
     val update by GadgetState.update.collectAsState()
     val u = update ?: return
     var msg by remember(u) { mutableStateOf<String?>(null) }
-    Text(msg ?: "Update ${u.versionName} ready, tap to install", color = Palette.night, fontSize = 13.sp,
+    Text(msg ?: "更新 ${u.versionName} の準備ができました。タップでインストール", color = Palette.night, fontSize = 13.sp,
         fontWeight = FontWeight.SemiBold,
         modifier = modifier.background(Palette.amber, RoundedCornerShape(50)).clickable {
-            msg = "Downloading…"
+            msg = "ダウンロード中…"
             actions.installUpdate { msg = it }
         }.padding(horizontal = 12.dp, vertical = 6.dp))
 }
@@ -1172,10 +1178,10 @@ private fun NowPlayingChip(modifier: Modifier, actions: UiActions) {
         Text("♪  $title", color = Palette.ink, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 220.dp))
         IconButton(onClick = actions::togglePlayback, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Filled.PlayArrow, "Pause or resume", tint = Palette.muted, modifier = Modifier.size(20.dp))
+            Icon(Icons.Filled.PlayArrow, "一時停止 / 再開", tint = Palette.muted, modifier = Modifier.size(20.dp))
         }
         IconButton(onClick = actions::stopPlayback, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Filled.Stop, "Stop", tint = Palette.muted, modifier = Modifier.size(20.dp))
+            Icon(Icons.Filled.Stop, "停止", tint = Palette.muted, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -1184,8 +1190,8 @@ private fun NowPlayingChip(modifier: Modifier, actions: UiActions) {
 @Composable
 private fun HistoryPanel(actions: UiActions, onClose: () -> Unit) {
     val items by actions.history().collectAsState()
-    val day = SimpleDateFormat("EEE MMM d", Locale.US)
-    val time = SimpleDateFormat("h:mm a", Locale.US)
+    val day = SimpleDateFormat("M月d日（E）", Locale.JAPANESE)
+    val time = SimpleDateFormat("H:mm", Locale.JAPANESE)
     Box(Modifier.fillMaxSize().background(Palette.night)) {
         Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1193,7 +1199,7 @@ private fun HistoryPanel(actions: UiActions, onClose: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onClose) { Text("完了") }
             }
-            if (items.isEmpty()) Body("Nothing yet.", Palette.muted)
+            if (items.isEmpty()) Body("まだ何もありません。", Palette.muted)
             // As a chat: what you said on the right, Pixel's answers on the left, days as little pills.
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 var lastDay = ""
@@ -1326,12 +1332,12 @@ private fun StatusChip(modifier: Modifier) {
     val detail by GadgetState.linkDetail.collectAsState()
     val name by GadgetState.museName.collectAsState()
     val micOff by GadgetState.micOff.collectAsState()
-    val (color, label) = if (micOff) Palette.coral to "Mic off" else when (link) {
-        Link.CONNECTED -> Palette.teal to "Connected to ${if (detail.isEmpty() || detail == "Muse") name else detail}"
-        Link.CONNECTING -> Palette.amber to "Connecting"
-        Link.RECONNECTING -> Palette.amber to detail.ifEmpty { "Reconnecting" }
-        Link.NOT_PAIRED -> Palette.coral to "Not paired"
-        Link.NO_TOKEN -> Palette.coral to "Needs SDK token"
+    val (color, label) = if (micOff) Palette.coral to "マイクオフ" else when (link) {
+        Link.CONNECTED -> Palette.teal to "${if (detail.isEmpty() || detail == "Muse") name else detail} に接続"
+        Link.CONNECTING -> Palette.amber to "接続中"
+        Link.RECONNECTING -> Palette.amber to detail.ifEmpty { "再接続中" }
+        Link.NOT_PAIRED -> Palette.coral to "未ペアリング"
+        Link.NO_TOKEN -> Palette.coral to "SDKトークンが必要"
     }
     Row(
         modifier.glass(RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1393,11 +1399,11 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
         ) {
             val name = GadgetState.museName.value
             val status = when {
-                talk == Talk.LISTENING && followUp -> "Listening for your reply…"
-                talk == Talk.LISTENING && handsFree -> "Listening… it sends when you stop talking"
-                talk == Talk.LISTENING -> "Listening… tap the button again to send"
-                talk == Talk.SENDING -> "Sending to $name…"
-                talk == Talk.WAITING -> "$name is thinking…"
+                talk == Talk.LISTENING && followUp -> "返事を聞き取り中…"
+                talk == Talk.LISTENING && handsFree -> "聞き取り中…話し終わると送信します"
+                talk == Talk.LISTENING -> "聞き取り中…もう一度ボタンを押すと送信"
+                talk == Talk.SENDING -> "$name へ送信中…"
+                talk == Talk.WAITING -> "$name が考え中…"
                 else -> null
             }
             source?.let { Text(it, color = Palette.amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -1429,7 +1435,7 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
                     }
                     images.take(3).forEach { bitmap ->
                         Spacer(Modifier.width(10.dp))
-                        Image(bitmap.asImageBitmap(), contentDescription = "Picture from $name",
+                        Image(bitmap.asImageBitmap(), contentDescription = "$name からの画像",
                             modifier = Modifier.size(width = 120.dp, height = 90.dp).clip(RoundedCornerShape(10.dp))
                                 .clickable { actions.showImage(bitmap) },
                             contentScale = ContentScale.Crop)
@@ -1441,13 +1447,13 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
                     var sent by remember(reply) { mutableStateOf<String?>(null) }
                     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (reply.length > READ_MORE_CHARS) {
-                            CaptionButton("📖 Read more") { GadgetState.show(Screen.Reader(source ?: name, reply)) }
+                            CaptionButton("📖 全文を読む") { GadgetState.show(Screen.Reader(source ?: name, reply)) }
                         }
                         if (actions.canSendToLaptop()) {
-                            CaptionButton(sent ?: "💻 Send to laptop") {
-                                sent = "Sending…"
+                            CaptionButton(sent ?: "💻 ノートPCへ送る") {
+                                sent = "送信中…"
                                 actions.sendToLaptop(com.rusty.museecho.gadget.Markdown.toAnnotated(reply).text) { ok ->
-                                    sent = if (ok) "✓ On the laptop's clipboard" else "✗ Laptop didn't answer"
+                                    sent = if (ok) "✓ ノートPCのクリップボードへ" else "✗ ノートPCが応答しません"
                                 }
                             }
                         }
@@ -1559,7 +1565,7 @@ private fun TalkButton(modifier: Modifier, actions: UiActions) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(if (listening) Icons.Filled.Stop else if (micOff) Icons.Filled.MicOff else Icons.Filled.Mic, if (listening) "Send" else "Talk",
+        Icon(if (listening) Icons.Filled.Stop else if (micOff) Icons.Filled.MicOff else Icons.Filled.Mic, if (listening) "送信" else "話す",
             tint = if (enabled) Color.White else Palette.muted, modifier = Modifier.size(38.dp))
     }
 }
@@ -1602,7 +1608,7 @@ private fun TimerChips(modifier: Modifier, actions: UiActions) {
                 Text(if (item.isAlarm) "⏰" else "⏱", fontSize = 13.sp)
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    if (item.isAlarm) "${item.label} · ${SimpleDateFormat("h:mm a", Locale.US).format(Date(item.dueAtMs))}"
+                    if (item.isAlarm) "${item.label} · ${SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date(item.dueAtMs))}"
                     else "${item.label} · ${com.rusty.museecho.integrations.Timers.clock(item.dueAtMs - now.time)}",
                     color = Palette.ink, fontSize = 13.sp, maxLines = 1,
                 )
@@ -1737,7 +1743,7 @@ private fun LaptopMusicPopup(s: com.rusty.museecho.integrations.LaptopStatus, ac
             Modifier.width(320.dp).glass(RoundedCornerShape(18.dp)).padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(if (s.track.isNotBlank()) s.track else "Nothing playing", color = Palette.ink, fontSize = 16.sp,
+            Text(if (s.track.isNotBlank()) s.track else "再生していません", color = Palette.ink, fontSize = 16.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (s.artist.isNotBlank()) Text(s.artist, color = Palette.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1982,7 +1988,7 @@ private fun VisitorPrompt(actions: UiActions) {
     }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { GadgetState.setVisitorPrompt(null) },
-        title = { Text(if (name.isNotEmpty()) "Hi, $name! 👋" else "A visitor! 👋") },
+        title = { Text(if (name.isNotEmpty()) "$name さん、こんにちは！👋" else "お客さんです！👋") },
         text = { Text("ゲストモードを4時間オンにしますか？予定・メモ・リマインダー・ノートPCを隠します。") },
         confirmButton = {
             androidx.compose.material3.TextButton(onClick = {
@@ -2006,5 +2012,5 @@ private fun showWifiQr(ctx: android.content.Context) {
     val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.RGB_565)
     for (x in 0 until size) for (y in 0 until size) bmp.setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
     GadgetState.lastTouch = System.currentTimeMillis()
-    GadgetState.show(Screen.Image(bmp, "📶 Scan to join \"${p.guestWifiSsid}\" · tap to close"))
+    GadgetState.show(Screen.Image(bmp, "📶 スキャンで「${p.guestWifiSsid}」に接続 · タップで閉じる"))
 }

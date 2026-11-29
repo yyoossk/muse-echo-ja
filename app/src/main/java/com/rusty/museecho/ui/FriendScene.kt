@@ -355,7 +355,7 @@ internal fun TripCard(actions: UiActions, modifier: Modifier) {
     val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
     androidx.compose.foundation.layout.Column(modifier.background(Color(f.color).copy(alpha = 0.12f), RoundedCornerShape(18.dp)).padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("🧳 At ${f.shownName}'s · back soon!", color = Palette.ink, fontSize = 13.sp, maxLines = 1)
+        Text("🧳 ${f.shownName}の家 · もうすぐ帰ります！", color = Palette.ink, fontSize = 13.sp, maxLines = 1)
         Box(Modifier.fillMaxSize().padding(top = 4.dp)) {
             Canvas(Modifier.fillMaxSize()) { drawInterior(f, Color(f.color), hour) }
             androidx.compose.foundation.layout.Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
@@ -446,9 +446,9 @@ internal fun HomeEventChips(modifier: Modifier = Modifier) {
     val card = data.cards.lastOrNull { it.date == today } ?: return
     androidx.compose.foundation.layout.Row(modifier, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
         card.let { c ->
-            Text("💌 A ${c.holiday} card for you!", color = Palette.night, fontSize = 13.sp, maxLines = 1,
+            Text("💌 ${c.holiday}のカードが届いた！", color = Palette.night, fontSize = 13.sp, maxLines = 1,
                 modifier = Modifier.background(Color(0xFFFF9EC7), RoundedCornerShape(50))
-                    .clickable { GadgetState.show(com.rusty.museecho.gadget.Screen.Text("💌 Happy ${c.holiday}!", "${c.text}\n\nLove from ${c.from}")) }
+                    .clickable { GadgetState.show(com.rusty.museecho.gadget.Screen.Text("💌 ${c.holiday}おめでとう！", "${c.text}\n\n${c.from} より")) }
                     .padding(horizontal = 12.dp, vertical = 5.dp))
         }
     }

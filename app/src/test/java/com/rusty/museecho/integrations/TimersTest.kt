@@ -48,7 +48,7 @@ class TimersTest {
 
         now = ms(LocalDateTime.of(2026, 10, 7, 7, 30))
         val rang = t.tick().map { it.label }.toSet()
-        assertEquals(setOf("wake up", "Alarm"), rang)
+        assertEquals(setOf("wake up", "アラーム"), rang)
         // The repeating alarm moved to next Monday; the one-off is gone.
         assertEquals(listOf(LocalDateTime.of(2026, 10, 12, 7, 30)), t.items.value.map { at(it.dueAtMs) })
 
@@ -61,8 +61,8 @@ class TimersTest {
 
     @Test
     fun formatsDurations() {
-        assertEquals("5m", Timers.formatDuration(300_000))
-        assertEquals("1h 30m", Timers.formatDuration(5_400_000))
+        assertEquals("5分", Timers.formatDuration(300_000))
+        assertEquals("1時間 30分", Timers.formatDuration(5_400_000))
         assertEquals("4:59", Timers.clock(299_000))
         assertEquals("1:02:03", Timers.clock(3_723_000))
     }

@@ -80,7 +80,7 @@ object DayLog {
     fun tvMinute() = update { it.copy(tvMinutes = it.tvMinutes + 1) }
     /** A friend visit, described ("Sprout came over for tic-tac-toe (Sprout won)"), for the diary and the timeline. */
     fun friendVisited(what: String) {
-        val t = java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date()).lowercase()
+        val t = java.text.SimpleDateFormat("H:mm", java.util.Locale.JAPANESE).format(java.util.Date())
         update { it.copy(friendVisits = it.friendVisits + 1, events = (it.events + "$t $what").takeLast(20)).mark("friend", what) }
     }
 
@@ -90,7 +90,7 @@ object DayLog {
 
     /** A diary-worthy moment ([what]), also on the timeline as [kind]. */
     fun event(what: String, kind: String = "event") {
-        val t = java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date()).lowercase()
+        val t = java.text.SimpleDateFormat("H:mm", java.util.Locale.JAPANESE).format(java.util.Date())
         update { it.copy(events = (it.events + "$t $what").takeLast(20)).mark(kind, what) }
     }
 
@@ -115,13 +115,13 @@ object DayWriting {
         if (f.friendTaps > 0) append("- I tapped its friends ${f.friendTaps} time(s) (they giggled)\n")
         if (f.tvMinutes >= 10) append("- the TV was on for about ${f.tvMinutes / 60} h ${f.tvMinutes % 60} min\n")
         f.events.forEach { append("- $it\n") }
-        append("Reply with only the diary text: no title, no date, no commands, and don't change anything on any device.")
+        append("Reply with only the diary text, written in Japanese: no title, no date, no commands, and don't change anything on any device.")
     }
 
     const val THING_PROMPT =
         "Pick one small \"thing of the day\" for the little sign on my Echo Show: a word of the day, a fun fact, " +
             "or something that happened on this day in history. Rotate between the three from day to day and pick " +
-            "something that suits my interests. Reply in exactly this format and nothing else (no commands, don't change any device):\n" +
+            "something that suits my interests. Write the TITLE and TEXT in Japanese. Reply in exactly this format and nothing else (no commands, don't change any device):\n" +
             "KIND: word, fact or history\nTITLE: at most 4 words\nTEXT: one or two short sentences"
 
     /** Pixel's reply in [THING_PROMPT]'s format, or null if it didn't stick to it. */
@@ -146,7 +146,7 @@ object DayWriting {
     /** "3 h 10 min" / "25 min". */
     fun awayFor(ms: Long): String {
         val min = (ms / 60_000).toInt()
-        return if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min"
+        return if (min >= 60) "${min / 60}時間${min % 60}分" else "${min}分"
     }
 }
 

@@ -121,7 +121,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
 
                 if (paired && !showPairing) {
                     SectionTitle("Muse")
-                    Body("Paired ✓  ${if (link == Link.CONNECTED) "$museName に接続しました。" else linkDetail.ifEmpty { "接続中…" }}", Palette.teal)
+                    Body("ペアリング済み ✓  ${if (link == Link.CONNECTED) "$museName に接続しました。" else linkDetail.ifEmpty { "接続中…" }}", Palette.teal)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = actions::reconnect) { Text("再接続") }
@@ -162,7 +162,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         !bleOk && !paired -> Body("この Echo のシステムではアプリが Bluetooth LE を使えないため、代わりにノートPCからペアリングしてください。" +
                             "muse-echo プロジェクトの tools/pair-via-linux.sh を実行し、表示される Muse アプリの手順に従ってください。ペアリングは自動でここにコピーされます。")
                         paired && ble != BlePairing.ADVERTISING && ble != BlePairing.CONNECTED ->
-                            Body("Paired ✓  ${if (link == Link.CONNECTED) "$linkDetail に接続しました。" else linkDetail}", Palette.teal)
+                            Body("ペアリング済み ✓  ${if (link == Link.CONNECTED) "$linkDetail に接続しました。" else linkDetail}", Palette.teal)
                         else -> Body("スマホで: Muse アプリ → 設定 → デバイス → 開発者モードをオンにして、" +
                             "デバイスを追加（+）で ${actions.bleName()} を選んでください。コミュニティ製デバイスという警告が出ますが続行してください。Wi-Fi を聞かれたら、表示されたネットワークを選んでください（パスワード不要）。")
                     }
@@ -208,15 +208,15 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
 
                 SectionTitle("ノートPC連携")
-                Body(if (hasLaptopToken) "Set up ✓  Muse can run your laptop shortcuts." else
-                    "Lets Muse run the laptop shortcuts Sofa's Coding Mode uses. Paste the token from " +
-                        "~/.config/sofa-laptop-companion/token on the laptop.", if (hasLaptopToken) Palette.teal else Palette.ink)
+                Body(if (hasLaptopToken) "設定済み ✓  Muse がノートPCのショートカットを実行できます。" else
+                    "Muse が Sofa のコーディングモードで使うノートPCのショートカットを実行できるようにします。ノートPCの " +
+                        "~/.config/sofa-laptop-companion/token のトークンを貼ってください。", if (hasLaptopToken) Palette.teal else Palette.ink)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = laptopHost, onValueChange = { laptopHost = it }, singleLine = true,
-                        label = { Text("Host:port") }, modifier = Modifier.weight(0.9f))
+                        label = { Text("ホスト:ポート") }, modifier = Modifier.weight(0.9f))
                     Spacer(Modifier.width(8.dp))
                     OutlinedTextField(value = laptopToken, onValueChange = { laptopToken = it }, singleLine = true,
-                        label = { Text("Token") }, modifier = Modifier.weight(1f))
+                        label = { Text("トークン") }, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     Button(onClick = {
                         actions.saveLaptop(laptopHost, laptopToken.ifBlank { null })
@@ -241,11 +241,11 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         actions.saveQuickActions((0 until 4).map { com.rusty.museecho.integrations.QuickAction(qaLabels[it], qaPrompts[it]) })
-                        qaMessage = "Saved"
+                        qaMessage = "保存しました"
                     }) { Text("保存") }
                     TextButton(onClick = {
                         com.rusty.museecho.integrations.QuickActions.DEFAULTS.forEachIndexed { i, a -> qaLabels[i] = a.label; qaPrompts[i] = a.prompt }
-                        qaMessage = "Defaults restored; Save to keep them"
+                        qaMessage = "既定に戻しました。保存すると確定します"
                     }) { Text("既定に戻す") }
                 }
                 qaMessage?.let { Body(it, Palette.teal) }
@@ -254,18 +254,18 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 ClockFacePicker()
 
                 SectionTitle("フォトフレーム")
-                Body(if (photoCount == 0) "No photos yet. Drop pictures in \"Pictures/Echo Frame\" on the laptop (Syncthing " +
-                    "brings them over within 15 minutes), or $museName can add some (frame.add)." else
-                    "$photoCount photos. Starts after the Echo's been idle this long; a tap ends it. New pictures in the " +
-                    "laptop's \"Pictures/Echo Frame\" folder arrive by themselves.", Palette.muted)
+                Body(if (photoCount == 0) "まだ写真がありません。ノートPCの「Pictures/Echo Frame」に画像を入れると（Syncthing が " +
+                    "15分以内に運んできます）、または $museName が追加できます（frame.add）。" else
+                    "写真 $photoCount 枚。Echo がこの時間だけ何もなければ始まり、タップで終わります。ノートPCの " +
+                    "「Pictures/Echo Frame」フォルダの新しい画像は自動で届きます。", Palette.muted)
                 Body("スライドショー時計", Palette.ink)
                 FrameClockPicker(actions)
                 var syncMsg by remember { mutableStateOf<String?>(null) }
                 TextButton(onClick = {
-                    syncMsg = "Checking the Latitude…"
+                    syncMsg = "Latitude を確認中…"
                     uiScope.launch {
                         val n = actions.syncPhotosNow()
-                        syncMsg = if (n == 0) "Up to date." else "Added $n photo${if (n == 1) "" else "s"}."
+                        syncMsg = if (n == 0) "最新です。" else "${n}枚追加しました。"
                     }
                 }) { Text("今すぐ写真を同期") }
                 syncMsg?.let { Body(it, Palette.muted) }
@@ -312,16 +312,16 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 val stillUntil by GadgetState.stillUntil.collectAsState()
                 val stillOn = stillUntil > System.currentTimeMillis()
                 Body(when {
-                    !stillOn -> "${GadgetState.BlobCalled()} and its friends breathe, drift and fidget when idle. Stop that for a while:"
-                    stillUntil == Long.MAX_VALUE -> "Holding still until you turn it off. (Reactions, talking, games and visits still move.)"
-                    else -> "Holding still until ${java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(java.util.Date(stillUntil))}. (Reactions, talking, games and visits still move.)"
+                    !stillOn -> "${GadgetState.BlobCalled()} と友だちは、待機中に呼吸したり漂ったりそわそわします。しばらく止める:"
+                    stillUntil == Long.MAX_VALUE -> "オフにするまで静止しています。（反応・会話・ゲーム・訪問では動きます）"
+                    else -> "${java.text.SimpleDateFormat("H:mm", java.util.Locale.JAPANESE).format(java.util.Date(stillUntil))} まで静止しています。（反応・会話・ゲーム・訪問では動きます）"
                 }, Palette.muted)
-                ChoiceRow(options = listOf("0" to "Off", "30" to "30 min", "60" to "1 hour", "120" to "2 hours", "-1" to "Until I turn it off"),
+                ChoiceRow(options = listOf("0" to "オフ", "30" to "30分", "60" to "1時間", "120" to "2時間", "-1" to "自分でオフにするまで"),
                     selected = if (!stillOn) "0" else "") {
                     com.rusty.museecho.gadget.GadgetService.instance?.setStill(it.toInt())
                 }
 
-                SectionTitle("${GadgetState.BlobCalled()}'s energy")
+                SectionTitle("${GadgetState.BlobCalled()}の元気")
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 val energy by GadgetState.blobEnergy.collectAsState()
                 androidx.compose.material3.Slider(
@@ -331,14 +331,14 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     steps = 3,
                 )
                 Body(when {
-                    energy < 0.2f -> "Calm: slow breaths, antics about once an hour."
-                    energy < 0.45f -> "Mellow: an antic every half hour or so."
-                    energy < 0.7f -> "Normal: an antic every 20 minutes or so."
-                    energy < 0.9f -> "Lively: quicker breathing, antics every 10 minutes."
-                    else -> "Hyper: bouncy, and up to something every few minutes."
+                    energy < 0.2f -> "穏やか: ゆっくり呼吸し、1時間に1回くらい何かします。"
+                    energy < 0.45f -> "のんびり: 30分に1回くらい何かします。"
+                    energy < 0.7f -> "普通: 20分に1回くらい何かします。"
+                    energy < 0.9f -> "活発: 呼吸が速く、10分ごとに何かします。"
+                    else -> "ハイテンション: 跳ね回って、数分ごとに何かします。"
                 }, Palette.muted)
                 var sounds by remember { mutableStateOf(com.rusty.museecho.gadget.Prefs(ctx).blobSounds) }
-                ToggleRow("${GadgetState.BlobCalled()}'s sounds", "Tiny, quiet chirps when it hops, yawns or celebrates. Never during quiet hours or while talking.", sounds) {
+                ToggleRow("${GadgetState.BlobCalled()}の音", "跳ねたり、あくびしたり、喜んだりするときの小さな音。おやすみ時間と会話中は鳴りません。", sounds) {
                     sounds = it
                     com.rusty.museecho.gadget.Prefs(ctx).blobSounds = it
                 }
@@ -414,7 +414,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 if (laptopNotes) {
                     var muted by remember { mutableStateOf(prefs.laptopMutedApps) }
                     val known = prefs.laptopKnownApps.sorted()
-                    if (known.isEmpty()) Body("Apps appear here as the laptop sends notifications; switch off any you don't want.", Palette.muted)
+                    if (known.isEmpty()) Body("ノートPCが通知を送るとアプリがここに表示されます。不要なものはオフにしてください。", Palette.muted)
                     known.forEach { app ->
                         ToggleRow("   $app", "", app !in muted) { on ->
                             muted = if (on) muted - app else muted + app
@@ -463,30 +463,30 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         val la = lat.trim().toDoubleOrNull()
                         val lo = lon.trim().toDoubleOrNull()
                         weatherMessage = if (la == null || lo == null || la !in -90.0..90.0 || lo !in -180.0..180.0) {
-                            "Enter decimal coordinates, e.g. 30.3322 and -81.6557"
+                            "小数で入力してください。例: 35.6812 と 139.7671"
                         } else {
                             actions.saveWeatherLocation(la, lo)
-                            "Saved"
+                            "保存しました"
                         }
                     }) { Text("保存") }
                 }
                 weatherMessage?.let { Body(it, if (it == "保存しました") Palette.teal else Palette.coral) }
 
                 SectionTitle("アップデート")
-                Body("New builds come from the Latitude's echo-hub; Android asks you to confirm each install. " +
-                    "This is version ${com.rusty.museecho.BuildConfig.VERSION_NAME}.", Palette.muted)
+                Body("新しいビルドは Latitude の echo-hub から来ます。インストールのたびに Android が確認します。" +
+                    "これはバージョン ${com.rusty.museecho.BuildConfig.VERSION_NAME} です。", Palette.muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = hubHost, onValueChange = { hubHost = it.take(60) }, singleLine = true,
                         label = { Text("echo-hub") }, modifier = Modifier.width(220.dp))
                     Spacer(Modifier.width(8.dp))
                     TextButton(onClick = {
                         actions.setHubHost(hubHost)
-                        updateMessage = "Checking…"
+                        updateMessage = "確認中…"
                         uiScope.launch { updateMessage = actions.checkForUpdate() }
                     }) { Text("今すぐ確認") }
                     if (pendingUpdate != null) {
                         Button(onClick = {
-                            updateMessage = "Downloading…"
+                            updateMessage = "ダウンロード中…"
                             actions.installUpdate { updateMessage = it }
                         }) { Text("インストール") }
                     }
@@ -497,13 +497,13 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 var backupMsg by remember { mutableStateOf<String?>(null) }
                 var confirmRestore by remember { mutableStateOf(false) }
                 val last = actions.lastBackupMs()
-                Body(if (last == 0L) "Backs up settings, pairing, notes and the rest to the Latitude each night (around 3 a.m.). No backup yet."
-                    else "Backed up to the Latitude each night. Last: " +
-                        SimpleDateFormat("EEE MMM d, h:mm a", Locale.US).format(Date(last)), Palette.muted)
+                Body(if (last == 0L) "設定・ペアリング・メモなどを毎晩（午前3時ごろ）Latitude にバックアップします。まだバックアップがありません。"
+                    else "毎晩 Latitude にバックアップしています。最終: " +
+                        SimpleDateFormat("M月d日（E）H:mm", Locale.JAPANESE).format(Date(last)), Palette.muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = {
-                        backupMsg = "Backing up…"
-                        uiScope.launch { backupMsg = actions.backupNow() ?: "Backed up." }
+                        backupMsg = "バックアップ中…"
+                        uiScope.launch { backupMsg = actions.backupNow() ?: "バックアップしました。" }
                     }) { Text("今すぐバックアップ") }
                     TextButton(onClick = { confirmRestore = true }) { Text("バックアップから復元…") }
                 }
@@ -512,7 +512,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     Row {
                         TextButton(onClick = {
                             confirmRestore = false
-                            backupMsg = "Restoring…"
+                            backupMsg = "復元中…"
                             actions.restoreBackup { backupMsg = it }
                         }) { Text("復元") }
                         TextButton(onClick = { confirmRestore = false }) { Text("キャンセル") }
@@ -534,7 +534,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 Body(AppBackground.of(bgName).blurb, Palette.muted)
                 if (themeName == AppTheme.LAPTOP_COLOURS.name || bgName == AppBackground.LAPTOP_WALLPAPER.name) {
-                    Body("The laptop sends these with tools/desktop-sync in the muse-echo repo (install.sh there).", Palette.muted)
+                    Body("ノートPCは muse-echo リポジトリの tools/desktop-sync でこれらを送ります（そこの install.sh）。", Palette.muted)
                 }
 
                 SectionTitle("ページ")
@@ -546,24 +546,24 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 var nameField by remember(currentName) { mutableStateOf(currentName) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = nameField, onValueChange = { nameField = it.take(16) }, singleLine = true,
-                        label = { Text(if (currentName.isBlank()) "The blob's name" else "Name") }, modifier = Modifier.width(220.dp))
+                        label = { Text(if (currentName.isBlank()) "ブロブの名前" else "名前") }, modifier = Modifier.width(220.dp))
                     Spacer(Modifier.width(8.dp))
                     TextButton(onClick = {
                         prefs.blobName = nameField
                         GadgetState.setBlobName(prefs.blobName)
                     }, enabled = nameField.trim() != currentName) { Text("保存") }
                 }
-                if (currentName.isBlank()) Body("${GadgetState.museName.value} will pick one soon if you leave it empty.", Palette.muted)
+                if (currentName.isBlank()) Body("空のままだと、${GadgetState.museName.value} がそのうち名前を決めます。", Palette.muted)
                 var roomSense by remember { mutableStateOf(prefs.roomSense) }
                 var diaryOn by remember { mutableStateOf(prefs.diary) }
                 var thingOn by remember { mutableStateOf(prefs.dailyThing) }
-                ToggleRow("Room sense", "Lights off at night: the Echo goes to sleep. Lights on in the morning: ${GadgetState.blobCalled()} wakes up.", roomSense) {
+                ToggleRow("部屋の明るさ感知", "夜に電気が消えると Echo が眠ります。朝に電気がつくと ${GadgetState.blobCalled()} が起きます。", roomSense) {
                     roomSense = it; prefs.roomSense = it
                 }
-                ToggleRow("${GadgetState.BlobCalled()}'s diary", "Each evening ${GadgetState.museName.value} writes ${GadgetState.blobCalled()}'s day", diaryOn) {
+                ToggleRow("${GadgetState.BlobCalled()}の日記", "毎晩 ${GadgetState.museName.value} が ${GadgetState.blobCalled()} の一日を書きます", diaryOn) {
                     diaryOn = it; prefs.diary = it; GadgetState.setDiaryOn(it)
                 }
-                ToggleRow("Thing of the day", "A word, fact or bit of history on a little sign each morning", thingOn) {
+                ToggleRow("今日のひとこと", "毎朝、小さな看板に言葉・豆知識・歴史のひとつ", thingOn) {
                     thingOn = it; prefs.dailyThing = it; if (!it) GadgetState.setDailyThing(null)
                 }
                 var roomOn by remember { mutableStateOf(prefs.blobRoom) }
@@ -571,38 +571,38 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 var breakOn by remember { mutableStateOf(prefs.laptopBreak) }
                 var warmOn by remember { mutableStateOf(prefs.warmEvenings) }
                 var bedOn by remember { mutableStateOf(prefs.bedtimeHint) }
-                ToggleRow("${GadgetState.BlobCalled()}'s room", "Things it collects over the weeks, drawn faintly behind it", roomOn) {
+                ToggleRow("${GadgetState.BlobCalled()}の部屋", "週を重ねて集めたものが、後ろに薄く描かれます", roomOn) {
                     roomOn = it; prefs.blobRoom = it; com.rusty.museecho.gadget.GadgetService.instance?.life?.loadRoom()
                 }
-                ToggleRow("Friend visits", "Its friends drop by to chat, play games or nap", friendOn) {
+                ToggleRow("友だちの訪問", "友だちがおしゃべりやゲーム、昼寝に立ち寄ります", friendOn) {
                     friendOn = it; prefs.blobFriend = it
                 }
-                ToggleRow("Laptop breaks", "A nudge after 2 hours at the laptop, and a wind-down hint late at night", breakOn) {
+                ToggleRow("ノートPCの休憩", "ノートPCを2時間使うと声かけ、夜更けには切り上げのヒント", breakOn) {
                     breakOn = it; prefs.laptopBreak = it
                 }
-                ToggleRow("Warm evenings", "The screen turns a little warmer from sunset to sunrise", warmOn) {
+                ToggleRow("夕方の暖色", "日没から日の出まで画面が少し暖かい色になります", warmOn) {
                     warmOn = it; prefs.warmEvenings = it; if (!it) GadgetState.setWarmth(0f)
                 }
                 var dayNightOn by remember { mutableStateOf(prefs.dayNightLook) }
                 var ambienceOn by remember { mutableStateOf(prefs.ambience) }
                 var uiSoundsOn by remember { mutableStateOf(prefs.uiSounds) }
-                ToggleRow("Day and night look", "Airier in a bright room, deeper and lower-glare in a dim one (from the light sensor)", dayNightOn) {
+                ToggleRow("昼と夜の見た目", "明るい部屋では軽やかに、暗い部屋では深くまぶしさ控えめに（光センサーから）", dayNightOn) {
                     dayNightOn = it; prefs.dayNightLook = it; GadgetState.setLooks(prefs); if (!it) Palette.lift = 0.5f
                 }
-                ToggleRow("Ambience", "Faint dust motes by day, fireflies in the evening, snow in winter", ambienceOn) {
+                ToggleRow("雰囲気", "昼は薄い塵、夕方はホタル、冬は雪", ambienceOn) {
                     ambienceOn = it; prefs.ambience = it; GadgetState.setLooks(prefs)
                 }
                 var weatherAccOn by remember { mutableStateOf(prefs.weatherAccents) }
-                ToggleRow("Weather colours", "Accents lean bluer in rain, golden in sun, cool white in snow", weatherAccOn) {
+                ToggleRow("天気の色", "雨では青く、晴れでは金色に、雪では冷たい白にアクセントが寄ります", weatherAccOn) {
                     weatherAccOn = it; prefs.weatherAccents = it; GadgetState.setLooks(prefs)
                 }
-                ToggleRow("UI sounds", "Soft clicks, a whoosh between pages, a chime for cards (never in quiet hours)", uiSoundsOn) {
+                ToggleRow("UI の音", "柔らかいクリック、ページ間の風の音、カードのチャイム（おやすみ時間は鳴りません）", uiSoundsOn) {
                     uiSoundsOn = it; prefs.uiSounds = it
                 }
-                ToggleRow("Bedtime reminder", "Learns when the lights usually go off and mentions it if you're up much later", bedOn) {
+                ToggleRow("就寝リマインダー", "普段電気が消える時間を覚え、それよりずっと遅くまで起きていると声をかけます", bedOn) {
                     bedOn = it; prefs.bedtimeHint = it
                 }
-                Body("Welcome home: pick your phone on the laptop settings page (http://${actions.hubHost()}/settings).", Palette.muted)
+                Body("おかえり機能: ノートPCの設定ページ（http://${actions.hubHost()}/settings）でスマホを選んでください。", Palette.muted)
 
                 SectionTitle("健康リマインダー")
                 var water by remember { mutableStateOf(prefs.wellnessWater) }
@@ -613,11 +613,11 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 ToggleRow("👀 目を休める", "20分ごと（20秒間、遠くを見る）", eyes) { eyes = it; prefs.wellnessEyes = it }
                 var wStart by remember { mutableStateOf(prefs.wellnessStart) }
                 var wEnd by remember { mutableStateOf(prefs.wellnessEnd) }
-                Body("Between ${wStart}:00 and ${wEnd}:00. A bubble from ${GadgetState.blobCalled()}, never spoken.", Palette.muted)
-                ChoiceRow(options = listOf(8, 9, 10, 12).map { it.toString() to "from $it:00" }, selected = wStart.toString()) {
+                Body("${wStart}時から ${wEnd}時まで。${GadgetState.blobCalled()} からの吹き出しのみで、読み上げません。", Palette.muted)
+                ChoiceRow(options = listOf(8, 9, 10, 12).map { it.toString() to "$it 時から" }, selected = wStart.toString()) {
                     wStart = it.toInt(); prefs.wellnessStart = wStart
                 }
-                ChoiceRow(options = listOf(17, 19, 21, 23).map { it.toString() to "until $it:00" }, selected = wEnd.toString()) {
+                ChoiceRow(options = listOf(17, 19, 21, 23).map { it.toString() to "$it 時まで" }, selected = wEnd.toString()) {
                     wEnd = it.toInt(); prefs.wellnessEnd = wEnd
                 }
 
@@ -627,7 +627,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     GadgetState.setNightScene(it)
                     prefs.nightScene = it
                 }
-                Body(NightScene.of(nightScene).blurb.replace("{name}", GadgetState.BlobCalled()) + " when the screen sleeps overnight. A tap wakes it.", Palette.muted)
+                Body(NightScene.of(nightScene).blurb.replace("{name}", GadgetState.BlobCalled()) + "。夜に画面が眠っている間の表示です。タップで起きます。", Palette.muted)
 
                 SectionTitle("おやすみ時間")
                 Body("ウェイクワードなし、読み上げなし、画面は暗く、タイマーの音は小さく。アラームは鳴ります。", Palette.muted)
@@ -642,11 +642,11 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         val s1 = com.rusty.museecho.gadget.QuietHours.parse(quietStart)
                         val e1 = com.rusty.museecho.gadget.QuietHours.parse(quietEnd)
                         if (s1 == null || e1 == null) {
-                            quietMessage = "Use 24-hour times like 22:00"
+                            quietMessage = "22:00 のような24時間表記で入力してください"
                         } else {
                             prefs.quietStart = "%02d:%02d".format(s1.hour, s1.minute)
                             prefs.quietEnd = "%02d:%02d".format(e1.hour, e1.minute)
-                            quietMessage = "Saved"
+                            quietMessage = "保存しました"
                             actions.refreshQuiet()
                         }
                     }) { Text("保存") }
@@ -658,9 +658,9 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     })
                 }
                 quietMessage?.let { Body(it, if (it == "保存しました") Palette.teal else Palette.coral) }
-                Body("During quiet hours, turn the screen off after it's been idle for:", Palette.muted)
+                Body("おやすみ時間中、何も操作がなければ画面をオフにするまでの時間:", Palette.muted)
                 ChoiceRow(
-                    options = listOf(0 to "Never (just dim)", 2 to "2 min", 5 to "5 min", 15 to "15 min").map { (m, l) -> m.toString() to l },
+                    options = listOf(0 to "しない（暗くするだけ）", 2 to "2分", 5 to "5分", 15 to "15分").map { (m, l) -> m.toString() to l },
                     selected = nightOff.toString(),
                 ) {
                     nightOff = it.toInt()
@@ -672,7 +672,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 Modifier.weight(1f).fillMaxHeight().glass(RoundedCornerShape(14.dp)).padding(10.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text("Log", color = Palette.amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("ログ", color = Palette.amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 log.asReversed().forEach { Mono(it) }
             }

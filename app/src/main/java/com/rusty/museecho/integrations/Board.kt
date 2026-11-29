@@ -212,6 +212,32 @@ class Weather(private val http: OkHttpClient = OkHttpClient.Builder().callTimeou
             96, 99 -> "Storms with hail"
             else -> ""
         }
+
+        /**
+         * The Japanese display form of a [describe] summary. The English text
+         * stays the internal key (lots of logic matches on it); only what the
+         * user reads is translated, here at the display layer.
+         */
+        fun summaryJa(summary: String): String = when (summary) {
+            "Clear" -> "快晴"
+            "Mostly clear" -> "晴れ"
+            "Partly cloudy" -> "晴れ時々曇り"
+            "Overcast" -> "曇り"
+            "Fog" -> "霧"
+            "Drizzle" -> "霧雨"
+            "Rain" -> "雨"
+            "Heavy rain" -> "大雨"
+            "Snow" -> "雪"
+            "Showers" -> "にわか雨"
+            "Heavy showers" -> "強いにわか雨"
+            "Snow showers" -> "にわか雪"
+            "Thunderstorms" -> "雷雨"
+            "Storms with hail" -> "ひょうを伴う嵐"
+            else -> summary
+        }
+
+        /** Temperatures are stored/fetched in Fahrenheit; convert for display (Japan uses Celsius). */
+        fun toC(fahrenheit: Int): Int = Math.round((fahrenheit - 32) * 5.0 / 9.0).toInt()
     }
 }
 

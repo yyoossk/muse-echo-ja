@@ -43,18 +43,18 @@ class Timers(private val file: File, private val now: () -> Long = System::curre
     val ringing: StateFlow<List<Countdown>> = _ringing.asStateFlow()
 
     fun addTimer(durationMs: Long, label: String): Countdown {
-        require(durationMs in 1_000..(24 * 3600_000L)) { "timer must be between 1 second and 24 hours" }
-        val item = Countdown(newId(), "timer", label.ifBlank { formatDuration(durationMs) + " timer" },
+        require(durationMs in 1_000..(24 * 3600_000L)) { "タイマーは1秒から24時間の間で指定してください" }
+        val item = Countdown(newId(), "timer", label.ifBlank { formatDuration(durationMs) + "タイマー" },
             now() + durationMs, durationMs = durationMs)
         save(_items.value + item)
         return item
     }
 
     fun addAlarm(time: String, label: String, days: List<String>): Countdown {
-        val t = parseTime(time) ?: throw IllegalArgumentException("time must look like 07:30 or 7:30 pm")
-        val dayList = days.map { parseDay(it) ?: throw IllegalArgumentException("unknown day: $it") }.distinct()
+        val t = parseTime(time) ?: throw IllegalArgumentException("時刻は 07:30 のような形式で指定してください")
+        val dayList = days.map { parseDay(it) ?: throw IllegalArgumentException("不明な曜日です: $it") }.distinct()
         val hhmm = "%02d:%02d".format(t.hour, t.minute)
-        val item = Countdown(newId(), "alarm", label.ifBlank { "Alarm" }, nextOccurrence(hhmm, dayList.map { it.name }),
+        val item = Countdown(newId(), "alarm", label.ifBlank { "アラーム" }, nextOccurrence(hhmm, dayList.map { it.name }),
             time = hhmm, days = dayList.map { it.name })
         save(_items.value + item)
         return item
@@ -99,7 +99,7 @@ class Timers(private val file: File, private val now: () -> Long = System::curre
                 return candidate.atZone(zone).toInstant().toEpochMilli()
             }
         }
-        error("no next occurrence")
+        error("次の回がありません")
     }
 
     private fun save(list: List<Countdown>) {
@@ -151,10 +151,10 @@ class Timers(private val file: File, private val now: () -> Long = System::curre
             val m = (s % 3600) / 60
             val sec = s % 60
             return buildList {
-                if (h > 0) add("${h}h")
-                if (m > 0) add("${m}m")
-                if (sec > 0 && h == 0L) add("${sec}s")
-            }.joinToString(" ").ifEmpty { "0s" }
+                if (h > 0) add("${h}時間")
+                if (m > 0) add("${m}分")
+                if (sec > 0 && h == 0L) add("${sec}秒")
+            }.joinToString(" ").ifEmpty { "0秒" }
         }
 
         /** "4:59" / "1:02:03" for on-screen countdowns. */

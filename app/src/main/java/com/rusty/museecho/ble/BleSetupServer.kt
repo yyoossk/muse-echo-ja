@@ -79,17 +79,17 @@ class BleSetupServer(
     var failure: ((String) -> Unit)? = null
 
     fun start(): StartResult {
-        val a = adapter ?: return StartResult.Unsupported("this device has no Bluetooth adapter")
-        if (!a.isEnabled) return StartResult.Unsupported("Bluetooth is off; turn it on in Settings")
+        val a = adapter ?: return StartResult.Unsupported("この端末には Bluetooth アダプターがありません")
+        if (!a.isEnabled) return StartResult.Unsupported("Bluetooth がオフです。設定でオンにしてください")
         // Only *multiple* simultaneous advertisements are reported here; one
         // legacy advertisement can still work, so let the attempt decide
         // (a real failure arrives in onStartFailure).
         if (!a.isMultipleAdvertisementSupported) log("chip reports no multi-advertisement support; trying one anyway")
         val advertiser = a.bluetoothLeAdvertiser
-            ?: return StartResult.Unsupported("this Bluetooth chip can't advertise as an LE peripheral")
+            ?: return StartResult.Unsupported("この Bluetooth チップは LE ペリフェラルとして発信できません")
 
         val gatt = manager.openGattServer(context, callback)
-            ?: return StartResult.Unsupported("couldn't open a GATT server")
+            ?: return StartResult.Unsupported("GATT サーバーを開けませんでした")
         server = gatt
         val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         service.addCharacteristic(BluetoothGattCharacteristic(
@@ -109,7 +109,7 @@ class BleSetupServer(
         tx = txChar
         if (!gatt.addService(service)) {
             stop()
-            return StartResult.Unsupported("couldn't register the setup service")
+            return StartResult.Unsupported("セットアップサービスを登録できませんでした")
         }
 
         // The phone reads the GAP name as well as the advertised one.
@@ -245,12 +245,12 @@ class BleSetupServer(
         const val PAIRED_FLAG_COMPANY_ID = 0xFFFF
 
         fun advertiseError(code: Int) = when (code) {
-            AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE -> "advertisement too large"
-            AdvertiseCallback.ADVERTISE_FAILED_TOO_MANY_ADVERTISERS -> "too many advertisers"
-            AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> "already advertising"
-            AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR -> "Bluetooth stack error"
-            AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "LE advertising not supported on this chip"
-            else -> "error $code"
+            AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE -> "アドバタイズデータが大きすぎます"
+            AdvertiseCallback.ADVERTISE_FAILED_TOO_MANY_ADVERTISERS -> "アドバタイザーが多すぎます"
+            AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> "既に発信中です"
+            AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR -> "Bluetooth スタックのエラー"
+            AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "このチップは LE アドバタイズに対応していません"
+            else -> "エラー $code"
         }
     }
 }

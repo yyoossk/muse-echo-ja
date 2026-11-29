@@ -135,48 +135,48 @@ internal fun NeighbourhoodPage(actions: UiActions) {
         }
         Column(Modifier.fillMaxSize().padding(top = 64.dp, start = 40.dp, end = 40.dp, bottom = 84.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Neighbourhood", color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+                Text("ご近所", color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
                 if (note.isNotEmpty()) Text("   $note", color = Palette.teal, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(fest?.label ?: "Tap a house to look inside.", color = if (fest != null) Palette.amber else Palette.muted, fontSize = 13.sp)
+            Text(fest?.label ?: "家をタップすると中が見られます。", color = if (fest != null) Palette.amber else Palette.muted, fontSize = 13.sp)
             Spacer(Modifier.weight(1f))
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.Bottom) {
                 // The blob's own house, with its mailbox: tap to read the newest unread letter.
                 val trip by GadgetState.trip.collectAsState()
                 val tripTo = trip?.let { t -> data.friends.firstOrNull { it.id == t.friendId }?.shownName }
-                House(blobName.ifBlank { "The blob" }, Palette.violet.toArgb().toLong() and 0xFFFFFFFFL, 1.15f, if (tripTo != null) Where.OUT else Where.HOME,
-                    if (tripTo != null) "at $tripTo's" else if (unread.isNotEmpty()) "📬 ${unread.size} new letter${if (unread.size == 1) "" else "s"}" else "home",
+                House(blobName.ifBlank { "ブロブ" }, Palette.violet.toArgb().toLong() and 0xFFFFFFFFL, 1.15f, if (tripTo != null) Where.OUT else Where.HOME,
+                    if (tripTo != null) "${tripTo}の家" else if (unread.isNotEmpty()) "📬 新しい手紙 ${unread.size}通" else "家にいる",
                     hour, mailbox = true, mailFlag = unread.isNotEmpty(), decor = decor, garden = garden) {
                     val l = unread.lastOrNull()
-                    if (l == null) note = "No new letters" else {
-                        val from = data.friends.firstOrNull { it.id == l.friendId }?.shownName ?: "a friend"
+                    if (l == null) note = "新しい手紙はありません" else {
+                        val from = data.friends.firstOrNull { it.id == l.friendId }?.shownName ?: "友だち"
                         GadgetService.instance?.life?.friends?.markLetterRead(l.atMs)
-                        GadgetState.show(Screen.Text("✉️ From $from · ${l.date}", l.text))
+                        GadgetState.show(Screen.Text("✉️ $from から · ${l.date}", l.text))
                     }
                 }
                 data.friends.forEach { f ->
                     val where = FriendsBrain.whereabouts(f, visiting, now, hour)
                     val bday = FriendsBrain.isBirthday(f, today)
-                    val whereLabel = if (where == Where.VISITING) "visiting ${blobName.ifBlank { "the blob" }}" else where.label
-                    val status = if (bday) "🎂 birthday!" else whereLabel
+                    val whereLabel = if (where == Where.VISITING) "${blobName.ifBlank { "ブロブ" }}を訪問中" else where.label
+                    val status = if (bday) "🎂 誕生日！" else whereLabel
                     House(f.shownName, f.color, f.p.scale, where, status,
                         hour, decor = decor, balloons = bday, stall = fest == FriendsBrain.Festival.FAIR && where == Where.HOME,
                         upgrade = data.upgrades[f.id] ?: 0, personality = f.p) { inside = f.id }
                 }
                 // The park at the end of the street.
-                Column(Modifier.width(150.dp).clickable { note = "A quiet day in the park 🌳" }, horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.width(150.dp).clickable { note = "公園でのんびりした日 🌳" }, horizontalAlignment = Alignment.CenterHorizontally) {
                     Canvas(Modifier.width(146.dp).height(100.dp)) { drawPark(emptyList(), hour) }
-                    Text("The park", color = Color(0xFF7FC88A), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("quiet", color = Palette.muted, fontSize = 11.sp)
+                    Text("公園", color = Color(0xFF7FC88A), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("静か", color = Palette.muted, fontSize = 11.sp)
                 }
                 // A new house going up (a week of building), until someone moves in.
                 data.building?.takeIf { it.friendId.isEmpty() }?.let { b ->
                     val day = runCatching { java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(b.startDate), java.time.LocalDate.now()).toInt() }.getOrDefault(0)
-                    Column(Modifier.width(104.dp).clickable { note = "Someone's moving in soon… 🏗️" }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.width(104.dp).clickable { note = "もうすぐ誰か引っ越してくる… 🏗️" }, horizontalAlignment = Alignment.CenterHorizontally) {
                         Canvas(Modifier.width(96.dp).height(100.dp)) { drawBuildingSite(day.coerceIn(0, 7), now) }
-                        Text("New house", color = Palette.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text(if (day >= 7) "moving day!" else "building · day ${day + 1} of 7", color = Palette.muted, fontSize = 11.sp)
+                        Text("新しい家", color = Palette.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (day >= 7) "引っ越しの日！" else "工事中 · ${day + 1}日目 / 7日", color = Palette.muted, fontSize = 11.sp)
                     }
                 }
             }
@@ -186,8 +186,8 @@ internal fun NeighbourhoodPage(actions: UiActions) {
             val where = FriendsBrain.whereabouts(f, visiting, now, hour)
             HouseInside(f, where, hour, actions, onInvite = {
                 note = GadgetService.instance?.life?.visit(null, null, f.name)?.let { r ->
-                    if (r == "already visiting") "Someone's already over: try in a bit" else "Invited ${f.shownName}! 🚶"
-                } ?: "Not ready yet"
+                    if (r == "already visiting") "もう誰か来ています: 少し待ってね" else "${f.shownName} を招待した！🚶"
+                } ?: "まだ準備中"
                 inside = null
             }, onClose = { inside = null })
         }
@@ -326,21 +326,21 @@ private fun HouseInside(f: Friend, where: Where, hour: Int, actions: UiActions, 
         Column(Modifier.width(560.dp).height(262.dp).background(lerp(c, Color(0xFF14101C), 0.82f), RoundedCornerShape(20.dp))
             .clickable(enabled = false) {}.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${f.shownName}'s house", color = c, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text(if (where == Where.VISITING) "visiting ${GadgetState.blobCalled()}" else where.label, color = Palette.muted, fontSize = 13.sp)
+                Text("${f.shownName}の家", color = c, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(if (where == Where.VISITING) "${GadgetState.blobCalled()}を訪問中" else where.label, color = Palette.muted, fontSize = 13.sp)
             }
             Box(Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
                 Canvas(Modifier.fillMaxSize()) { drawInterior(f, c, hour) }
                 if (where == Where.HOME || where == Where.ASLEEP) Blob(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).height((70 * f.p.scale).dp).width((70 * f.p.scale).dp),
                     actions, mini = true, moodOverride = if (where == Where.ASLEEP) com.rusty.museecho.gadget.Mood.SLEEPY else com.rusty.museecho.gadget.Mood.HAPPY,
                     tintOverride = c, ownStyle = false)
-                else Text(when (where) { Where.VISITING -> "Out visiting ${GadgetState.blobCalled()}!"; Where.AWAY -> "Away on a trip ✈️"; else -> "Nobody home right now" },
+                else Text(when (where) { Where.VISITING -> "${GadgetState.blobCalled()}のところに遊びに行ってます！"; Where.AWAY -> "旅行で留守 ✈️"; else -> "今は留守です" },
                     color = Palette.muted, fontSize = 14.sp, modifier = Modifier.align(Alignment.Center))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (where == Where.HOME || where == Where.OUT) Text("Invite over 🚶", color = Palette.night, fontSize = 15.sp,
+                if (where == Where.HOME || where == Where.OUT) Text("家に招く 🚶", color = Palette.night, fontSize = 15.sp,
                     modifier = Modifier.background(c, RoundedCornerShape(50)).clickable(onClick = onInvite).padding(horizontal = 16.dp, vertical = 8.dp))
-                Text("Close", color = Palette.ink, fontSize = 15.sp,
+                Text("閉じる", color = Palette.ink, fontSize = 15.sp,
                     modifier = Modifier.glass(RoundedCornerShape(50)).clickable(onClick = onClose).padding(horizontal = 16.dp, vertical = 8.dp))
             }
         }

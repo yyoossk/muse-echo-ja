@@ -20,35 +20,35 @@ class OfflineAssistant(
     fun answer(raw: String): String {
         val t = normalise(raw)
         return when {
-            t.isBlank() -> "I didn't catch that."
+            t.isBlank() -> "聞き取れませんでした。"
             Regex("""\b(cancel|stop|delete|clear)\b.*\b(timers?|alarms?)\b""").containsMatchIn(t) -> cancel(t)
             Regex("""\b(how (much|long)|time left|remaining)\b""").containsMatchIn(t) && Regex("""\btimers?\b""").containsMatchIn(t) -> left()
             Regex("""\btimer\b""").containsMatchIn(t) || Regex("""\b(set|start).*\bfor\b.*\b(seconds?|minutes?|hours?)\b""").containsMatchIn(t) -> timer(t)
             Regex("""\b(alarm|wake me)\b""").containsMatchIn(t) -> alarm(t)
             Regex("""\bwhat('?s| is) the (date|day)|what day|today's date\b""").containsMatchIn(t) ->
-                "It's ${SimpleDateFormat("EEEE, MMMM d", Locale.US).format(Date(now()))}."
+                "${SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(Date(now()))}です。"
             Regex("""\b(what time|the time|time is it)\b""").containsMatchIn(t) ->
-                "It's ${SimpleDateFormat("h:mm a", Locale.US).format(Date(now()))}."
+                "${SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date(now()))}です。"
             Regex("""\b(weather|temperature|outside|rain)\b""").containsMatchIn(t) -> weatherLine()
-            else -> "I can't reach ${name()} right now. Offline I can set timers and alarms, and tell you the time and weather."
+            else -> "今は ${name()} に届きません。オフラインではタイマーとアラームの設定、時刻と天気の確認ができます。"
         }
     }
 
     private fun timer(t: String): String {
-        val ms = duration(t) ?: return "How long should the timer be?"
+        val ms = duration(t) ?: return "タイマーはどのくらいの長さにしますか？"
         val label = Regex("""\b(?:for|called|named) (?:the |my )?([a-z ]+?)\s*$""").find(t)?.groupValues?.get(1)
             ?.takeIf { l -> !DURATION_WORD.containsMatchIn(l) && NUMBER_WORD.find(l) == null }?.trim().orEmpty()
         return runCatching { timers.addTimer(ms, label) }.fold(
-            onSuccess = { "Timer set for ${Timers.formatDuration(ms)}." },
-            onFailure = { it.message ?: "Couldn't set that timer." },
+            onSuccess = { "${Timers.formatDuration(ms)}のタイマーをセットしました。" },
+            onFailure = { it.message ?: "そのタイマーをセットできませんでした。" },
         )
     }
 
     private fun alarm(t: String): String {
-        val time = clockTime(t) ?: return "What time should the alarm be?"
-        return runCatching { timers.addAlarm(time, "Alarm", emptyList()) }.fold(
-            onSuccess = { a -> "Alarm set for ${SimpleDateFormat("h:mm a", Locale.US).format(Date(a.dueAtMs))}." },
-            onFailure = { it.message ?: "Couldn't set that alarm." },
+        val time = clockTime(t) ?: return "アラームは何時にしますか？"
+        return runCatching { timers.addAlarm(time, "アラーム", emptyList()) }.fold(
+            onSuccess = { a -> "${SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date(a.dueAtMs))} にアラームをセットしました。" },
+            onFailure = { it.message ?: "そのアラームをセットできませんでした。" },
         )
     }
 
@@ -59,18 +59,19 @@ class OfflineAssistant(
         }
         val n = timers.cancel("all", kind)
         if (timers.ringing.value.isNotEmpty()) timers.dismiss()
-        return if (n == 0) "There's no $kind to cancel." else "Cancelled $n ${kind}${if (n == 1) "" else "s"}."
+        val kindJa = if (kind == "alarm") "アラーム" else "タイマー"
+        return if (n == 0) "キャンセルできる${kindJa}がありません。" else "${n}件の${kindJa}をキャンセルしました。"
     }
 
     private fun left(): String {
         val running = timers.items.value.filter { !it.isAlarm }
-        if (running.isEmpty()) return "No timers are running."
-        return running.joinToString(" ") { "${it.label}: ${Timers.formatDuration(it.dueAtMs - now())} left." }
+        if (running.isEmpty()) return "動いているタイマーはありません。"
+        return running.joinToString(" ") { "${it.label}: あと ${Timers.formatDuration(it.dueAtMs - now())}。" }
     }
 
     private fun weatherLine(): String {
-        val w = weather() ?: return "I don't have the weather right now."
-        return "It's ${w.tempF} degrees and ${w.summary.lowercase()}, with a high of ${w.highF} and a low of ${w.lowF}."
+        val w = weather() ?: return "今は天気の情報がありません。"
+        return "今は ${com.rusty.museecho.integrations.Weather.toC(w.tempF)} 度、${com.rusty.museecho.integrations.Weather.summaryJa(w.summary)}です。最高 ${com.rusty.museecho.integrations.Weather.toC(w.highF)} 度、最低 ${com.rusty.museecho.integrations.Weather.toC(w.lowF)} 度です。"
     }
 
     companion object {

@@ -183,14 +183,14 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("This photo", color = Palette.amber, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                MenuRow(if (isFav) "★  Unfavourite" else "⭐  Favourite (shows more often)") {
+                Text("この写真", color = Palette.amber, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                MenuRow(if (isFav) "★  お気に入りを解除" else "⭐  お気に入り（よく表示されます）") {
                     val p = Prefs(ctx)
                     p.frameFavs = if (isFav) p.frameFavs - name else p.frameFavs + name
                     GadgetState.setFrameMarks(p.frameFavs, p.frameHidden)
                     menuOpen = false
                 }
-                MenuRow("🙈  Hide this photo") {
+                MenuRow("🙈  この写真を隠す") {
                     val p = Prefs(ctx)
                     p.frameHidden = p.frameHidden + name
                     p.frameFavs = p.frameFavs - name
@@ -199,14 +199,14 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
                     skip++
                 }
                 if (hidden.isNotEmpty()) {
-                    MenuRow("↺  Show the ${hidden.size} hidden photo${if (hidden.size == 1) "" else "s"} again") {
+                    MenuRow("↺  隠した写真 ${hidden.size} 枚を再表示") {
                         val p = Prefs(ctx)
                         p.frameHidden = emptySet()
                         GadgetState.setFrameMarks(p.frameFavs, emptySet())
                         menuOpen = false
                     }
                 }
-                MenuRow("Cancel", Palette.muted) { menuOpen = false }
+                MenuRow("キャンセル", Palette.muted) { menuOpen = false }
             }
         }
     }
@@ -245,9 +245,9 @@ private fun SlideView(s: Slide, night: Boolean) {
             Image(s.backdrop, null, Modifier.fillMaxSize().drift(1.3f), contentScale = ContentScale.Crop,
                 filterQuality = FilterQuality.High, colorFilter = filter)
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
-            Image(s.photo, "Photo", Modifier.fillMaxSize().drift(0.4f), contentScale = ContentScale.Fit, colorFilter = filter)
+            Image(s.photo, "写真", Modifier.fillMaxSize().drift(0.4f), contentScale = ContentScale.Fit, colorFilter = filter)
         } else {
-            Image(s.photo, "Photo", Modifier.fillMaxSize().drift(1f), contentScale = ContentScale.Crop, colorFilter = filter)
+            Image(s.photo, "写真", Modifier.fillMaxSize().drift(1f), contentScale = ContentScale.Crop, colorFilter = filter)
         }
         if (night) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
     }
