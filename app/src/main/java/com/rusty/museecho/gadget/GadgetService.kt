@@ -113,7 +113,7 @@ class GadgetService : Service() {
         identity = store.loadOrCreateIdentity()
         val ua = "musegadget/${BuildConfig.VERSION_NAME} (Echo Show 5; Android ${Build.VERSION.RELEASE}) museecho"
         api = MuseApi(ua, log = GadgetState::log)
-        speaker = Speaker(this)
+        speaker = Speaker(this) { Prefs(this).ttsVoice.takeIf { v -> v.isNotBlank() } }
         timers = com.rusty.museecho.integrations.Timers(java.io.File(filesDir, "timers.json"))
         laptop = com.rusty.museecho.integrations.Laptop(this)
         roku = com.rusty.museecho.integrations.Roku(this)
@@ -585,7 +585,53 @@ class GadgetService : Service() {
 
     /** Send a typed message ([text]) or a voice note ([wav]); progress shows in [GadgetState]. */
     private val offline by lazy {
-        OfflineAssistant(timers, { GadgetState.weather.value }, { GadgetState.museName.value })
+        OfflineAssistant(timers, { GadgetState.weather.value }, { GadgetState.museName.value }, device = offlineDevice)
+    }
+
+    /**
+     * The offline assistant's device commands, done the way the Claude-facing
+     * commands do them (EchoCommands' voice.configure / display.brightness):
+     * AudioManager percent for the volume, Settings.System for brightness,
+     * the level popup on screen, and a GadgetState page request for pages.
+     */
+    private val offlineDevice = object : OfflineAssistant.Device {
+        private fun audio() = getSystemService(android.media.AudioManager::class.java)
+
+        override fun goToPage(pageId: Int): Boolean {
+            GadgetState.requestPage(pageId)
+            return true
+        }
+
+        override fun adjustVolume(deltaPercent: Int): Int {
+            val am = audio() ?: return 0
+            val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            if (max == 0) return 0
+            val current = (am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 + max / 2) / max
+            return setVolumePercent((current + deltaPercent).coerceIn(0, 100))
+        }
+
+        override fun setVolumePercent(percent: Int): Int {
+            val am = audio() ?: return 0
+            val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            if (max == 0) return 0
+            val pct = percent.coerceIn(0, 100)
+            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, (pct * max + 50) / 100, 0)
+            GadgetState.showLevel("volume", pct / 100f)
+            return pct
+        }
+
+        override fun adjustBrightness(deltaPercent: Int): Int? {
+            if (!android.provider.Settings.System.canWrite(this@GadgetService)) return null
+            val resolver = contentResolver
+            val raw = android.provider.Settings.System.getInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128)
+            val target = (((raw * 100 + 127) / 255) + deltaPercent).coerceIn(0, 100)
+            android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                (target * 255 / 100).coerceAtLeast(1))
+            GadgetState.showLevel("brightness", target / 100f)
+            return target
+        }
     }
 
     /** Answer on the Echo itself when Muse is unreachable (timers, alarms, time, weather). */
@@ -1914,6 +1960,37 @@ class GadgetService : Service() {
 
     fun wakeModelPresent() = wakeWord.modelPresent
 
+    /** The system TTS voices for the Setup picker: (name, label) pairs; empty until the engine is ready. */
+    fun speakerVoices(): List<Pair<String, String>> = speaker.voiceChoices()
+
+    /** Re-apply the Setup voice choice to the running TTS engine. */
+    fun applySpeakerVoice() = speaker.applyPreferredVoice()
+
+    /** The full backup bundle (same payload as the Latitude backup), for the file export in Setup. */
+    suspend fun exportBackup(): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        com.rusty.museecho.integrations.EchoBackup.collect(this@GadgetService, BuildConfig.VERSION_NAME)
+    }
+
+    /** Writes a backup bundle read from a file back, then restarts the app so everything reloads it. */
+    fun importBackup(bundle: String, onResult: (String) -> Unit) {
+        scope.launch {
+            val problem = runCatching {
+                val n = kotlinx.coroutines.withContext(Dispatchers.IO) { com.rusty.museecho.integrations.EchoBackup.apply(this@GadgetService, bundle) }
+                GadgetState.log("ファイルから $n ファイルを復元しました")
+                null
+            }.getOrElse { "読み込みに失敗しました： ${it.message}" }
+            if (problem != null) {
+                onResult(problem)
+                return@launch
+            }
+            onResult("復元しました。再起動します…")
+            delay(1_500)
+            getSharedPreferences("museecho", MODE_PRIVATE).edit().putLong("last_crash_relaunch", 0).commit()
+            ErrorLog.scheduleRelaunch(this@GadgetService)
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+    }
+
     // -- Pairing --------------------------------------------------------------------
 
     private fun startPairing() {
@@ -2482,4 +2559,14 @@ class Prefs(context: Context) {
     var wakePhrase: String
         get() = prefs.getString("wake_phrase", null) ?: "ねえ ミューズ"
         set(v) = prefs.edit().putString("wake_phrase", v.trim().lowercase()).apply()
+
+    /** The system TTS voice the user picked in Setup (a Voice.name); blank = automatic. */
+    var ttsVoice: String
+        get() = prefs.getString("tts_voice", null) ?: ""
+        set(v) = prefs.edit().putString("tts_voice", v).apply()
+
+    /** The first-launch offer to download the wake-word model has been shown (either answer). */
+    var wakeModelOffered: Boolean
+        get() = prefs.getBoolean("wake_model_offered", false)
+        set(v) = prefs.edit().putBoolean("wake_model_offered", v).apply()
 }

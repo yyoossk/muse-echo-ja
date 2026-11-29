@@ -26,7 +26,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -35,20 +37,39 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rusty.museecho.BuildConfig
 import com.rusty.museecho.gadget.BlePairing
 import com.rusty.museecho.gadget.GadgetState
 import com.rusty.museecho.gadget.Link
 import com.rusty.museecho.gadget.Prefs
+import com.rusty.museecho.update.GithubCheck
+import com.rusty.museecho.update.GithubRelease
+import com.rusty.museecho.update.GithubUpdater
+import com.rusty.museecho.update.UpdateSkip
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+
+/** The settings index: (section id, chip label) in column order. Sections that aren't showing are left out. */
+private val SECTION_INDEX: List<Pair<String, String>> = listOf(
+    "muse" to "Muse", "token" to "トークン", "pairing" to "ペアリング", "dispname" to "名前",
+    "laptop" to "ノートPC", "quick" to "クイックアクション", "clockface" to "文字盤", "frame" to "フォトフレーム",
+    "still" to "静止", "energy" to "元気", "wakesens" to "感度", "wake" to "ウェイクワード",
+    "behaviour" to "動作", "weatherloc" to "天気の場所", "update" to "アップデート", "backup" to "バックアップ",
+    "theme" to "テーマ", "background" to "背景", "pages" to "ページ", "home" to "ホームと部屋",
+    "wellness" to "健康", "night" to "夜間画面", "quiet" to "おやすみ時間",
+)
 
 /** Pairing, SDK token, preferences and the connection log, as a two-column overlay. */
 @Composable
@@ -103,11 +124,23 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     var wakeOn by remember { mutableStateOf(actions.wakeWordEnabled()) }
     var wakePhrase by remember { mutableStateOf(actions.wakePhrase()) }
     var wakeMessage by remember { mutableStateOf<String?>(null) }
-    val wakeModel = remember { actions.wakeModelPresent() }
+    var wakeModel by remember { mutableStateOf(actions.wakeModelPresent()) }
+    // The settings column's scroll position and where each section starts,
+    // for the index at the top of the column.
+    val settingsScroll = rememberScrollState()
+    val sectionOffsets = remember { mutableStateMapOf<String, Int>() }
+
+    /** A section title that records its offset in the settings column for the index. */
+    @Composable
+    fun Sec(id: String, title: String) {
+        Box(Modifier.onGloballyPositioned { sectionOffsets[id] = it.positionInParent().y.roundToInt() }) {
+            SectionTitle(title)
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Palette.night)) {
         Row(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp)) {
-            Column(Modifier.weight(1.15f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+            Column(Modifier.weight(1.15f).fillMaxHeight().verticalScroll(settingsScroll)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Muse ガジェットの設定", color = Palette.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
@@ -118,8 +151,29 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 TextButton(onClick = { pinMessage = actions.pinToHomeScreen() }) { Text("Muse Echo をホーム画面に追加") }
                 pinMessage?.let { Body(it, Palette.muted) }
 
+                // The index: one chip per section that's actually showing;
+                // tapping scrolls the column to it.
+                Body("目次（タップでその項目へ移動）", Palette.muted)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(vertical = 4.dp),
+                ) {
+                    SECTION_INDEX.filter { it.first in sectionOffsets }.forEach { (id, label) ->
+                        Text(
+                            label,
+                            color = Palette.ink,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .background(Palette.card, RoundedCornerShape(50))
+                                .clickable { uiScope.launch { settingsScroll.animateScrollTo(sectionOffsets[id] ?: 0) } }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+
                 if (paired && !showPairing) {
-                    SectionTitle("Muse")
+                    Sec("muse", "Muse")
                     Body("ペアリング済み ✓  ${if (link == Link.CONNECTED) "$museName に接続しました。" else linkDetail.ifEmpty { "接続中…" }}", Palette.teal)
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -132,7 +186,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         TextButton(onClick = { showPairing = true }) { Text("トークンとペアリング…") }
                     }
                 } else {
-                    SectionTitle("1 · SDKトークン")
+                    Sec("token", "1 · SDKトークン")
                     if (hasToken) {
                         Body("保存済み ✓ 下で差し替えられます。", Palette.teal)
                     } else {
@@ -167,7 +221,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     }
                     tokenMessage?.let { Body(it, if (it == "保存しました") Palette.teal else Palette.coral) }
 
-                    SectionTitle("2 · Muse アプリとペアリング")
+                    Sec("pairing", "2 · Muse アプリとペアリング")
                     when {
                         !bleOk && !paired -> Body("この Echo のシステムではアプリが Bluetooth LE を使えないため、代わりにノートPCからペアリングしてください。" +
                             "muse-echo プロジェクトの tools/pair-via-linux.sh を実行し、表示される Muse アプリの手順に従ってください。ペアリングは自動でここにコピーされます。")
@@ -207,7 +261,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
 
                 }
 
-                SectionTitle("画面での名前")
+                Sec("dispname", "画面での名前")
                 Body("画面であなたの Muse を何と呼ぶか。Muse 自身も設定できます（display.set_profile）。", Palette.muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = nameField, onValueChange = { nameField = it.take(32) }, singleLine = true,
@@ -217,7 +271,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         enabled = nameField.isNotBlank() && nameField.trim() != museName) { Text("保存") }
                 }
 
-                SectionTitle("ノートPC連携")
+                Sec("laptop", "ノートPC連携")
                 Body(if (hasLaptopToken) "設定済み ✓  Muse がノートPCのショートカットを実行できます。" else
                     "Muse が Sofa のコーディングモードで使うノートPCのショートカットを実行できるようにします。ノートPCの " +
                         "~/.config/sofa-laptop-companion/token のトークンを貼ってください。", if (hasLaptopToken) Palette.teal else Palette.ink)
@@ -237,7 +291,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 laptopMessage?.let { Body(it, Palette.teal) }
 
-                SectionTitle("クイックアクション")
+                Sec("quick", "クイックアクション")
                 Body("ホーム画面のボタンです。各ボタンは $museName にお願いを送ります。$museName 側からも変更できます。", Palette.muted)
                 for (i in 0 until 4) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
@@ -260,10 +314,10 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 qaMessage?.let { Body(it, Palette.teal) }
 
-                SectionTitle("時計の文字盤")
+                Sec("clockface", "時計の文字盤")
                 ClockFacePicker()
 
-                SectionTitle("フォトフレーム")
+                Sec("frame", "フォトフレーム")
                 Body(if (photoCount == 0) "まだ写真がありません。ノートPCの「Pictures/Echo Frame」に画像を入れると（Syncthing が " +
                     "15分以内に運んできます）、または $museName が追加できます（frame.add）。" else
                     "写真 $photoCount 枚。Echo がこの時間だけ何もなければ始まり、タップで終わります。ノートPCの " +
@@ -287,7 +341,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     actions.setFrameDelayMin(frameDelay)
                 }
 
-                SectionTitle("静止")
+                Sec("still", "静止")
                 val stillUntil by GadgetState.stillUntil.collectAsState()
                 val stillOn = stillUntil > System.currentTimeMillis()
                 Body(when {
@@ -300,7 +354,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     com.rusty.museecho.gadget.GadgetService.instance?.setStill(it.toInt())
                 }
 
-                SectionTitle("${GadgetState.BlobCalled()}の元気")
+                Sec("energy", "${GadgetState.BlobCalled()}の元気")
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 val energy by GadgetState.blobEnergy.collectAsState()
                 androidx.compose.material3.Slider(
@@ -322,7 +376,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     com.rusty.museecho.gadget.Prefs(ctx).blobSounds = it
                 }
 
-                SectionTitle("ウェイクワードの感度")
+                Sec("wakesens", "ウェイクワードの感度")
                 ChoiceRow(
                     options = com.rusty.museecho.gadget.WakeWord.Sensitivity.entries.map { it.name to it.label },
                     selected = wakeSens.name,
@@ -336,7 +390,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     com.rusty.museecho.gadget.WakeWord.Sensitivity.HIGH -> "一番起きやすいです。小さな声や遠くの声、最後の単語だけでも反応します。誤作動は一番多いです。"
                 }, Palette.muted)
 
-                SectionTitle("ウェイクワード")
+                Sec("wake", "ウェイクワード")
                 ChoiceRow(
                     options = listOf("ねえ ミューズ", "ミューズ", "ねえ ${museName.lowercase()}").distinct().map { it to "\"$it\"" },
                     selected = wakePhrase.trim().lowercase(),
@@ -346,6 +400,34 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 Body(if (wakeModel) "フレーズを言ってから話しかけてください。話し終わると送信されます。認識は Echo 上でオフラインで行います。" else
                     "オフライン音声モデルがまだ Echo に入っていません。", if (wakeModel) Palette.muted else Palette.coral)
+                Body("モデル：${if (wakeModel) "あり" else "なし"}", if (wakeModel) Palette.teal else Palette.coral)
+                if (!wakeModel) {
+                    var modelProgress by remember { mutableStateOf<Int?>(null) }
+                    var modelMessage by remember { mutableStateOf<String?>(null) }
+                    if (modelProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { (modelProgress ?: 0) / 100f },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        )
+                        Body("ダウンロード中… ${modelProgress}%", Palette.muted)
+                    } else {
+                        OutlinedButton(onClick = {
+                            modelMessage = null
+                            modelProgress = 0
+                            uiScope.launch {
+                                val problem = actions.downloadWakeModel { p -> modelProgress = p }
+                                modelProgress = null
+                                if (problem == null) {
+                                    wakeModel = true
+                                    modelMessage = "モデルをダウンロードしました。ウェイクワードが使えます。"
+                                } else {
+                                    modelMessage = problem
+                                }
+                            }
+                        }) { Text("モデルをダウンロード（約48MB）") }
+                    }
+                    modelMessage?.let { Body(it, if (it.contains("しました")) Palette.teal else Palette.coral) }
+                }
                 Body("フレーズは自由に変えられますが、Vosk日本語モデルの語彙に無い単語は検出できません。「ミューズ」だけでも使えますが、会話やテレビの音で誤作動しやすくなります。", Palette.muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = wakePhrase, onValueChange = { wakePhrase = it.take(40) }, singleLine = true,
@@ -361,10 +443,25 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 wakeMessage?.let { Body(it, if (it.contains("✓")) Palette.teal else Palette.coral) }
 
-                SectionTitle("動作")
+                Sec("behaviour", "動作")
                 ToggleRow("Muse の返事を読み上げる", "読み上げエンジンが必要です（例: F-Droid の RHVoice）", speak) {
                     speak = it
                     prefs.speakReplies = it
+                }
+                var ttsVoice by remember { mutableStateOf(prefs.ttsVoice) }
+                val voiceOptions = remember { actions.ttsVoices() }
+                Body("読み上げの声", Palette.ink)
+                if (voiceOptions.isEmpty()) {
+                    Body("音声エンジンの準備ができてから、声を選べます（今は自動）。", Palette.muted)
+                } else {
+                    ChoiceRow(
+                        options = listOf("" to "自動") + voiceOptions,
+                        selected = ttsVoice,
+                    ) {
+                        ttsVoice = it
+                        prefs.ttsVoice = it
+                        actions.applyTtsVoice()
+                    }
                 }
                 ToggleRow("前面に出る", "Muse が何か表示したら他のアプリより前に出て、1分何もなければ戻ります", front) {
                     front = it
@@ -424,7 +521,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     prefs.morningBrief = it
                 }
 
-                SectionTitle("天気の場所")
+                Sec("weatherloc", "天気の場所")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = lat, onValueChange = { lat = it.take(10) }, singleLine = true,
                         label = { Text("緯度") }, modifier = Modifier.width(130.dp))
@@ -445,7 +542,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 weatherMessage?.let { Body(it, if (it == "保存しました") Palette.teal else Palette.coral) }
 
-                SectionTitle("アップデート")
+                Sec("update", "アップデート")
                 Body("新しいビルドは Latitude の echo-hub から来ます。インストールのたびに Android が確認します。" +
                     "これはバージョン ${com.rusty.museecho.BuildConfig.VERSION_NAME} です。", Palette.muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -466,7 +563,72 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 updateMessage?.let { Body(it, Palette.muted) }
 
-                SectionTitle("バックアップ")
+                Spacer(Modifier.height(8.dp))
+                Body("このアプリ自体の新しい版は GitHub で確認します（今のタグ： ${BuildConfig.BUILD_TAG}）。", Palette.muted)
+                var ghMessage by remember { mutableStateOf<String?>(null) }
+                var ghRelease by remember { mutableStateOf<GithubRelease?>(null) }
+                var ghBusy by remember { mutableStateOf(false) }
+                TextButton(onClick = {
+                    ghMessage = "確認中…"
+                    uiScope.launch {
+                        when (val r = GithubUpdater(context.applicationContext).checkDetailed()) {
+                            is GithubCheck.Available ->
+                                if (r.release.tag == UpdateSkip.skippedTag(context.applicationContext)) {
+                                    ghMessage = "タグ ${r.release.tag} は「この版は表示しない」設定です（今のタグ： ${BuildConfig.BUILD_TAG}）"
+                                } else {
+                                    ghMessage = null
+                                    ghRelease = r.release
+                                }
+                            is GithubCheck.UpToDate -> ghMessage = "最新版です（タグ ${r.latestTag ?: BuildConfig.BUILD_TAG}）"
+                            is GithubCheck.Failed -> ghMessage = r.message
+                        }
+                    }
+                }) { Text("更新を確認") }
+                ghMessage?.let { Body(it, Palette.muted) }
+                ghRelease?.let { rel ->
+                    AlertDialog(
+                        onDismissRequest = { if (!ghBusy) ghRelease = null },
+                        title = { Text("新しいバージョンがあります") },
+                        text = {
+                            Column {
+                                Text("新しいバージョン（タグ ${rel.tag}）が公開されています。\n" +
+                                    "今のバージョン： タグ ${BuildConfig.BUILD_TAG}（${BuildConfig.VERSION_NAME}）")
+                                TextButton(onClick = {
+                                    UpdateSkip.skip(context.applicationContext, rel.tag)
+                                    ghRelease = null
+                                    ghMessage = "タグ ${rel.tag} は表示しないようにしました"
+                                }) { Text("この版は表示しない") }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(enabled = !ghBusy, onClick = {
+                                val updater = GithubUpdater(context.applicationContext)
+                                if (!updater.canInstall()) {
+                                    ghRelease = null
+                                    ghMessage = "インストールの許可が必要です。設定で「このアプリからのインストールを許可」をオンにしてください。"
+                                    runCatching { context.startActivity(updater.installPermissionIntent()) }
+                                } else {
+                                    ghBusy = true
+                                    ghMessage = "ダウンロード中…"
+                                    uiScope.launch {
+                                        try {
+                                            val apk = updater.download(rel)
+                                            updater.install(apk)
+                                            ghMessage = "インストールの確認画面を出しました。"
+                                        } catch (e: Exception) {
+                                            ghMessage = "更新に失敗しました： ${e.message ?: "通信エラー"}"
+                                        }
+                                        ghBusy = false
+                                        ghRelease = null
+                                    }
+                                }
+                            }) { Text("更新する") }
+                        },
+                        dismissButton = { TextButton(onClick = { ghRelease = null }) { Text("あとで") } },
+                    )
+                }
+
+                Sec("backup", "バックアップ")
                 var backupMsg by remember { mutableStateOf<String?>(null) }
                 var confirmRestore by remember { mutableStateOf(false) }
                 val last = actions.lastBackupMs()
@@ -493,13 +655,56 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 backupMsg?.let { Body(it, Palette.muted) }
 
-                SectionTitle("テーマ")
+                Spacer(Modifier.height(4.dp))
+                Body("ハブが無い場合は、設定・ペアリング・メモなどを1つのファイルに書き出して保管できます（中身はハブへのバックアップと同じです）。", Palette.muted)
+                var fileMsg by remember { mutableStateOf<String?>(null) }
+                val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json"),
+                ) { uri ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    fileMsg = "書き出し中…"
+                    uiScope.launch {
+                        val json = actions.exportBackup()
+                        fileMsg = if (json == null) {
+                            "サービスが動いていません"
+                        } else {
+                            runCatching {
+                                val out = context.contentResolver.openOutputStream(uri) ?: error("ファイルを開けませんでした")
+                                out.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                                "ファイルに書き出しました。"
+                            }.getOrElse { "書き出しに失敗しました： ${it.message}" }
+                        }
+                    }
+                }
+                val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    fileMsg = "読み込み中…"
+                    uiScope.launch {
+                        val json = runCatching {
+                            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        }.getOrNull()
+                        if (json.isNullOrBlank()) {
+                            fileMsg = "ファイルを読み取れませんでした"
+                        } else {
+                            actions.importBackupFile(json) { msg -> fileMsg = msg }
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { exportLauncher.launch("muse-echo-backup.json") }) { Text("ファイルに書き出し") }
+                    TextButton(onClick = { importLauncher.launch(arrayOf("application/json")) }) { Text("ファイルから読み込み") }
+                }
+                fileMsg?.let { Body(it, Palette.muted) }
+
+                Sec("theme", "テーマ")
                 val themeName by GadgetState.theme.collectAsState()
                 ChoiceRow(options = AppTheme.entries.map { it.name to it.label }, selected = themeName) {
                     GadgetState.setTheme(it)
                     prefs.theme = it
                 }
-                SectionTitle("背景")
+                Sec("background", "背景")
                 val bgName by GadgetState.background.collectAsState()
                 ChoiceRow(options = AppBackground.entries.map { it.name to it.label }, selected = bgName) {
                     GadgetState.setBackground(it)
@@ -510,11 +715,11 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     Body("ノートPCは muse-echo リポジトリの tools/desktop-sync でこれらを送ります（そこの install.sh）。", Palette.muted)
                 }
 
-                SectionTitle("ページ")
+                Sec("pages", "ページ")
                 Body("時計からスワイプして行くページです。↑ ↓ で並び替え、オフにすると隠れます。", Palette.muted)
                 PagesEditor()
 
-                SectionTitle("ホームと部屋")
+                Sec("home", "ホームと部屋")
                 val currentName by GadgetState.blobName.collectAsState()
                 var nameField by remember(currentName) { mutableStateOf(currentName) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -577,7 +782,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 Body("おかえり機能: ノートPCの設定ページ（http://${actions.hubHost()}/settings）でスマホを選んでください。", Palette.muted)
 
-                SectionTitle("健康リマインダー")
+                Sec("wellness", "健康リマインダー")
                 var water by remember { mutableStateOf(prefs.wellnessWater) }
                 var stretch by remember { mutableStateOf(prefs.wellnessStretch) }
                 var eyes by remember { mutableStateOf(prefs.wellnessEyes) }
@@ -594,7 +799,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     wEnd = it.toInt(); prefs.wellnessEnd = wEnd
                 }
 
-                SectionTitle("夜間画面")
+                Sec("night", "夜間画面")
                 val nightScene by GadgetState.nightScene.collectAsState()
                 ChoiceRow(options = NightScene.entries.map { it.name to it.label }, selected = nightScene) {
                     GadgetState.setNightScene(it)
@@ -602,7 +807,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 Body(NightScene.of(nightScene).blurb.replace("{name}", GadgetState.BlobCalled()) + "。夜に画面が眠っている間の表示です。タップで起きます。", Palette.muted)
 
-                SectionTitle("おやすみ時間")
+                Sec("quiet", "おやすみ時間")
                 Body("ウェイクワードなし、読み上げなし、画面は暗く、タイマーの音は小さく。アラームは鳴ります。", Palette.muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = quietStart, onValueChange = { quietStart = it.take(5) }, singleLine = true,

@@ -537,7 +537,27 @@ class MainActivity : ComponentActivity() {
 
         override fun wakeWordEnabled(): Boolean = com.rusty.museecho.gadget.Prefs(this@MainActivity).wakeWordEnabled
         override fun wakePhrase(): String = com.rusty.museecho.gadget.Prefs(this@MainActivity).wakePhrase
-        override fun wakeModelPresent(): Boolean = GadgetService.instance?.wakeModelPresent() == true
+        override fun wakeModelPresent(): Boolean =
+            GadgetService.instance?.wakeModelPresent() ?: com.rusty.museecho.gadget.WakeModel.present(this@MainActivity)
+
+        override suspend fun downloadWakeModel(onProgress: (Int) -> Unit): String? {
+            val problem = com.rusty.museecho.gadget.WakeModel.download(applicationContext, onProgress)
+            // (Re)start the listener with the model now in place.
+            if (problem == null) GadgetService.instance?.applyWakeWord()
+            return problem
+        }
+
+        override fun ttsVoices(): List<Pair<String, String>> = GadgetService.instance?.speakerVoices().orEmpty()
+
+        override fun applyTtsVoice() {
+            GadgetService.instance?.applySpeakerVoice()
+        }
+
+        override suspend fun exportBackup(): String? = GadgetService.instance?.exportBackup()
+
+        override fun importBackupFile(bundle: String, onResult: (String) -> Unit) {
+            GadgetService.instance?.importBackup(bundle, onResult) ?: onResult("サービスが動いていません")
+        }
         override fun setWakeWord(enabled: Boolean, phrase: String): String? {
             val prefs = com.rusty.museecho.gadget.Prefs(this@MainActivity)
             prefs.wakeWordEnabled = enabled

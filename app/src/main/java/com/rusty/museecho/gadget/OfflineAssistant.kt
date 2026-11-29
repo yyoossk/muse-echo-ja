@@ -15,8 +15,47 @@ class OfflineAssistant(
     private val timers: Timers,
     private val weather: () -> com.rusty.museecho.integrations.WeatherNow?,
     private val name: () -> String,
+    private val device: Device? = null,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
+    /**
+     * The device itself, for the commands that until now only Muse could
+     * run: moving between pages, the speaker volume and the screen
+     * brightness. Page ids are the ui HomePage ids (0 is the clock/home).
+     * Implemented by GadgetService with the same AudioManager / Settings
+     * calls the Claude-facing commands (EchoCommands) use.
+     */
+    interface Device {
+        /** Show the page with this HomePage id (0 = clock/home). False when that page isn't available. */
+        fun goToPage(pageId: Int): Boolean
+
+        /** Move the speaker volume by [deltaPercent]; returns the new percent. */
+        fun adjustVolume(deltaPercent: Int): Int
+
+        /** Set the speaker volume outright; returns the new percent. */
+        fun setVolumePercent(percent: Int): Int
+
+        /** Move the screen brightness by [deltaPercent]; returns the new percent, or null when it can't be changed. */
+        fun adjustBrightness(deltaPercent: Int): Int?
+    }
+
+    /** A parsed Japanese device command; [deviceCommandJa] builds these from compact text. */
+    data class DeviceCommand(
+        val kind: Kind,
+        val pageId: Int = 0,
+        val pageLabel: String = "",
+        val delta: Int = 0,
+        val mute: Boolean = false,
+    ) {
+        enum class Kind { PAGE, VOLUME, BRIGHTNESS }
+
+        companion object {
+            fun page(id: Int, label: String) = DeviceCommand(Kind.PAGE, pageId = id, pageLabel = label)
+            fun volume(delta: Int) = DeviceCommand(Kind.VOLUME, delta = delta)
+            fun mute() = DeviceCommand(Kind.VOLUME, mute = true)
+            fun brightness(delta: Int) = DeviceCommand(Kind.BRIGHTNESS, delta = delta)
+        }
+    }
     fun answer(raw: String): String {
         // Japanese transcripts (Vosk JA writes its words space-separated) and
         // typed Japanese go down the Japanese path; everything else is English.
@@ -96,6 +135,10 @@ class OfflineAssistant(
             t.isBlank() -> "聞き取れませんでした。"
             stop && (t.contains("アラーム") || t.contains("目覚まし")) -> cancelKind("alarm")
             stop && (t.contains("タイマー") || timers.ringing.value.isNotEmpty()) -> cancelKind("timer")
+            // Device commands (page / volume / brightness) come before the
+            // alarm and weather branches: "天気予報を開いて" is a page, not a
+            // forecast question, and "アラームの音量を上げて" is the volume.
+            deviceCommandJa(t) != null -> runDeviceJa(deviceCommandJa(t)!!)
             t.contains("タイマー") && (t.contains("あと") || t.contains("残り")) -> left()
             t.contains("アラーム") || t.contains("目覚まし") || t.contains("起こして") -> alarmJa(t)
             t.contains("タイマー") || (durationJa(t) != null && (t.contains("かけて") || t.contains("セット"))) -> timerJa(t)
@@ -104,7 +147,25 @@ class OfflineAssistant(
             t.contains("何時") ->
                 "${SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date(now()))}です。"
             t.contains("天気") || t.contains("気温") || t.contains("雨") -> weatherLine()
-            else -> "今は ${name()} に届きません。オフラインではタイマーとアラームの設定、時刻と天気の確認ができます。"
+            else -> "今は ${name()} に届きません。オフラインではタイマーとアラームの設定、時刻と天気の確認、ページ移動と音量・明るさの調整ができます。"
+        }
+    }
+
+    private fun runDeviceJa(cmd: DeviceCommand): String {
+        val d = device ?: return "今はその操作ができません。"
+        return when (cmd.kind) {
+            DeviceCommand.Kind.PAGE ->
+                if (d.goToPage(cmd.pageId)) "${cmd.pageLabel}を開きました。" else "${cmd.pageLabel}のページは今は表示できません。"
+            DeviceCommand.Kind.VOLUME ->
+                if (cmd.mute) {
+                    d.setVolumePercent(0)
+                    "音量をミュートにしました。"
+                } else {
+                    "音量を${d.adjustVolume(cmd.delta)}%にしました。"
+                }
+            DeviceCommand.Kind.BRIGHTNESS ->
+                d.adjustBrightness(cmd.delta)?.let { "画面の明るさを${it}%にしました。" }
+                    ?: "画面の明るさは変えられませんでした。"
         }
     }
 
@@ -186,6 +247,44 @@ class OfflineAssistant(
                 if (m.groupValues[2] == "時間" && t.getOrNull(m.range.last + 1) == '半') ms += 30 * 60_000L
             }
             return if (found && ms > 0) ms else null
+        }
+
+        private val OPEN_VERBS = listOf("開いて", "開く", "見せて", "表示して", "表示", "出して", "にして", "へ行って", "に行って", "戻って")
+
+        /**
+         * Japanese device commands on compact text ([normaliseJa] output):
+         * page navigation ("天気予報を開いて"), volume ("音量を上げて",
+         * "ミュート") and brightness ("明るくして"). Page ids match the ui
+         * HomePage ids: 0 clock/home, 1 agenda, 3 forecast, 8 blob,
+         * 9 neighbourhood. Null when the text is none of these.
+         */
+        fun deviceCommandJa(t: String): DeviceCommand? {
+            // Pages first: "天気予報" also matches the weather question below.
+            val page: Pair<Int, String>? = when {
+                t.contains("天気予報") -> 3 to "天気予報"
+                t.contains("カレンダー") || t.contains("予定表") -> 1 to "カレンダー"
+                t.contains("ご近所") || t.contains("近所") -> 9 to "ご近所"
+                t.contains("ブロブ") -> 8 to "ブロブ"
+                t.contains("ホーム") || t.contains("時計") -> 0 to "ホーム"
+                else -> null
+            }
+            if (page != null && OPEN_VERBS.any { t.contains(it) }) {
+                return DeviceCommand.page(page.first, page.second)
+            }
+            if (t.contains("音量") || t.contains("ボリューム")) {
+                return when {
+                    t.contains("ミュート") || t.contains("消音") || t.contains("消して") || t.contains("ゼロにして") ->
+                        DeviceCommand.mute()
+                    t.contains("上げ") || t.contains("あげ") || t.contains("大きく") -> DeviceCommand.volume(20)
+                    t.contains("下げ") || t.contains("さげ") || t.contains("小さく") -> DeviceCommand.volume(-20)
+                    else -> null
+                }
+            }
+            if (t.contains("ミュート") || t.contains("消音")) return DeviceCommand.mute()
+            val brighter = t.contains("明るく") || (t.contains("明るさ") && (t.contains("上げ") || t.contains("あげ")))
+            val darker = t.contains("暗く") || (t.contains("明るさ") && (t.contains("下げ") || t.contains("さげ")))
+            if (brighter || darker) return DeviceCommand.brightness(if (brighter) 20 else -20)
+            return null
         }
 
         /** "7時30分", "七時半", "午後6時", "午前6時45分" -> 24-hour "H:mm" Timers.addAlarm understands. */

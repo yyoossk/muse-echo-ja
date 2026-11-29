@@ -15,7 +15,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * the APK); the system engine speaks Japanese first. Without an engine,
  * [available] is false and callers fall back to captions.
  */
-class Speaker(context: Context) {
+class Speaker(
+    context: Context,
+    /** The user's chosen voice (a [android.speech.tts.Voice] name), or null for automatic. */
+    private val preferredVoiceName: () -> String? = { null },
+) {
     @Volatile
     private var systemAvailable = false
 
@@ -55,6 +59,7 @@ class Speaker(context: Context) {
         val ready = listOf(Locale.JAPAN, Locale.getDefault(), Locale.US)
             .any { tts.setLanguage(it) >= TextToSpeech.LANG_AVAILABLE }
         if (!ready) return false
+        applyPreferredVoice()
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String) {
                 GadgetState.setSpeaking(true)
@@ -74,6 +79,33 @@ class Speaker(context: Context) {
             }
         })
         return true
+    }
+
+    /**
+     * Apply the user's chosen voice, if the engine has it. A voice that isn't
+     * there (engine changed, voice uninstalled) leaves the automatic
+     * language choice from [configure] in place.
+     */
+    fun applyPreferredVoice() {
+        if (!systemAvailable) return
+        val name = preferredVoiceName()?.takeIf { it.isNotBlank() } ?: return
+        val voice = runCatching { tts.voices }.getOrNull()?.firstOrNull { it.name == name } ?: return
+        runCatching { tts.setVoice(voice) }
+    }
+
+    /**
+     * The engine's voices for the Setup picker: (Voice.name, label) pairs,
+     * Japanese voices first, then the device locale's. Empty until the
+     * engine is ready.
+     */
+    fun voiceChoices(): List<Pair<String, String>> {
+        if (!systemAvailable) return emptyList()
+        val all = runCatching { tts.voices }.getOrNull().orEmpty()
+        val ja = all.filter { it.locale.language == "ja" }
+        val local = all.filter { it.locale.language != "ja" && it.locale.language == Locale.getDefault().language }
+        return (ja.sortedBy { it.name } + local.sortedBy { it.name }).distinctBy { it.name }
+            .take(40)
+            .map { it.name to "${it.name}（${it.locale.getDisplayName(Locale.JAPANESE)}）" }
     }
 
     /** The text being spoken now, so a spoken "stop" in it isn't mistaken for you. */

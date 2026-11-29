@@ -166,6 +166,16 @@ interface UiActions {
     fun wakePhrase(): String
     fun wakeModelPresent(): Boolean
     fun setWakeWord(enabled: Boolean, phrase: String): String?
+    /** Download the wake-word model; null on success, else what went wrong. Progress is 0..100. */
+    suspend fun downloadWakeModel(onProgress: (Int) -> Unit): String?
+    /** The system TTS voices for the voice picker: (name, label) pairs; empty until the engine is ready. */
+    fun ttsVoices(): List<Pair<String, String>>
+    /** Apply the saved TTS voice choice to the running engine. */
+    fun applyTtsVoice()
+    /** The full backup bundle as JSON text, for the file export in Setup; null when the service is down. */
+    suspend fun exportBackup(): String?
+    /** Restore a backup bundle read from a file; on success the app restarts. */
+    fun importBackupFile(bundle: String, onResult: (String) -> Unit)
     /** The homelab page: fresh details from the echo-hub. */
     suspend fun homelab(): com.rusty.museecho.integrations.Homelab?
     /** Ask Muse something from a button (shown with [label] instead of what was "heard"). */
@@ -383,6 +393,8 @@ fun MuseEchoApp(actions: UiActions) {
             VisitorPrompt(actions)
             // GitHub auto-update for this fork: checked once per launch, silent when offline.
             GithubUpdateGate()
+            // One-time offer to fetch the wake-word model (no more adb push).
+            WakeModelGate(actions)
             // Warm evenings: a faint orange wash from around sunset to sunrise (touches pass through).
             val warmth by GadgetState.warmth.collectAsState()
             val warmNow by androidx.compose.animation.core.animateFloatAsState(warmth, tween(4000), label = "warm")
@@ -663,8 +675,23 @@ private fun IdlePages(actions: UiActions) {
         lastSettled = pager.settledPage
     }
     val talk by GadgetState.talk.collectAsState()
-    // Anything happening brings the clock back.
-    LaunchedEffect(talk) { if (talk != Talk.IDLE) pager.animateScrollToPage(0) }
+    // A voice command asked for a page ("天気予報を開いて"): go there instead
+    // of the clock, and keep the request until the conversation settles so
+    // the talk-state changes below don't bounce straight back.
+    val pageReq by GadgetState.pageRequest.collectAsState()
+    LaunchedEffect(pageReq) {
+        val req = pageReq ?: return@LaunchedEffect
+        val idx = pages.indexOf(req.pageId)
+        if (idx >= 0 && idx != pager.currentPage) pager.animateScrollToPage(idx)
+    }
+    // Anything happening brings the clock back (unless a page was asked for).
+    LaunchedEffect(talk) {
+        if (talk != Talk.IDLE) {
+            if (pageReq == null) pager.animateScrollToPage(0)
+        } else {
+            GadgetState.clearPageRequest()
+        }
+    }
     LaunchedEffect(pager.currentPage) {
         if (pager.currentPage != 0) {
             delay(120_000)

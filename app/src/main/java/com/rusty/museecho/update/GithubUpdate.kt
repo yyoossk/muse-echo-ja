@@ -47,6 +47,13 @@ object ReleaseTag {
 /** A newer release on GitHub: its tag and the direct APK download URL. */
 data class GithubRelease(val tag: String, val apkUrl: String)
 
+/** The outcome of an explicit update check, for the manual "更新を確認" in Setup. */
+sealed interface GithubCheck {
+    data class Available(val release: GithubRelease) : GithubCheck
+    data class UpToDate(val latestTag: String?) : GithubCheck
+    data class Failed(val message: String) : GithubCheck
+}
+
 /**
  * The release tag the user chose never to be prompted about again
  * ("この版は表示しない"). Persisted, unlike the per-session "あとで"; a
@@ -77,25 +84,39 @@ class GithubUpdater(private val context: Context) {
         .build()
 
     /** The newer release, or null when up to date / unreachable / unparsable. */
-    suspend fun check(currentTag: String = BuildConfig.BUILD_TAG): GithubRelease? = withContext(Dispatchers.IO) {
-        runCatching {
+    suspend fun check(currentTag: String = BuildConfig.BUILD_TAG): GithubRelease? =
+        (checkDetailed(currentTag) as? GithubCheck.Available)?.release
+
+    /**
+     * The same check as [check], but telling the outcomes apart — the manual
+     * check in Setup wants to say "最新版です" or why it failed, where the
+     * automatic gate stays silent either way.
+     */
+    suspend fun checkDetailed(currentTag: String = BuildConfig.BUILD_TAG): GithubCheck = withContext(Dispatchers.IO) {
+        try {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/yyoossk/muse-echo-ja/releases/latest")
                 .header("User-Agent", "MuseEcho-JA/${BuildConfig.VERSION_NAME} (auto-update check)")
                 .header("Accept", "application/vnd.github+json")
                 .build()
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val root = Json.parseToJsonElement(resp.body!!.string()) as? JsonObject ?: return@use null
-                val tag = (root["tag_name"] as? JsonPrimitive)?.content ?: return@use null
-                if (!ReleaseTag.isNewer(tag, currentTag)) return@use null
-                val assets = root["assets"] as? JsonArray ?: return@use null
+                if (!resp.isSuccessful) return@use GithubCheck.Failed("更新を確認できませんでした（HTTP ${resp.code}）")
+                val root = Json.parseToJsonElement(resp.body!!.string()) as? JsonObject
+                    ?: return@use GithubCheck.Failed("更新情報を読み取れませんでした")
+                val tag = (root["tag_name"] as? JsonPrimitive)?.content
+                    ?: return@use GithubCheck.Failed("更新情報を読み取れませんでした")
+                if (!ReleaseTag.isNewer(tag, currentTag)) return@use GithubCheck.UpToDate(tag)
+                val assets = root["assets"] as? JsonArray ?: return@use GithubCheck.Failed("リリースに APK が見つかりませんでした")
                 val apk = assets.mapNotNull { it as? JsonObject }
-                    .firstOrNull { (it["name"] as? JsonPrimitive)?.content == APK_ASSET } ?: return@use null
-                val url = (apk["browser_download_url"] as? JsonPrimitive)?.content ?: return@use null
-                GithubRelease(tag, url)
+                    .firstOrNull { (it["name"] as? JsonPrimitive)?.content == APK_ASSET }
+                    ?: return@use GithubCheck.Failed("リリースに APK が見つかりませんでした")
+                val url = (apk["browser_download_url"] as? JsonPrimitive)?.content
+                    ?: return@use GithubCheck.Failed("リリースに APK が見つかりませんでした")
+                GithubCheck.Available(GithubRelease(tag, url))
             }
-        }.getOrNull()
+        } catch (e: Exception) {
+            GithubCheck.Failed("更新を確認できませんでした： ${e.message ?: "通信エラー"}")
+        }
     }
 
     /** Download the release APK into the cache; throws on any failure. */

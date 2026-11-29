@@ -452,6 +452,20 @@ object GadgetState {
         _idlePage.value = p
     }
 
+    /** A page the pager should move to (HomePage id, 0 = the clock), asked for by a voice command. */
+    data class PageRequest(val pageId: Int, val atMs: Long)
+
+    private val _pageRequest = MutableStateFlow<PageRequest?>(null)
+    val pageRequest: StateFlow<PageRequest?> = _pageRequest.asStateFlow()
+
+    fun requestPage(pageId: Int) {
+        _pageRequest.value = PageRequest(pageId, System.currentTimeMillis())
+    }
+
+    fun clearPageRequest() {
+        _pageRequest.value = null
+    }
+
     /** The cards under the blob (soon events, labels, signs), shown above the quick actions. */
     private val _blobCards = MutableStateFlow<List<Pair<String, Long>>>(emptyList())
     val blobCards: StateFlow<List<Pair<String, Long>>> = _blobCards.asStateFlow()
