@@ -19,6 +19,8 @@ class Speaker(
     context: Context,
     /** The user's chosen voice (a [android.speech.tts.Voice] name), or null for automatic. */
     private val preferredVoiceName: () -> String? = { null },
+    /** The user's chosen speech rate (1.0 = the engine's normal speed). */
+    private val speechRate: () -> Float = { 1.0f },
 ) {
     @Volatile
     private var systemAvailable = false
@@ -60,6 +62,7 @@ class Speaker(
             .any { tts.setLanguage(it) >= TextToSpeech.LANG_AVAILABLE }
         if (!ready) return false
         applyPreferredVoice()
+        applySpeechRate()
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String) {
                 GadgetState.setSpeaking(true)
@@ -113,8 +116,18 @@ class Speaker(
     var current = ""
         private set
 
+    /**
+     * Apply the user's chosen speech rate; a bad value leaves the engine's
+     * rate alone. No availability guard: [configure] calls this before
+     * [systemAvailable] flips, and the engine object is safe to call by then.
+     */
+    fun applySpeechRate() {
+        runCatching { tts.setSpeechRate(speechRate().coerceIn(0.25f, 4.0f)) }
+    }
+
     fun speak(text: String) {
         if (!systemAvailable) return
+        applySpeechRate()
         current = text
         val id = UUID.randomUUID().toString()
         startedAt[id] = System.currentTimeMillis()
@@ -124,6 +137,7 @@ class Speaker(
     /** Speak [text] and wait (up to 2 minutes) until it has been said. */
     suspend fun speakAndWait(text: String): Boolean {
         if (!systemAvailable) return false
+        applySpeechRate()
         val id = UUID.randomUUID().toString()
         current = text
         val done = CompletableDeferred<Boolean>()

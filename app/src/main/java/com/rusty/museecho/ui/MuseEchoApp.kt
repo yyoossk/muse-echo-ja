@@ -1384,6 +1384,7 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
     val handsFree by GadgetState.handsFree.collectAsState()
     val page by GadgetState.idlePage.collectAsState()
     val speaking by GadgetState.speaking.collectAsState()
+    val capScale by GadgetState.captionScale.collectAsState()
     // On the agenda and homelab pages the caption sits smaller, and steps aside after a few
     // seconds once nothing is happening, so the page underneath stays readable.
     val compact = page != 0
@@ -1430,9 +1431,9 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
                 talk == Talk.WAITING -> "$name が考え中…"
                 else -> null
             }
-            source?.let { Text(it, color = Palette.amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            if (heard.isNotEmpty()) Text("“$heard”", color = Palette.muted, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (status != null) Text(status, color = Palette.amber, fontSize = 15.sp)
+            source?.let { Text(it, color = Palette.amber, fontSize = (13f * capScale).sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            if (heard.isNotEmpty()) Text("“$heard”", color = Palette.muted, fontSize = (15f * capScale).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (status != null) Text(status, color = Palette.amber, fontSize = (15f * capScale).sp)
             if (reply.isNotEmpty() || images.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.Top) {
                     if (reply.isNotEmpty()) {
@@ -1453,7 +1454,7 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
                         Column(Modifier.weight(1f).heightIn(max = if (compact) 56.dp else 150.dp).verticalScroll(replyScroll)) {
                             Text(rememberReveal(remember(reply) { com.rusty.museecho.gadget.Markdown.toAnnotated(reply) }, Palette.ink.copy(alpha = 0.4f)),
                                 color = if (talk == Talk.ERROR) Palette.coral else Palette.ink,
-                                fontSize = if (compact) 15.sp else 20.sp, lineHeight = if (compact) 20.sp else 27.sp,
+                                fontSize = (if (compact) 15f else 20f).times(capScale).sp, lineHeight = (if (compact) 20f else 27f).times(capScale).sp,
                                 maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -1492,7 +1493,8 @@ private const val READ_MORE_CHARS = 220
 
 @Composable
 private fun CaptionButton(label: String, onClick: () -> Unit) {
-    Text(label, color = Palette.ink, fontSize = 14.sp,
+    val capScale by GadgetState.captionScale.collectAsState()
+    Text(label, color = Palette.ink, fontSize = (14f * capScale).sp,
         modifier = Modifier.pressable(onClick = onClick).background(Palette.night.copy(alpha = 0.6f), RoundedCornerShape(50))
             .padding(horizontal = 14.dp, vertical = 7.dp))
 }

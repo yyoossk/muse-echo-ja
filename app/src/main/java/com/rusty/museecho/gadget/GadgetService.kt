@@ -113,7 +113,7 @@ class GadgetService : Service() {
         identity = store.loadOrCreateIdentity()
         val ua = "musegadget/${BuildConfig.VERSION_NAME} (Echo Show 5; Android ${Build.VERSION.RELEASE}) museecho"
         api = MuseApi(ua, log = GadgetState::log)
-        speaker = Speaker(this) { Prefs(this).ttsVoice.takeIf { v -> v.isNotBlank() } }
+        speaker = Speaker(this, { Prefs(this).ttsVoice.takeIf { v -> v.isNotBlank() } }, { Prefs(this).ttsRate })
         timers = com.rusty.museecho.integrations.Timers(java.io.File(filesDir, "timers.json"))
         laptop = com.rusty.museecho.integrations.Laptop(this)
         roku = com.rusty.museecho.integrations.Roku(this)
@@ -128,6 +128,7 @@ class GadgetService : Service() {
         GadgetState.setClockFace(Prefs(this).clockFace)
         GadgetState.setFrameClock(Prefs(this).frameClock)
         GadgetState.setNightScene(Prefs(this).nightScene)
+        GadgetState.setCaptionScale(Prefs(this).captionSize)
         GadgetState.setTheme(Prefs(this).theme)
         GadgetState.setBackground(Prefs(this).background)
         GadgetState.setDismissedAlerts(Prefs(this).dismissedAlerts)
@@ -323,6 +324,7 @@ class GadgetService : Service() {
             val prefs = Prefs(this)
             if (litSince > 0 && System.currentTimeMillis() - litSince >= 120_000) morningStartsEarly()
             val quiet = QuietHours.isQuiet(prefs)
+            reconcileQuietDim(prefs, quiet)
             if (quiet != GadgetState.quiet.value) {
                 GadgetState.setQuiet(quiet)
                 GadgetState.log(if (quiet) "おやすみ時間を開始しました" else "おやすみ時間を終了しました")
@@ -346,6 +348,49 @@ class GadgetService : Service() {
                 }
             }
             delay(60_000)
+        }
+    }
+
+    /** Whether the "can't dim without permission" note was already logged this quiet period. */
+    private var quietDimSkipLogged = false
+
+    /**
+     * Dim the screen while quiet hours run (Prefs.quietDim): on entering,
+     * remember the current system brightness in Prefs.quietDimSaved and drop
+     * to ~15%; on leaving, put the remembered value back. The saved value
+     * lives in Prefs so a service restart mid-night doesn't lose it. Without
+     * WRITE_SETTINGS this skips silently (one log line per quiet period).
+     * Called every watchdog tick; once dimmed it doesn't touch the level
+     * again until quiet ends, so a manual change while dimmed stands.
+     */
+    private fun reconcileQuietDim(prefs: Prefs, quiet: Boolean) {
+        if (quiet && prefs.quietDim) {
+            if (prefs.quietDimSaved >= 0) return // already dimmed by us
+            if (!android.provider.Settings.System.canWrite(this)) {
+                if (!quietDimSkipLogged) {
+                    quietDimSkipLogged = true
+                    GadgetState.log("おやすみ時間の減光には「システム設定の変更」の許可が要るため、画面は暗くしませんでした")
+                }
+                return
+            }
+            val resolver = contentResolver
+            val current = android.provider.Settings.System.getInt(
+                resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128)
+            prefs.quietDimSaved = current
+            android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                (255 * QUIET_DIM_FRACTION).toInt().coerceAtLeast(1))
+            GadgetState.log("おやすみ時間なので画面を暗くしました")
+        } else {
+            quietDimSkipLogged = false
+            val saved = prefs.quietDimSaved
+            if (saved < 0) return
+            prefs.quietDimSaved = -1
+            if (!android.provider.Settings.System.canWrite(this)) return
+            android.provider.Settings.System.putInt(
+                contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, saved)
+            GadgetState.log("おやすみ時間が終わったので画面の明るさを戻しました")
         }
     }
 
@@ -2171,6 +2216,8 @@ class GadgetService : Service() {
     companion object {
         const val WAKE_GRACE_MS = 2_500L
         const val GOODNIGHT_DIM = 0.03f
+        /** System brightness level (fraction of 255) while quiet hours dim the screen. */
+        const val QUIET_DIM_FRACTION = 0.15f
         const val DESKTOP_WALLPAPER = "desktop_wallpaper.jpg"
         /** Rough speaking rate of the voices, for pacing the brief's props. */
         const val BRIEF_CHARS_PER_SECOND = 14f
@@ -2546,6 +2593,25 @@ class Prefs(context: Context) {
         get() = prefs.getString("quiet_end", null) ?: "07:00"
         set(v) = prefs.edit().putString("quiet_end", v).apply()
 
+    /** Weekend (Sat/Sun) quiet window; blank = same as the weekday window. */
+    var quietStartWeekend: String
+        get() = prefs.getString("quiet_start_weekend", null) ?: ""
+        set(v) = prefs.edit().putString("quiet_start_weekend", v).apply()
+
+    var quietEndWeekend: String
+        get() = prefs.getString("quiet_end_weekend", null) ?: ""
+        set(v) = prefs.edit().putString("quiet_end_weekend", v).apply()
+
+    /** Dim the screen to a low level while quiet hours run (see GadgetService's watchdog). */
+    var quietDim: Boolean
+        get() = prefs.getBoolean("quiet_dim", true)
+        set(v) = prefs.edit().putBoolean("quiet_dim", v).apply()
+
+    /** The system brightness (0..255) saved when the quiet dim took over; -1 = not dimmed by us. */
+    var quietDimSaved: Int
+        get() = prefs.getInt("quiet_dim_saved", -1)
+        set(v) = prefs.edit().putInt("quiet_dim_saved", v).apply()
+
     var wakeSensitivity: WakeWord.Sensitivity
         get() = runCatching { WakeWord.Sensitivity.valueOf(prefs.getString("wake_sensitivity", null) ?: "HIGH") }
             .getOrDefault(WakeWord.Sensitivity.HIGH)
@@ -2564,6 +2630,16 @@ class Prefs(context: Context) {
     var ttsVoice: String
         get() = prefs.getString("tts_voice", null) ?: ""
         set(v) = prefs.edit().putString("tts_voice", v).apply()
+
+    /** The system TTS speech rate the user picked in Setup (1.0 = the engine's normal speed). */
+    var ttsRate: Float
+        get() = prefs.getFloat("tts_rate", 1.0f)
+        set(v) = prefs.edit().putFloat("tts_rate", v).apply()
+
+    /** Caption text scale picked in Setup: 0.85 （小） / 1.0 （中） / 1.3 （大）. */
+    var captionSize: Float
+        get() = prefs.getFloat("caption_size", 1.0f)
+        set(v) = prefs.edit().putFloat("caption_size", v).apply()
 
     /** The first-launch offer to download the wake-word model has been shown (either answer). */
     var wakeModelOffered: Boolean

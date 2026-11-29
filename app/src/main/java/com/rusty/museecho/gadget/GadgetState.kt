@@ -821,6 +821,14 @@ object GadgetState {
         _nightScene.value = name
     }
 
+    /** Caption text scale from Setup (0.85 / 1.0 / 1.3), applied where captions are drawn. */
+    private val _captionScale = MutableStateFlow(1.0f)
+    val captionScale: StateFlow<Float> = _captionScale.asStateFlow()
+
+    fun setCaptionScale(scale: Float) {
+        _captionScale.value = scale
+    }
+
     /** The laptop settings page wants live pictures of the screen until this time. */
     @Volatile
     var screenWantedUntil = 0L
@@ -967,6 +975,11 @@ object GadgetState {
         android.util.Log.i("MuseEcho", line)
         val stamped = "${timeFormat.format(Date())}  $line"
         _log.update { (it + stamped).takeLast(200) }
+    }
+
+    /** Empty the on-screen log (the Setup panel's 「ログを消す」 button). */
+    fun clearLog() {
+        _log.value = emptyList()
     }
 
     // -- Fun things: the mail truck, trivia night ----------------------

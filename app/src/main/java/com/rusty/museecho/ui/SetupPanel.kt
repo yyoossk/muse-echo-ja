@@ -97,6 +97,9 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     var quietOn by remember { mutableStateOf(prefs.quietEnabled) }
     var quietStart by remember { mutableStateOf(prefs.quietStart) }
     var quietEnd by remember { mutableStateOf(prefs.quietEnd) }
+    var quietStartWknd by remember { mutableStateOf(prefs.quietStartWeekend) }
+    var quietEndWknd by remember { mutableStateOf(prefs.quietEndWeekend) }
+    var quietDimOn by remember { mutableStateOf(prefs.quietDim) }
     var quietMessage by remember { mutableStateOf<String?>(null) }
     var brief by remember { mutableStateOf(prefs.morningBrief) }
     var wakeSens by remember { mutableStateOf(actions.wakeSensitivity()) }
@@ -401,33 +404,36 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 Body(if (wakeModel) "フレーズを言ってから話しかけてください。話し終わると送信されます。認識は Echo 上でオフラインで行います。" else
                     "オフライン音声モデルがまだ Echo に入っていません。", if (wakeModel) Palette.muted else Palette.coral)
                 Body("モデル：${if (wakeModel) "あり" else "なし"}", if (wakeModel) Palette.teal else Palette.coral)
-                if (!wakeModel) {
-                    var modelProgress by remember { mutableStateOf<Int?>(null) }
-                    var modelMessage by remember { mutableStateOf<String?>(null) }
-                    if (modelProgress != null) {
-                        LinearProgressIndicator(
-                            progress = { (modelProgress ?: 0) / 100f },
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        )
-                        Body("ダウンロード中… ${modelProgress}%", Palette.muted)
-                    } else {
-                        OutlinedButton(onClick = {
-                            modelMessage = null
-                            modelProgress = 0
-                            uiScope.launch {
-                                val problem = actions.downloadWakeModel { p -> modelProgress = p }
-                                modelProgress = null
-                                if (problem == null) {
-                                    wakeModel = true
-                                    modelMessage = "モデルをダウンロードしました。ウェイクワードが使えます。"
-                                } else {
-                                    modelMessage = problem
-                                }
+                var modelProgress by remember { mutableStateOf<Int?>(null) }
+                var modelMessage by remember { mutableStateOf<String?>(null) }
+                if (modelProgress != null) {
+                    LinearProgressIndicator(
+                        progress = { (modelProgress ?: 0) / 100f },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    )
+                    Body("ダウンロード中… ${modelProgress}%", Palette.muted)
+                } else {
+                    OutlinedButton(onClick = {
+                        modelMessage = null
+                        modelProgress = 0
+                        val replacing = wakeModel
+                        uiScope.launch {
+                            // WakeModel.download always installs fresh, so the
+                            // same path serves the first download and a forced
+                            // re-download over a present (maybe broken) model.
+                            val problem = actions.downloadWakeModel { p -> modelProgress = p }
+                            modelProgress = null
+                            if (problem == null) {
+                                wakeModel = true
+                                modelMessage = if (replacing) "モデルを入れ直しました。ウェイクワードが使えます。"
+                                    else "モデルをダウンロードしました。ウェイクワードが使えます。"
+                            } else {
+                                modelMessage = problem
                             }
-                        }) { Text("モデルをダウンロード（約48MB）") }
-                    }
-                    modelMessage?.let { Body(it, if (it.contains("しました")) Palette.teal else Palette.coral) }
+                        }
+                    }) { Text(if (wakeModel) "モデルを入れ直す（約48MB）" else "モデルをダウンロード（約48MB）") }
                 }
+                modelMessage?.let { Body(it, if (it.contains("しました")) Palette.teal else Palette.coral) }
                 Body("フレーズは自由に変えられますが、Vosk日本語モデルの語彙に無い単語は検出できません。「ミューズ」だけでも使えますが、会話やテレビの音で誤作動しやすくなります。", Palette.muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = wakePhrase, onValueChange = { wakePhrase = it.take(40) }, singleLine = true,
@@ -462,6 +468,25 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         prefs.ttsVoice = it
                         actions.applyTtsVoice()
                     }
+                }
+                var ttsRate by remember { mutableStateOf(prefs.ttsRate) }
+                Body("読み上げの速さ", Palette.ink)
+                ChoiceRow(
+                    options = listOf("0.75" to "0.75倍", "1.0" to "1.0倍（普通）", "1.25" to "1.25倍", "1.5" to "1.5倍"),
+                    selected = ttsRate.toString(),
+                ) {
+                    ttsRate = it.toFloatOrNull() ?: 1.0f
+                    prefs.ttsRate = ttsRate
+                }
+                var captionSize by remember { mutableStateOf(prefs.captionSize) }
+                Body("字幕の大きさ", Palette.ink)
+                ChoiceRow(
+                    options = listOf("0.85" to "小", "1.0" to "中", "1.3" to "大"),
+                    selected = captionSize.toString(),
+                ) {
+                    captionSize = it.toFloatOrNull() ?: 1.0f
+                    prefs.captionSize = captionSize
+                    GadgetState.setCaptionScale(captionSize)
                 }
                 ToggleRow("前面に出る", "Muse が何か表示したら他のアプリより前に出て、1分何もなければ戻ります", front) {
                     front = it
@@ -819,11 +844,17 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     TextButton(onClick = {
                         val s1 = com.rusty.museecho.gadget.QuietHours.parse(quietStart)
                         val e1 = com.rusty.museecho.gadget.QuietHours.parse(quietEnd)
-                        if (s1 == null || e1 == null) {
+                        val s2 = if (quietStartWknd.isBlank()) null else com.rusty.museecho.gadget.QuietHours.parse(quietStartWknd)
+                        val e2 = if (quietEndWknd.isBlank()) null else com.rusty.museecho.gadget.QuietHours.parse(quietEndWknd)
+                        if (s1 == null || e1 == null ||
+                            (quietStartWknd.isNotBlank() && s2 == null) || (quietEndWknd.isNotBlank() && e2 == null)
+                        ) {
                             quietMessage = "22:00 のような24時間表記で入力してください"
                         } else {
                             prefs.quietStart = "%02d:%02d".format(s1.hour, s1.minute)
                             prefs.quietEnd = "%02d:%02d".format(e1.hour, e1.minute)
+                            prefs.quietStartWeekend = s2?.let { "%02d:%02d".format(it.hour, it.minute) } ?: ""
+                            prefs.quietEndWeekend = e2?.let { "%02d:%02d".format(it.hour, it.minute) } ?: ""
                             quietMessage = "保存しました"
                             actions.refreshQuiet()
                         }
@@ -836,6 +867,18 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     })
                 }
                 quietMessage?.let { Body(it, if (it == "保存しました") Palette.teal else Palette.coral) }
+                Body("週末（土・日）は別の時間にできます。空欄なら平日と同じです。上の「保存」で一緒に保存されます。", Palette.muted)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = quietStartWknd, onValueChange = { quietStartWknd = it.take(5) }, singleLine = true,
+                        label = { Text("週末の開始") }, modifier = Modifier.weight(1f, fill = false).widthIn(max = 120.dp))
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedTextField(value = quietEndWknd, onValueChange = { quietEndWknd = it.take(5) }, singleLine = true,
+                        label = { Text("週末の終了") }, modifier = Modifier.weight(1f, fill = false).widthIn(max = 120.dp))
+                }
+                ToggleRow("おやすみ時間中は画面を暗くする", "おやすみ時間に入ると画面の明るさを約15%に下げ、終わると元の明るさに戻します", quietDimOn) {
+                    quietDimOn = it
+                    prefs.quietDim = it
+                }
                 Body("おやすみ時間中、何も操作がなければ画面をオフにするまでの時間:", Palette.muted)
                 ChoiceRow(
                     options = listOf(0 to "しない（暗くするだけ）", 2 to "2分", 5 to "5分", 15 to "15分").map { (m, l) -> m.toString() to l },
@@ -850,7 +893,11 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 Modifier.weight(1f).fillMaxHeight().glass(RoundedCornerShape(14.dp)).padding(10.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text("ログ", color = Palette.amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("ログ", color = Palette.amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { GadgetState.clearLog() }) { Text("ログを消す") }
+                }
                 Spacer(Modifier.height(4.dp))
                 log.asReversed().forEach { Mono(it) }
             }
