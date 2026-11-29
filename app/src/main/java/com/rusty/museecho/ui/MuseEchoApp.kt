@@ -172,6 +172,10 @@ interface UiActions {
     fun ttsVoices(): List<Pair<String, String>>
     /** Apply the saved TTS voice choice to the running engine. */
     fun applyTtsVoice()
+    /** Speak the fixed sample with the saved voice and rate; null = speaking, else why not. */
+    fun testSpeak(): String?
+    /** Reset all Setup preferences to defaults (pairing and token untouched), then restart the app. */
+    fun resetSettings(onResult: (String) -> Unit)
     /** The full backup bundle as JSON text, for the file export in Setup; null when the service is down. */
     suspend fun exportBackup(): String?
     /** Restore a backup bundle read from a file; on success the app restarts. */

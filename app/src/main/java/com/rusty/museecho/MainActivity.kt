@@ -553,6 +553,13 @@ class MainActivity : ComponentActivity() {
             GadgetService.instance?.applySpeakerVoice()
         }
 
+        override fun testSpeak(): String? =
+            GadgetService.instance?.testSpeak() ?: "サービスが起動していません"
+
+        override fun resetSettings(onResult: (String) -> Unit) {
+            GadgetService.instance?.resetSettings(onResult) ?: onResult("サービスが動いていません")
+        }
+
         override suspend fun exportBackup(): String? = GadgetService.instance?.exportBackup()
 
         override fun importBackupFile(bundle: String, onResult: (String) -> Unit) {

@@ -2011,6 +2011,41 @@ class GadgetService : Service() {
     /** Re-apply the Setup voice choice to the running TTS engine. */
     fun applySpeakerVoice() = speaker.applyPreferredVoice()
 
+    /**
+     * The Setup test button: speak the fixed sample with the saved voice at
+     * the saved rate, so the effect of the two pickers is audible at once.
+     * Returns null when speaking started, or why it couldn't. An explicit tap
+     * speaks even when "read replies aloud" is off.
+     */
+    fun testSpeak(): String? {
+        if (!speaker.available) return "読み上げエンジンの準備ができていません"
+        speaker.applyPreferredVoice()
+        speaker.speak("こんにちは。ミューズです。この声と速さで読み上げます。")
+        return null
+    }
+
+    /**
+     * Reset every Setup preference to its default (see [Prefs.resetToDefaults])
+     * and restart the app so everything reloads, like a restore does. Pairing,
+     * the SDK token and identity are files, not prefs — they stay untouched
+     * and the Echo remains paired.
+     */
+    fun resetSettings(onResult: (String) -> Unit) {
+        scope.launch {
+            val prefs = Prefs(this@GadgetService)
+            // If quiet hours currently have the screen dimmed by us, put the
+            // brightness back before the prefs remembering it are wiped.
+            if (prefs.quietDimSaved >= 0) reconcileQuietDim(prefs, quiet = false)
+            prefs.resetToDefaults()
+            GadgetState.log("設定を初期状態に戻しました")
+            onResult("設定を初期状態に戻しました。再起動します…")
+            delay(1_500)
+            getSharedPreferences("museecho", MODE_PRIVATE).edit().putLong("last_crash_relaunch", 0).commit()
+            ErrorLog.scheduleRelaunch(this@GadgetService)
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+    }
+
     /** The full backup bundle (same payload as the Latitude backup), for the file export in Setup. */
     suspend fun exportBackup(): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
         com.rusty.museecho.integrations.EchoBackup.collect(this@GadgetService, BuildConfig.VERSION_NAME)
@@ -2645,4 +2680,42 @@ class Prefs(context: Context) {
     var wakeModelOffered: Boolean
         get() = prefs.getBoolean("wake_model_offered", false)
         set(v) = prefs.edit().putBoolean("wake_model_offered", v).apply()
+
+    /**
+     * Back to factory defaults: remove every key this class manages, so each
+     * getter falls back to its built-in default. Only Prefs keys go — the
+     * "museecho" file is shared, and the keys other stores keep in it are NOT
+     * touched: hub_host (Hub), laptop_token (Laptop), hub_backup_key, the
+     * update-skip tag (UpdateSkip), last_backup_ms / last_version_seen,
+     * ui_in_front and last_crash_relaunch. Pairing and identity never lived
+     * here at all: the SDK token, identity.json and pairing.json are files.
+     */
+    fun resetToDefaults() {
+        val e = prefs.edit()
+        RESET_KEYS.forEach { e.remove(it) }
+        e.apply()
+    }
+
+    companion object {
+        /** Every SharedPreferences key owned by [Prefs] (see [resetToDefaults]). */
+        private val RESET_KEYS = listOf(
+            "ambience", "announced_alerts", "auto_brightness", "background", "bedtime_hint",
+            "blob_birthday", "blob_energy", "blob_friend", "blob_name", "blob_room", "blob_sounds",
+            "caption_size", "clock_face", "come_to_front", "daily_thing", "daily_thing_json",
+            "day_night_look", "desktop_colors", "desktop_updated_ms", "diary", "dismissed_alerts",
+            "display_name", "follow_up", "frame_clock", "frame_delay_min", "frame_favs",
+            "frame_hidden", "guest_until", "guest_wifi_pass", "guest_wifi_sec", "guest_wifi_ssid",
+            "laptop_break", "laptop_known_apps", "laptop_muted_apps", "laptop_notifications",
+            "manual_brightness", "mic_off", "morning_brief", "muse_name", "night_off_min",
+            "night_scene", "page_order", "pages_hidden", "puff_away_sleepovers", "puff_house_build",
+            "puff_sniffles", "quiet_dim", "quiet_dim_saved", "quiet_enabled", "quiet_end",
+            "quiet_end_weekend", "quiet_skip_until", "quiet_start", "quiet_start_weekend",
+            "quiet_until", "return_to_front", "room_sense", "show_gadget_alerts",
+            "show_muse_initiated", "show_server_pill", "speak_replies", "still_until", "theme",
+            "thing_history", "tts_rate", "tts_voice", "ui_sounds", "user_name", "voice_level",
+            "wake_model_offered", "wake_phrase", "wake_sensitivity", "wake_word", "warm_evenings",
+            "weather_accents", "weather_lat", "weather_lon", "wellness_end", "wellness_eyes",
+            "wellness_start", "wellness_stretch", "wellness_water",
+        )
+    }
 }

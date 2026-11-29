@@ -28,6 +28,12 @@ class ErrorLog(private val file: File) {
         json.decodeFromString(ListSerializer(String.serializer()), file.readText())
     }.getOrDefault(emptyList())
 
+    /** Forget everything recorded so far (the Setup error viewer's clear button). */
+    @Synchronized
+    fun clear() {
+        runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), emptyList())) }
+    }
+
     /**
      * Records uncaught exceptions before the process dies, and has the app
      * reopen itself shortly after, unless it crashed within the last minute

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rusty.museecho.BuildConfig
 import com.rusty.museecho.gadget.BlePairing
+import com.rusty.museecho.gadget.ErrorLog
 import com.rusty.museecho.gadget.GadgetState
 import com.rusty.museecho.gadget.Link
 import com.rusty.museecho.gadget.Prefs
@@ -68,7 +70,7 @@ private val SECTION_INDEX: List<Pair<String, String>> = listOf(
     "still" to "静止", "energy" to "元気", "wakesens" to "感度", "wake" to "ウェイクワード",
     "behaviour" to "動作", "weatherloc" to "天気の場所", "update" to "アップデート", "backup" to "バックアップ",
     "theme" to "テーマ", "background" to "背景", "pages" to "ページ", "home" to "ホームと部屋",
-    "wellness" to "健康", "night" to "夜間画面", "quiet" to "おやすみ時間",
+    "wellness" to "健康", "night" to "夜間画面", "quiet" to "おやすみ時間", "errors" to "エラー記録",
 )
 
 /** Pairing, SDK token, preferences and the connection log, as a two-column overlay. */
@@ -478,6 +480,9 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     ttsRate = it.toFloatOrNull() ?: 1.0f
                     prefs.ttsRate = ttsRate
                 }
+                var testMsg by remember { mutableStateOf<String?>(null) }
+                OutlinedButton(onClick = { testMsg = actions.testSpeak() }) { Text("試しに読み上げる") }
+                testMsg?.let { Body(it, Palette.coral) }
                 var captionSize by remember { mutableStateOf(prefs.captionSize) }
                 Body("字幕の大きさ", Palette.ink)
                 ChoiceRow(
@@ -723,6 +728,31 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 fileMsg?.let { Body(it, Palette.muted) }
 
+                Spacer(Modifier.height(8.dp))
+                Body("設定だけを最初の状態に戻します。ペアリングとトークンはそのまま残ります。", Palette.muted)
+                var resetMsg by remember { mutableStateOf<String?>(null) }
+                var confirmReset by remember { mutableStateOf(false) }
+                TextButton(onClick = { confirmReset = true }) { Text("設定を初期状態に戻す") }
+                resetMsg?.let { Body(it, Palette.muted) }
+                if (confirmReset) {
+                    AlertDialog(
+                        onDismissRequest = { confirmReset = false },
+                        title = { Text("設定を初期状態に戻しますか？") },
+                        text = {
+                            Text("音声・表示・おやすみ時間などの設定が最初の状態に戻ります。\n" +
+                                "ペアリングとトークンは消えません。アプリが再起動します。")
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmReset = false
+                                resetMsg = "戻しています…"
+                                actions.resetSettings { resetMsg = it }
+                            }) { Text("戻す") }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("やめる") } },
+                    )
+                }
+
                 Sec("theme", "テーマ")
                 val themeName by GadgetState.theme.collectAsState()
                 ChoiceRow(options = AppTheme.entries.map { it.name to it.label }, selected = themeName) {
@@ -886,6 +916,30 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 ) {
                     nightOff = it.toInt()
                     prefs.nightOffMin = nightOff
+                }
+
+                Sec("errors", "エラー記録")
+                // The same file GadgetService's ErrorLog writes (errors.json);
+                // read directly so the record shows even while the service is down.
+                val errorLog = remember { ErrorLog(java.io.File(context.filesDir, "errors.json")) }
+                var errorEntries by remember { mutableStateOf(errorLog.read()) }
+                Body("アプリで起きたエラーの記録です（新しい順、最大${ErrorLog.MAX}件）。", Palette.muted)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { errorEntries = errorLog.read() }) { Text("再読み込み") }
+                    TextButton(onClick = {
+                        errorLog.clear()
+                        errorEntries = emptyList()
+                    }) { Text("エラー記録を消す") }
+                }
+                if (errorEntries.isEmpty()) {
+                    Body("記録はありません。", Palette.muted)
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())
+                            .background(Palette.card, RoundedCornerShape(8.dp)).padding(8.dp),
+                    ) {
+                        errorEntries.asReversed().forEach { Mono(it) }
+                    }
                 }
             }
             Spacer(Modifier.width(16.dp))
