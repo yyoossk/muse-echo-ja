@@ -547,6 +547,22 @@ class MainActivity : ComponentActivity() {
             return problem
         }
 
+        override fun builtinModelPresent(): Boolean =
+            com.rusty.museecho.gadget.TtsModel.present(
+                this@MainActivity,
+                com.rusty.museecho.gadget.Prefs(this@MainActivity).builtinVoice,
+            )
+
+        override fun systemJapaneseAvailable(): Boolean =
+            GadgetService.instance?.speakerJapanese() ?: false
+
+        override suspend fun downloadBuiltinModel(onProgress: (Int) -> Unit): String? {
+            val voice = com.rusty.museecho.gadget.Prefs(this@MainActivity).builtinVoice
+            val problem = com.rusty.museecho.gadget.TtsModel.download(applicationContext, voice, onProgress)
+            if (problem == null) GadgetService.instance?.onBuiltinModelDownloaded()
+            return problem
+        }
+
         override fun ttsVoices(): List<Pair<String, String>> = GadgetService.instance?.speakerVoices().orEmpty()
 
         override fun applyTtsVoice() {

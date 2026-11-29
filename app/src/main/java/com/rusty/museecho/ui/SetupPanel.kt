@@ -55,7 +55,9 @@ import com.rusty.museecho.gadget.BlePairing
 import com.rusty.museecho.gadget.ErrorLog
 import com.rusty.museecho.gadget.GadgetState
 import com.rusty.museecho.gadget.Link
+import com.rusty.museecho.gadget.BuiltinVoice
 import com.rusty.museecho.gadget.Prefs
+import com.rusty.museecho.gadget.TtsEngineChoice
 import com.rusty.museecho.update.GithubCheck
 import com.rusty.museecho.update.GithubRelease
 import com.rusty.museecho.update.GithubUpdater
@@ -483,6 +485,59 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 var testMsg by remember { mutableStateOf<String?>(null) }
                 OutlinedButton(onClick = { testMsg = actions.testSpeak() }) { Text("試しに読み上げる") }
                 testMsg?.let { Body(it, Palette.coral) }
+                var ttsEngine by remember { mutableStateOf(prefs.ttsEngine) }
+                Body("読み上げエンジン", Palette.ink)
+                ChoiceRow(
+                    options = listOf("AUTO" to "自動", "SYSTEM" to "システム", "BUILTIN" to "内蔵"),
+                    selected = ttsEngine.name,
+                ) {
+                    ttsEngine = TtsEngineChoice.fromName(it)
+                    prefs.ttsEngine = ttsEngine
+                }
+                Body("自動は、日本語のシステム音声があるときはそれを使い、無いときは内蔵の声で読み上げます。内蔵の声は、端末に日本語の音声が無くても読み上げられます。", Palette.muted)
+                if (ttsEngine != TtsEngineChoice.SYSTEM) {
+                    var builtinVoice by remember { mutableStateOf(prefs.builtinVoice) }
+                    var builtinModel by remember { mutableStateOf(actions.builtinModelPresent()) }
+                    Body("内蔵の声", Palette.ink)
+                    ChoiceRow(
+                        options = BuiltinVoice.entries.map { it.name to it.label },
+                        selected = builtinVoice.name,
+                    ) {
+                        builtinVoice = BuiltinVoice.fromName(it)
+                        prefs.builtinVoice = builtinVoice
+                        builtinModel = actions.builtinModelPresent()
+                    }
+                    Body("内蔵モデル：${if (builtinModel) "あり" else "なし"}", if (builtinModel) Palette.teal else Palette.coral)
+                    if (!builtinModel && !actions.systemJapaneseAvailable()) {
+                        Body("この端末には日本語の読み上げ音声がありません。内蔵モデルをダウンロードすると、Muse の返事を読み上げられます。", Palette.coral)
+                    }
+                    var ttsProgress by remember { mutableStateOf<Int?>(null) }
+                    var ttsMessage by remember { mutableStateOf<String?>(null) }
+                    if (ttsProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { (ttsProgress ?: 0) / 100f },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        )
+                        Body("ダウンロード中… ${ttsProgress}%", Palette.muted)
+                    } else {
+                        OutlinedButton(onClick = {
+                            ttsMessage = null
+                            ttsProgress = 0
+                            val replacing = builtinModel
+                            uiScope.launch {
+                                val problem = actions.downloadBuiltinModel { p -> ttsProgress = p }
+                                ttsProgress = null
+                                if (problem == null) {
+                                    builtinModel = true
+                                    ttsMessage = if (replacing) "内蔵モデルを入れ直しました。" else "内蔵モデルをダウンロードしました。"
+                                } else {
+                                    ttsMessage = problem
+                                }
+                            }
+                        }) { Text(if (builtinModel) "内蔵モデルを入れ直す（${builtinVoice.sizeHint}）" else "内蔵モデルをダウンロード（${builtinVoice.sizeHint}）") }
+                    }
+                    ttsMessage?.let { Body(it, if (it.contains("しました")) Palette.teal else Palette.coral) }
+                }
                 var captionSize by remember { mutableStateOf(prefs.captionSize) }
                 Body("字幕の大きさ", Palette.ink)
                 ChoiceRow(

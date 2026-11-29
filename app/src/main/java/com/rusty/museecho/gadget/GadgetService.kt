@@ -54,6 +54,8 @@ class GadgetService : Service() {
     private lateinit var runner: GadgetRunner
     private lateinit var commands: EchoCommands
     private lateinit var speaker: Speaker
+    lateinit var neural: NeuralVoice
+        private set
     private lateinit var chat: ChatClient
     private var runnerJob: Job? = null
     private var pairingJob: Job? = null
@@ -113,7 +115,15 @@ class GadgetService : Service() {
         identity = store.loadOrCreateIdentity()
         val ua = "musegadget/${BuildConfig.VERSION_NAME} (Echo Show 5; Android ${Build.VERSION.RELEASE}) museecho"
         api = MuseApi(ua, log = GadgetState::log)
-        speaker = Speaker(this, { Prefs(this).ttsVoice.takeIf { v -> v.isNotBlank() } }, { Prefs(this).ttsRate })
+        neural = NeuralVoice({ TtsModel.dir(this, Prefs(this).builtinVoice) }, { Prefs(this).ttsRate })
+        speaker = Speaker(
+            this,
+            { Prefs(this).ttsVoice.takeIf { v -> v.isNotBlank() } },
+            { Prefs(this).ttsRate },
+            neural,
+            { Prefs(this).ttsEngine },
+        )
+        GadgetState.outputLevel = { neural.outputLevel() }
         timers = com.rusty.museecho.integrations.Timers(java.io.File(filesDir, "timers.json"))
         laptop = com.rusty.museecho.integrations.Laptop(this)
         roku = com.rusty.museecho.integrations.Roku(this)
@@ -2018,10 +2028,28 @@ class GadgetService : Service() {
      * speaks even when "read replies aloud" is off.
      */
     fun testSpeak(): String? {
-        if (!speaker.available) return "読み上げエンジンの準備ができていません"
+        if (!speaker.available) {
+            // The actionable case: no Japanese system voice and no built-in
+            // model yet — point at the download instead of a dead end.
+            val prefs = Prefs(this)
+            if (prefs.ttsEngine != TtsEngineChoice.SYSTEM && !speaker.systemJapanese &&
+                !TtsModel.present(this, prefs.builtinVoice)
+            ) {
+                return "内蔵の声のモデルがまだダウンロードされていません。設定の「動作」にある内蔵モデルからダウンロードしてください"
+            }
+            return "読み上げエンジンの準備ができていません"
+        }
         speaker.applyPreferredVoice()
         speaker.speak("こんにちは。ミューズです。この声と速さで読み上げます。")
         return null
+    }
+
+    /** Whether the system TTS engine can speak Japanese (drives the Setup hint). */
+    fun speakerJapanese(): Boolean = speaker.systemJapanese
+
+    /** A built-in voice pack was (re)downloaded: the neural engine reloads on next speak. */
+    fun onBuiltinModelDownloaded() {
+        if (::neural.isInitialized) neural.refresh()
     }
 
     /**
@@ -2671,6 +2699,16 @@ class Prefs(context: Context) {
         get() = prefs.getFloat("tts_rate", 1.0f)
         set(v) = prefs.edit().putFloat("tts_rate", v).apply()
 
+    /** Which speech engine speaks replies: 自動 (default) / システム / 内蔵. */
+    var ttsEngine: TtsEngineChoice
+        get() = TtsEngineChoice.fromName(prefs.getString("tts_engine", null))
+        set(v) = prefs.edit().putString("tts_engine", v.name).apply()
+
+    /** Which downloaded neural voice the built-in engine uses. */
+    var builtinVoice: BuiltinVoice
+        get() = BuiltinVoice.fromName(prefs.getString("tts_builtin_voice", null))
+        set(v) = prefs.edit().putString("tts_builtin_voice", v.name).apply()
+
     /** Caption text scale picked in Setup: 0.85 （小） / 1.0 （中） / 1.3 （大）. */
     var captionSize: Float
         get() = prefs.getFloat("caption_size", 1.0f)
@@ -2712,7 +2750,7 @@ class Prefs(context: Context) {
             "quiet_end_weekend", "quiet_skip_until", "quiet_start", "quiet_start_weekend",
             "quiet_until", "return_to_front", "room_sense", "show_gadget_alerts",
             "show_muse_initiated", "show_server_pill", "speak_replies", "still_until", "theme",
-            "thing_history", "tts_rate", "tts_voice", "ui_sounds", "user_name", "voice_level",
+            "thing_history", "tts_builtin_voice", "tts_engine", "tts_rate", "tts_voice", "ui_sounds", "user_name", "voice_level",
             "wake_model_offered", "wake_phrase", "wake_sensitivity", "wake_word", "warm_evenings",
             "weather_accents", "weather_lat", "weather_lon", "wellness_end", "wellness_eyes",
             "wellness_start", "wellness_stretch", "wellness_water",

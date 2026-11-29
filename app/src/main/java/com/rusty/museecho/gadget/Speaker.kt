@@ -10,10 +10,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * On-device text-to-speech via the system TTS engine. The JA edition dropped
- * the bundled sherpa-onnx/Piper neural voice (it was English-only and most of
- * the APK); the system engine speaks Japanese first. Without an engine,
- * [available] is false and callers fall back to captions.
+ * Speech output with two engines behind one face: the system TTS engine,
+ * and the built-in neural voice ([NeuralVoice], MeloTTS via sherpa-onnx)
+ * for devices whose system engine has no Japanese voice at all. Which one
+ * speaks is decided per utterance by [TtsRouting] from the user's engine
+ * choice; with neither usable, [available] is false and callers fall back
+ * to captions.
  */
 class Speaker(
     context: Context,
@@ -21,11 +23,35 @@ class Speaker(
     private val preferredVoiceName: () -> String? = { null },
     /** The user's chosen speech rate (1.0 = the engine's normal speed). */
     private val speechRate: () -> Float = { 1.0f },
+    /** The built-in neural voice, if the app wires one. */
+    private val neural: NeuralVoice? = null,
+    /** The user's engine choice （自動/システム/内蔵）. */
+    private val engineChoice: () -> TtsEngineChoice = { TtsEngineChoice.SYSTEM },
 ) {
     @Volatile
     private var systemAvailable = false
 
-    val available: Boolean get() = systemAvailable
+    /** True when the system engine can actually speak Japanese. */
+    @Volatile
+    var systemJapanese = false
+        private set
+
+    /** True when the system engine is up at all (any language). */
+    val systemReady: Boolean get() = systemAvailable
+
+    /** Where an utterance would go right now. */
+    fun route(): TtsRoute = TtsRouting.route(
+        choice = engineChoice(),
+        systemReady = systemAvailable,
+        systemJapanese = systemJapanese,
+        builtinReady = neural?.ready == true,
+    )
+
+    val available: Boolean get() = route() != TtsRoute.NONE
+
+    private val neuralWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "neural-voice").apply { isDaemon = true }
+    }
 
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val appContext = context.applicationContext
@@ -57,8 +83,11 @@ class Speaker(
     private fun configure(): Boolean {
         // JA fork: the system voice speaks Japanese first. Try ja-JP, then the
         // device default locale, then US English; the first one the engine
-        // actually has data for wins.
-        val ready = listOf(Locale.JAPAN, Locale.getDefault(), Locale.US)
+        // actually has data for wins. Whether ja-JP itself worked is
+        // remembered: AUTO routing only trusts the system engine when it
+        // can speak Japanese.
+        systemJapanese = tts.setLanguage(Locale.JAPAN) >= TextToSpeech.LANG_AVAILABLE
+        val ready = systemJapanese || listOf(Locale.getDefault(), Locale.US)
             .any { tts.setLanguage(it) >= TextToSpeech.LANG_AVAILABLE }
         if (!ready) return false
         applyPreferredVoice()
@@ -126,16 +155,62 @@ class Speaker(
     }
 
     fun speak(text: String) {
-        if (!systemAvailable) return
-        applySpeechRate()
+        when (route()) {
+            TtsRoute.BUILTIN -> {
+                neural?.stop()
+                speakNeural(text)
+            }
+            TtsRoute.SYSTEM -> {
+                applySpeechRate()
+                current = text
+                val id = UUID.randomUUID().toString()
+                startedAt[id] = System.currentTimeMillis()
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            }
+            TtsRoute.NONE -> Unit
+        }
+    }
+
+    /** The neural path: synthesis runs on its own thread; the blob's
+     * speaking state follows the audio, not the request. */
+    private fun speakNeural(text: String) {
+        val voice = neural ?: return
         current = text
-        val id = UUID.randomUUID().toString()
-        startedAt[id] = System.currentTimeMillis()
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        neuralWorker.execute {
+            var spoke = false
+            try {
+                voice.speakBlocking(text) {
+                    spoke = true
+                    GadgetState.setSpeaking(true)
+                }
+            } finally {
+                if (spoke) GadgetState.setSpeaking(false)
+                if (current === text) current = ""
+            }
+        }
     }
 
     /** Speak [text] and wait (up to 2 minutes) until it has been said. */
     suspend fun speakAndWait(text: String): Boolean {
+        if (route() == TtsRoute.BUILTIN) {
+            val voice = neural ?: return false
+            current = text
+            val done = CompletableDeferred<Boolean>()
+            neuralWorker.execute {
+                var spoke = false
+                try {
+                    voice.speakBlocking(text) {
+                        spoke = true
+                        GadgetState.setSpeaking(true)
+                    }
+                } finally {
+                    if (spoke) GadgetState.setSpeaking(false)
+                    if (current === text) current = ""
+                    done.complete(spoke)
+                }
+            }
+            return withTimeoutOrNull(300_000) { done.await() } ?: false
+        }
         if (!systemAvailable) return false
         applySpeechRate()
         val id = UUID.randomUUID().toString()
@@ -151,6 +226,7 @@ class Speaker(
     }
 
     fun stop() {
+        neural?.stop()
         tts.stop()
         GadgetState.setSpeaking(false)
         current = ""
@@ -160,6 +236,7 @@ class Speaker(
     }
 
     fun shutdown() {
+        neural?.release()
         tts.shutdown()
     }
 }

@@ -174,6 +174,12 @@ interface UiActions {
     fun applyTtsVoice()
     /** Speak the fixed sample with the saved voice and rate; null = speaking, else why not. */
     fun testSpeak(): String?
+    /** True when the selected built-in voice's model pack is downloaded. */
+    fun builtinModelPresent(): Boolean
+    /** True when the system TTS engine can speak Japanese. */
+    fun systemJapaneseAvailable(): Boolean
+    /** Download the selected built-in voice's model; null on success, else what went wrong. Progress is 0..100. */
+    suspend fun downloadBuiltinModel(onProgress: (Int) -> Unit): String?
     /** Reset all Setup preferences to defaults (pairing and token untouched), then restart the app. */
     fun resetSettings(onResult: (String) -> Unit)
     /** The full backup bundle as JSON text, for the file export in Setup; null when the service is down. */
