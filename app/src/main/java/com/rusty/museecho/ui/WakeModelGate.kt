@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.rusty.museecho.gadget.DownloadControl
 import com.rusty.museecho.gadget.Prefs
 import com.rusty.museecho.gadget.WakeModel
 import kotlinx.coroutines.launch
@@ -31,6 +32,7 @@ fun WakeModelGate(actions: UiActions) {
     val prefs = remember { Prefs(ctx) }
     var show by remember { mutableStateOf(!prefs.wakeModelOffered && !WakeModel.present(ctx)) }
     var progress by remember { mutableStateOf<Int?>(null) }
+    var control by remember { mutableStateOf<DownloadControl?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     if (!show) return
@@ -63,9 +65,12 @@ fun WakeModelGate(actions: UiActions) {
                 onClick = {
                     error = null
                     progress = 0
+                    val c = DownloadControl()
+                    control = c
                     scope.launch {
-                        val problem = actions.downloadWakeModel { p -> progress = p }
+                        val problem = actions.downloadWakeModel(c) { p -> progress = p }
                         progress = null
+                        control = null
                         if (problem == null) {
                             dismiss()
                         } else {
@@ -76,7 +81,12 @@ fun WakeModelGate(actions: UiActions) {
             ) { Text("ダウンロード") }
         },
         dismissButton = {
-            TextButton(enabled = progress == null, onClick = { dismiss() }) { Text("あとで") }
+            if (progress != null) {
+                // While downloading, the second button cancels the transfer.
+                TextButton(onClick = { control?.cancel() }) { Text("中止") }
+            } else {
+                TextButton(onClick = { dismiss() }) { Text("あとで") }
+            }
         },
     )
 }

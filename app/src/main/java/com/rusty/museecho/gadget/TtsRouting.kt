@@ -42,4 +42,17 @@ object TtsRouting {
         TtsEngineChoice.SYSTEM -> if (systemReady) TtsRoute.SYSTEM else TtsRoute.NONE
         TtsEngineChoice.BUILTIN -> if (builtinReady) TtsRoute.BUILTIN else TtsRoute.NONE
     }
+
+    /**
+     * True when no Japanese voice exists on the device at all: the system
+     * engine can't speak Japanese and no built-in voice pack is downloaded.
+     * In AUTO that is exactly the [TtsRoute.NONE] case (replies stay
+     * captions-only), so Setup's 動作 section warns from this same pair of
+     * facts and the warning can't drift away from the routing behaviour.
+     * [builtinPresent] is the on-disk pack check ([TtsModel.present]); a
+     * pack that is present but fails to load is a different problem and
+     * doesn't belong in this warning.
+     */
+    fun captionsOnly(systemJapanese: Boolean, builtinPresent: Boolean): Boolean =
+        !systemJapanese && !builtinPresent
 }

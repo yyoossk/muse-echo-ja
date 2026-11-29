@@ -39,40 +39,51 @@ object WakeModel {
     /**
      * Download and install the model. [onProgress] gets 0..100 while the zip
      * downloads (extraction afterwards is quick and unreported). Returns null
-     * on success, else a Japanese error message.
+     * on success, else a Japanese error message. [control] cancels: the HTTP
+     * call is cancelled (the socket closes mid-transfer), the partial zip is
+     * deleted, any already-installed model is left untouched, and the result
+     * is [DownloadControl.CANCELLED_MESSAGE].
      */
-    suspend fun download(context: Context, onProgress: (Int) -> Unit): String? = withContext(Dispatchers.IO) {
+    suspend fun download(context: Context, control: DownloadControl, onProgress: (Int) -> Unit): String? = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val zipFile = File(appCtx.cacheDir, "vosk-model-ja.zip")
         try {
             val req = Request.Builder().url(ZIP_URL)
                 .header("User-Agent", "MuseEcho-JA (wake-word model download)")
                 .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext "ダウンロードに失敗しました（HTTP ${resp.code}）"
-                val body = resp.body ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
-                val total = body.contentLength()
-                body.byteStream().use { input ->
-                    zipFile.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        var done = 0L
-                        var lastPct = -1
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            done += n
-                            if (total > 0) {
-                                val pct = (done * 100 / total).toInt()
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
+            val call = http.newCall(req)
+            control.attach(call)
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext "ダウンロードに失敗しました（HTTP ${resp.code}）"
+                    val body = resp.body ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
+                    val total = body.contentLength()
+                    body.byteStream().use { input ->
+                        zipFile.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var done = 0L
+                            var lastPct = -1
+                            while (true) {
+                                if (control.isCancelled) throw DownloadCancelledException()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                done += n
+                                if (total > 0) {
+                                    val pct = (done * 100 / total).toInt()
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        onProgress(pct)
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            } finally {
+                control.detach(call)
             }
+            if (control.isCancelled) throw DownloadCancelledException()
             if (zipFile.length() == 0L) return@withContext "ダウンロードに失敗しました（ファイルが空でした）"
 
             val modelDir = dir(appCtx)
@@ -82,6 +93,7 @@ object WakeModel {
             try {
                 ZipInputStream(zipFile.inputStream().buffered()).use { zip ->
                     while (true) {
+                        if (control.isCancelled) throw DownloadCancelledException()
                         val entry = zip.nextEntry ?: break
                         val name = entry.name
                         if (!name.startsWith(TOP_PREFIX)) continue
@@ -115,8 +127,12 @@ object WakeModel {
             if (!present(appCtx)) return@withContext "モデルを置けませんでした"
             GadgetState.log("ウェイクワードの音声モデルをダウンロードしました")
             null
+        } catch (e: DownloadCancelledException) {
+            DownloadControl.CANCELLED_MESSAGE
         } catch (e: Exception) {
-            "ダウンロードに失敗しました： ${e.message ?: "通信エラー"}"
+            // OkHttp reports a cancelled call as an IOException; the flag says which it was.
+            if (control.isCancelled) DownloadControl.CANCELLED_MESSAGE
+            else "ダウンロードに失敗しました： ${e.message ?: "通信エラー"}"
         } finally {
             zipFile.delete()
         }

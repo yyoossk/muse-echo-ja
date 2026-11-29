@@ -335,6 +335,8 @@ class GadgetService : Service() {
             if (litSince > 0 && System.currentTimeMillis() - litSince >= 120_000) morningStartsEarly()
             val quiet = QuietHours.isQuiet(prefs)
             reconcileQuietDim(prefs, quiet)
+            // Scheduled settings export to the folder picked in Setup; a no-op unless due.
+            com.rusty.museecho.integrations.AutoExport.runIfDue(this)
             if (quiet != GadgetState.quiet.value) {
                 GadgetState.setQuiet(quiet)
                 GadgetState.log(if (quiet) "おやすみ時間を開始しました" else "おやすみ時間を終了しました")
@@ -2719,6 +2721,30 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("wake_model_offered", false)
         set(v) = prefs.edit().putBoolean("wake_model_offered", v).apply()
 
+    /** Folder (SAF tree URI) the scheduled export writes to; blank = not chosen. */
+    var autoExportTreeUri: String
+        get() = prefs.getString("auto_export_tree_uri", null) ?: ""
+        set(v) = prefs.edit().putString("auto_export_tree_uri", v).apply()
+
+    /** How often the scheduled export runs: なし / 毎日 / 毎週. */
+    var autoExportFreq: com.rusty.museecho.integrations.AutoExportFreq
+        get() = com.rusty.museecho.integrations.AutoExportFreq.fromName(prefs.getString("auto_export_freq", null))
+        set(v) = prefs.edit().putString("auto_export_freq", v.name).apply()
+
+    /** When the scheduled export last succeeded (epoch ms; 0 = never). */
+    var autoExportLastMs: Long
+        get() = prefs.getLong("auto_export_last_ms", 0L)
+        set(v) = prefs.edit().putLong("auto_export_last_ms", v).apply()
+
+    /**
+     * When the scheduled export last tried (epoch ms; 0 = never). Failed
+     * tries count too, so a broken folder isn't retried — and logged —
+     * on every watchdog tick.
+     */
+    var autoExportLastTryMs: Long
+        get() = prefs.getLong("auto_export_last_try_ms", 0L)
+        set(v) = prefs.edit().putLong("auto_export_last_try_ms", v).apply()
+
     /**
      * Back to factory defaults: remove every key this class manages, so each
      * getter falls back to its built-in default. Only Prefs keys go — the
@@ -2737,7 +2763,9 @@ class Prefs(context: Context) {
     companion object {
         /** Every SharedPreferences key owned by [Prefs] (see [resetToDefaults]). */
         private val RESET_KEYS = listOf(
-            "ambience", "announced_alerts", "auto_brightness", "background", "bedtime_hint",
+            "ambience", "announced_alerts", "auto_brightness", "auto_export_freq",
+            "auto_export_last_ms", "auto_export_last_try_ms", "auto_export_tree_uri",
+            "background", "bedtime_hint",
             "blob_birthday", "blob_energy", "blob_friend", "blob_name", "blob_room", "blob_sounds",
             "caption_size", "clock_face", "come_to_front", "daily_thing", "daily_thing_json",
             "day_night_look", "desktop_colors", "desktop_updated_ms", "diary", "dismissed_alerts",

@@ -72,6 +72,17 @@ class TtsRoutingTest {
     }
 
     @Test
+    fun captionsOnlyNeedsBothVoicesMissing() {
+        // A Japanese system voice alone is enough to speak.
+        assertEquals(false, TtsRouting.captionsOnly(systemJapanese = true, builtinPresent = false))
+        assertEquals(false, TtsRouting.captionsOnly(systemJapanese = true, builtinPresent = true))
+        // A downloaded built-in pack alone is enough too.
+        assertEquals(false, TtsRouting.captionsOnly(systemJapanese = false, builtinPresent = true))
+        // Neither: replies stay captions only (the Setup warning's condition).
+        assertEquals(true, TtsRouting.captionsOnly(systemJapanese = false, builtinPresent = false))
+    }
+
+    @Test
     fun namesRoundTripAndDefault() {
         assertEquals(TtsEngineChoice.BUILTIN, TtsEngineChoice.fromName("BUILTIN"))
         assertEquals(TtsEngineChoice.SYSTEM, TtsEngineChoice.fromName("SYSTEM"))

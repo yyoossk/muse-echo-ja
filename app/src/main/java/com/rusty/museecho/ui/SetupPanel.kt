@@ -52,12 +52,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rusty.museecho.BuildConfig
 import com.rusty.museecho.gadget.BlePairing
+import com.rusty.museecho.gadget.DownloadControl
 import com.rusty.museecho.gadget.ErrorLog
 import com.rusty.museecho.gadget.GadgetState
 import com.rusty.museecho.gadget.Link
 import com.rusty.museecho.gadget.BuiltinVoice
 import com.rusty.museecho.gadget.Prefs
 import com.rusty.museecho.gadget.TtsEngineChoice
+import com.rusty.museecho.gadget.TtsRouting
+import com.rusty.museecho.integrations.AutoExport
+import com.rusty.museecho.integrations.AutoExportFreq
 import com.rusty.museecho.update.GithubCheck
 import com.rusty.museecho.update.GithubRelease
 import com.rusty.museecho.update.GithubUpdater
@@ -410,23 +414,28 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 Body("モデル：${if (wakeModel) "あり" else "なし"}", if (wakeModel) Palette.teal else Palette.coral)
                 var modelProgress by remember { mutableStateOf<Int?>(null) }
                 var modelMessage by remember { mutableStateOf<String?>(null) }
+                var modelControl by remember { mutableStateOf<DownloadControl?>(null) }
                 if (modelProgress != null) {
                     LinearProgressIndicator(
                         progress = { (modelProgress ?: 0) / 100f },
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     )
                     Body("ダウンロード中… ${modelProgress}%", Palette.muted)
+                    OutlinedButton(onClick = { modelControl?.cancel() }) { Text("ダウンロードを中止") }
                 } else {
                     OutlinedButton(onClick = {
                         modelMessage = null
                         modelProgress = 0
+                        val control = DownloadControl()
+                        modelControl = control
                         val replacing = wakeModel
                         uiScope.launch {
                             // WakeModel.download always installs fresh, so the
                             // same path serves the first download and a forced
                             // re-download over a present (maybe broken) model.
-                            val problem = actions.downloadWakeModel { p -> modelProgress = p }
+                            val problem = actions.downloadWakeModel(control) { p -> modelProgress = p }
                             modelProgress = null
+                            modelControl = null
                             if (problem == null) {
                                 wakeModel = true
                                 modelMessage = if (replacing) "モデルを入れ直しました。ウェイクワードが使えます。"
@@ -495,9 +504,20 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     prefs.ttsEngine = ttsEngine
                 }
                 Body("自動は、日本語のシステム音声があるときはそれを使い、無いときは内蔵の声で読み上げます。内蔵の声は、端末に日本語の音声が無くても読み上げられます。", Palette.muted)
-                if (ttsEngine != TtsEngineChoice.SYSTEM) {
+                var builtinModel by remember { mutableStateOf(actions.builtinModelPresent()) }
+                // No Japanese voice anywhere (the system engine has none and
+                // no built-in model is downloaded): replies stay captions
+                // only. Warn here, and keep the model UI below visible even
+                // when the engine choice is システム, so the way out is on
+                // this same screen. The condition is TtsRouting's, the same
+                // facts the routing itself decides from.
+                val noJapaneseVoice = TtsRouting.captionsOnly(actions.systemJapaneseAvailable(), builtinModel)
+                if (noJapaneseVoice) {
+                    Body("この端末には日本語の読み上げ音声がありません。このままでは Muse の返事は字幕だけで、声は出ません。", Palette.coral)
+                    Body("読み上げるには、下の「内蔵モデルをダウンロード」で内蔵の声を入れるか、端末に日本語の音声合成（TTS）アプリをインストールしてください。", Palette.muted)
+                }
+                if (ttsEngine != TtsEngineChoice.SYSTEM || noJapaneseVoice) {
                     var builtinVoice by remember { mutableStateOf(prefs.builtinVoice) }
-                    var builtinModel by remember { mutableStateOf(actions.builtinModelPresent()) }
                     Body("内蔵の声", Palette.ink)
                     ChoiceRow(
                         options = BuiltinVoice.entries.map { it.name to it.label },
@@ -508,25 +528,27 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         builtinModel = actions.builtinModelPresent()
                     }
                     Body("内蔵モデル：${if (builtinModel) "あり" else "なし"}", if (builtinModel) Palette.teal else Palette.coral)
-                    if (!builtinModel && !actions.systemJapaneseAvailable()) {
-                        Body("この端末には日本語の読み上げ音声がありません。内蔵モデルをダウンロードすると、Muse の返事を読み上げられます。", Palette.coral)
-                    }
                     var ttsProgress by remember { mutableStateOf<Int?>(null) }
                     var ttsMessage by remember { mutableStateOf<String?>(null) }
+                    var ttsControl by remember { mutableStateOf<DownloadControl?>(null) }
                     if (ttsProgress != null) {
                         LinearProgressIndicator(
                             progress = { (ttsProgress ?: 0) / 100f },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         )
                         Body("ダウンロード中… ${ttsProgress}%", Palette.muted)
+                        OutlinedButton(onClick = { ttsControl?.cancel() }) { Text("ダウンロードを中止") }
                     } else {
                         OutlinedButton(onClick = {
                             ttsMessage = null
                             ttsProgress = 0
+                            val control = DownloadControl()
+                            ttsControl = control
                             val replacing = builtinModel
                             uiScope.launch {
-                                val problem = actions.downloadBuiltinModel { p -> ttsProgress = p }
+                                val problem = actions.downloadBuiltinModel(control) { p -> ttsProgress = p }
                                 ttsProgress = null
+                                ttsControl = null
                                 if (problem == null) {
                                     builtinModel = true
                                     ttsMessage = if (replacing) "内蔵モデルを入れ直しました。" else "内蔵モデルをダウンロードしました。"
@@ -782,6 +804,55 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     TextButton(onClick = { importLauncher.launch(arrayOf("application/json")) }) { Text("ファイルから読み込み") }
                 }
                 fileMsg?.let { Body(it, Palette.muted) }
+
+                Spacer(Modifier.height(8.dp))
+                Body("自動書き出し", Palette.ink)
+                Body("選んだフォルダへ、上のファイル書き出しと同じ内容を設定ファイルとして定期的に自動で書き出します。", Palette.muted)
+                var autoTreeUri by remember { mutableStateOf(prefs.autoExportTreeUri) }
+                var autoFreq by remember { mutableStateOf(prefs.autoExportFreq) }
+                val autoLastMs = remember { prefs.autoExportLastMs }
+                val autoTreeLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
+                ) { uri ->
+                    if (uri != null) {
+                        runCatching {
+                            context.contentResolver.takePersistableUriPermission(
+                                uri,
+                                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                            )
+                        }
+                        prefs.autoExportTreeUri = uri.toString()
+                        autoTreeUri = uri.toString()
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { autoTreeLauncher.launch(null) }) {
+                        Text(if (autoTreeUri.isBlank()) "保存先フォルダを選ぶ" else "保存先フォルダを変える")
+                    }
+                    if (autoTreeUri.isNotBlank()) {
+                        TextButton(onClick = {
+                            prefs.autoExportTreeUri = ""
+                            autoTreeUri = ""
+                        }) { Text("解除") }
+                    }
+                }
+                if (autoTreeUri.isNotBlank()) {
+                    val folderName = remember(autoTreeUri) { AutoExport.folderName(context, autoTreeUri) }
+                    Body("保存先：${folderName ?: "選択済み"}", Palette.muted)
+                }
+                Body("書き出す間隔", Palette.ink)
+                ChoiceRow(
+                    options = AutoExportFreq.entries.map { it.name to it.label },
+                    selected = autoFreq.name,
+                ) {
+                    autoFreq = AutoExportFreq.fromName(it)
+                    prefs.autoExportFreq = autoFreq
+                }
+                if (autoLastMs > 0L) {
+                    Body("前回の自動書き出し：" +
+                        SimpleDateFormat("yyyy年M月d日 H:mm", Locale.JAPANESE).format(Date(autoLastMs)), Palette.muted)
+                }
 
                 Spacer(Modifier.height(8.dp))
                 Body("設定だけを最初の状態に戻します。ペアリングとトークンはそのまま残ります。", Palette.muted)

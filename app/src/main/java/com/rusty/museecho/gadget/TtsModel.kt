@@ -92,9 +92,12 @@ object TtsModel {
      * reassemble them into one zip, verify its SHA-256, then extract.
      * [onProgress] gets 0..100 across all parts combined (extraction
      * afterwards is quick and unreported). Returns null on success, else a
-     * Japanese error message.
+     * Japanese error message. [control] cancels: the in-flight part's HTTP
+     * call is cancelled (the socket closes mid-transfer), the partial zip is
+     * deleted, any already-installed pack is left untouched, and the result
+     * is [DownloadControl.CANCELLED_MESSAGE].
      */
-    suspend fun download(context: Context, voice: BuiltinVoice, onProgress: (Int) -> Unit): String? =
+    suspend fun download(context: Context, voice: BuiltinVoice, control: DownloadControl, onProgress: (Int) -> Unit): String? =
         withContext(Dispatchers.IO) {
             val appCtx = context.applicationContext
             val zipFile = File(appCtx.cacheDir, "tts-model-${voice.dirName}.zip")
@@ -106,31 +109,40 @@ object TtsModel {
                 zipFile.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
                     for ((index, partUrl) in voice.partUrls.withIndex()) {
+                        if (control.isCancelled) throw DownloadCancelledException()
                         val req = Request.Builder().url(partUrl)
                             .header("User-Agent", "MuseEcho-JA (built-in TTS model download)")
                             .build()
-                        http.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) {
-                                return@withContext "ダウンロードに失敗しました（${index + 1} / ${voice.partUrls.size} 個目、HTTP ${resp.code}）"
-                            }
-                            val body = resp.body
-                                ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
-                            body.byteStream().use { input ->
-                                while (true) {
-                                    val n = input.read(buf)
-                                    if (n < 0) break
-                                    out.write(buf, 0, n)
-                                    done += n
-                                    val pct = (done * 100 / voice.zipBytes).toInt().coerceIn(0, 100)
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        onProgress(pct)
+                        val call = http.newCall(req)
+                        control.attach(call)
+                        try {
+                            call.execute().use { resp ->
+                                if (!resp.isSuccessful) {
+                                    return@withContext "ダウンロードに失敗しました（${index + 1} / ${voice.partUrls.size} 個目、HTTP ${resp.code}）"
+                                }
+                                val body = resp.body
+                                    ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
+                                body.byteStream().use { input ->
+                                    while (true) {
+                                        if (control.isCancelled) throw DownloadCancelledException()
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        out.write(buf, 0, n)
+                                        done += n
+                                        val pct = (done * 100 / voice.zipBytes).toInt().coerceIn(0, 100)
+                                        if (pct != lastPct) {
+                                            lastPct = pct
+                                            onProgress(pct)
+                                        }
                                     }
                                 }
                             }
+                        } finally {
+                            control.detach(call)
                         }
                     }
                 }
+                if (control.isCancelled) throw DownloadCancelledException()
                 if (zipFile.length() == 0L) return@withContext "ダウンロードに失敗しました（ファイルが空でした）"
                 if (sha256Hex(zipFile) != voice.zipSha256) {
                     return@withContext "ダウンロードしたファイルの検証に失敗しました（内容が一致しませんでした）"
@@ -143,6 +155,7 @@ object TtsModel {
                 try {
                     ZipInputStream(zipFile.inputStream().buffered()).use { zip ->
                         while (true) {
+                            if (control.isCancelled) throw DownloadCancelledException()
                             val entry = zip.nextEntry ?: break
                             val rel = entry.name
                             if (rel.isBlank() || rel.endsWith("/")) {
@@ -174,8 +187,12 @@ object TtsModel {
                 if (!present(appCtx, voice)) return@withContext "モデルを置けませんでした"
                 GadgetState.log("内蔵の読み上げモデル（${voice.label}）をダウンロードしました")
                 null
+            } catch (e: DownloadCancelledException) {
+                DownloadControl.CANCELLED_MESSAGE
             } catch (e: Exception) {
-                "ダウンロードに失敗しました： ${e.message ?: "通信エラー"}"
+                // OkHttp reports a cancelled call as an IOException; the flag says which it was.
+                if (control.isCancelled) DownloadControl.CANCELLED_MESSAGE
+                else "ダウンロードに失敗しました： ${e.message ?: "通信エラー"}"
             } finally {
                 zipFile.delete()
             }
