@@ -1,0 +1,23 @@
+/app/build/
+/app/release/
+/build/
+/captures/
+.cxx/
+.DS_Store
+.externalNativeBuild/
+.gradle/
+*.hprof
+/.idea/
+*.iml
+local.properties
+
+# Local build outputs / SDK path
+local.properties
+__pycache__/
+.kotlin/
+
+# Personal Muse SDK token
+sdk_token
+
+# Downloaded at build time (fetchSherpaOnnx)
+/app/libs/
