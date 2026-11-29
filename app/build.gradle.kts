@@ -75,7 +75,9 @@ android {
         buildConfigField("String", "WHATS_NEW", "\"" + whatsNew.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"")
         // The Echo Show 5 is 32-bit ARM; keeps Vosk's native libs for other ABIs out of the APK.
         ndk {
-            abiFilters += "armeabi-v7a"
+            // Echo Show 5 is 32-bit (armeabi-v7a); arm64-v8a is added so the
+            // same APK also installs on modern 64-bit-only phones for testing.
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
     }
 
