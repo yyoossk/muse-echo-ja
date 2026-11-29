@@ -2,6 +2,7 @@ package com.rusty.museecho.gadget
 
 import android.content.Context
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
@@ -22,13 +23,24 @@ import okhttp3.Request
 enum class BuiltinVoice(
     val label: String,
     val dirName: String,
-    val zipUrl: String,
+    /** The verified pack zip, hosted split into parts (a single 158 MB asset
+     * is too large for the release tooling); reassembled in order. */
+    val partUrls: List<String>,
+    /** SHA-256 of the reassembled zip; the download is rejected on mismatch. */
+    val zipSha256: String,
+    /** Total size of the reassembled zip, for overall progress. */
+    val zipBytes: Long,
     val sizeHint: String,
 ) {
     MELO(
         "MeloTTS",
         "melo-ja",
-        "https://github.com/yyoossk/muse-echo-ja/releases/download/tts-melo-ja-v1/tts-model-melo-ja.zip",
+        (1..4).map {
+            "https://github.com/yyoossk/muse-echo-ja/releases/download/" +
+                "tts-melo-ja-v1/tts-model-melo-ja.zip.part$it"
+        },
+        "7246bc5f57bb464429f90aad2f20bc80c687bc85aaf9f7f3955b35d211460769",
+        158_396_013L,
         "約158MB",
     );
 
@@ -60,35 +72,56 @@ object TtsModel {
         .readTimeout(300, TimeUnit.SECONDS)
         .build()
 
+    /** Lowercase hex SHA-256 of [file], streamed so the 158 MB pack never
+     * sits in memory. */
+    internal fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     /**
-     * Download and install the voice pack. [onProgress] gets 0..100 while
-     * the zip downloads (extraction afterwards is quick and unreported).
-     * Returns null on success, else a Japanese error message.
+     * Download and install the voice pack: fetch the hosted parts in order,
+     * reassemble them into one zip, verify its SHA-256, then extract.
+     * [onProgress] gets 0..100 across all parts combined (extraction
+     * afterwards is quick and unreported). Returns null on success, else a
+     * Japanese error message.
      */
     suspend fun download(context: Context, voice: BuiltinVoice, onProgress: (Int) -> Unit): String? =
         withContext(Dispatchers.IO) {
             val appCtx = context.applicationContext
             val zipFile = File(appCtx.cacheDir, "tts-model-${voice.dirName}.zip")
             try {
-                val req = Request.Builder().url(voice.zipUrl)
-                    .header("User-Agent", "MuseEcho-JA (built-in TTS model download)")
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext "ダウンロードに失敗しました（HTTP ${resp.code}）"
-                    val body = resp.body ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
-                    val total = body.contentLength()
-                    body.byteStream().use { input ->
-                        zipFile.outputStream().use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            var done = 0L
-                            var lastPct = -1
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                done += n
-                                if (total > 0) {
-                                    val pct = (done * 100 / total).toInt()
+                // The pack is hosted split into parts; append them in order
+                // and report progress against the known total size.
+                var done = 0L
+                var lastPct = -1
+                zipFile.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    for ((index, partUrl) in voice.partUrls.withIndex()) {
+                        val req = Request.Builder().url(partUrl)
+                            .header("User-Agent", "MuseEcho-JA (built-in TTS model download)")
+                            .build()
+                        http.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                return@withContext "ダウンロードに失敗しました（${index + 1} / ${voice.partUrls.size} 個目、HTTP ${resp.code}）"
+                            }
+                            val body = resp.body
+                                ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
+                            body.byteStream().use { input ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    done += n
+                                    val pct = (done * 100 / voice.zipBytes).toInt().coerceIn(0, 100)
                                     if (pct != lastPct) {
                                         lastPct = pct
                                         onProgress(pct)
@@ -99,6 +132,9 @@ object TtsModel {
                     }
                 }
                 if (zipFile.length() == 0L) return@withContext "ダウンロードに失敗しました（ファイルが空でした）"
+                if (sha256Hex(zipFile) != voice.zipSha256) {
+                    return@withContext "ダウンロードしたファイルの検証に失敗しました（内容が一致しませんでした）"
+                }
 
                 val modelDir = dir(appCtx, voice)
                 val parent = modelDir.parentFile ?: return@withContext "モデルの置き場所が分かりませんでした"

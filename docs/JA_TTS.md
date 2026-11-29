@@ -10,7 +10,7 @@
   - **内蔵**: sherpa-onnx による内蔵音声のみ。LineageOS の Echo Show 5 のように日本語 TTS エンジンが無い端末でも声が出る。
 - **内蔵音声は MeloTTS 日本語。** sherpa-onnx 1.13.8 を復元し、`NeuralVoice` が MeloTTS を駆動する。モデルは APK に同梱せず、ウェイクワードモデルと同じ方式で必要時にダウンロードする（`TtsModel`）。
   - モデルパック: `tts-model-melo-ja.zip`（158,396,013 バイト、SHA-256 `7246bc5f57bb464429f90aad2f20bc80c687bc85aaf9f7f3955b35d211460769`）。
-  - 配布元 URL: `https://github.com/yyoossk/muse-echo-ja/releases/download/tts-melo-ja-v1/tts-model-melo-ja.zip`
+  - 配布方法: 158MB の単一ファイルはリリース添付の上限に当たるため、45MB ごとに4分割してリリース `tts-melo-ja-v1` に置く（`tts-model-melo-ja.zip.part1` 〜 `.part4`）。アプリは順にダウンロードして連結し、SHA-256 が上記の値と一致したときだけ展開する（不一致なら削除してエラー表示）。配布元 URL: `https://github.com/yyoossk/muse-echo-ja/releases/download/tts-melo-ja-v1/tts-model-melo-ja.zip.part1` 〜 `.part4`
   - 出所: HuggingFace `MiaoMint/MeloTTS-ONNX` の `onnx_exports/ja/`（MeloTTS 本体は MIT）。sherpa-onnx 1.13.8 で読めるよう、model.onnx の埋め込みメタデータ `jieba` を 0→1 に変更（lexicon / tokens は原版のまま）。VM 上で実際に合成し、Vosk 聞き取りで内容語の一致を確認済み（テスト文 4.96 秒、RTF 0.70）。
   - 速度設定（`Prefs.ttsRate`）は内蔵経路でも合成速度に反映される。字幕と発話状態の扱いはシステム経路と同じ。
 - **Piper 日本語音声は採用しなかった（検証不合格）。** 公式の日本語 Piper 音声（ja_JP-hi_fi_captain-medium、これ1つだけ）は OpenJTalk のフルコンテキストラベル由来の音素列で学習されており、sherpa-onnx の espeak-ng フロントエンド（日本語は漢字カバレッジなし）では再現できない。実際に合成すると音は出るが内容が崩壊し、Vosk 聞き取りで意味不明な文字列になった。「動かない選択肢は出さない」ため、設定の選択肢にも入れていない。
