@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -123,7 +125,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     SectionTitle("Muse")
                     Body("ペアリング済み ✓  ${if (link == Link.CONNECTED) "$museName に接続しました。" else linkDetail.ifEmpty { "接続中…" }}", Palette.teal)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = actions::reconnect) { Text("再接続") }
                         if (confirmUnpair) {
                             Button(onClick = { actions.unpair(); confirmUnpair = false }) { Text("本当に解除する") }
@@ -190,7 +192,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                             "（プロジェクトの tools/pair-via-linux.sh）。", Palette.muted)
                     }
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (ble == BlePairing.ADVERTISING || ble == BlePairing.CONNECTED) {
                             OutlinedButton(onClick = actions::cancelPair) { Text("ペアリングを止める") }
                         } else if (bleOk) {
@@ -557,7 +559,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 var nameField by remember(currentName) { mutableStateOf(currentName) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = nameField, onValueChange = { nameField = it.take(16) }, singleLine = true,
-                        label = { Text(if (currentName.isBlank()) "ブロブの名前" else "名前") }, modifier = Modifier.width(220.dp))
+                        label = { Text(if (currentName.isBlank()) "ブロブの名前" else "名前") }, modifier = Modifier.weight(1f, fill = false).widthIn(max = 220.dp))
                     Spacer(Modifier.width(8.dp))
                     TextButton(onClick = {
                         prefs.blobName = nameField
@@ -644,10 +646,10 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 Body("ウェイクワードなし、読み上げなし、画面は暗く、タイマーの音は小さく。アラームは鳴ります。", Palette.muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(value = quietStart, onValueChange = { quietStart = it.take(5) }, singleLine = true,
-                        label = { Text("開始") }, modifier = Modifier.width(100.dp))
+                        label = { Text("開始") }, modifier = Modifier.weight(1f, fill = false).widthIn(max = 100.dp))
                     Spacer(Modifier.width(8.dp))
                     OutlinedTextField(value = quietEnd, onValueChange = { quietEnd = it.take(5) }, singleLine = true,
-                        label = { Text("終了") }, modifier = Modifier.width(100.dp))
+                        label = { Text("終了") }, modifier = Modifier.weight(1f, fill = false).widthIn(max = 100.dp))
                     Spacer(Modifier.width(8.dp))
                     TextButton(onClick = {
                         val s1 = com.rusty.museecho.gadget.QuietHours.parse(quietStart)
@@ -694,7 +696,15 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
 /** A row of mutually exclusive options, like a segmented control. */
 @Composable
 private fun ChoiceRow(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
-    Row(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    // FlowRow, not a plain Row: in a Row, a chip that no longer fits in the
+    // settings column is measured with only the leftover width, which squeezes
+    // its label into a one-character-wide vertical strip at the log panel's
+    // edge. FlowRow wraps whole chips to the next line instead.
+    FlowRow(
+        Modifier.padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         options.forEach { (key, label) ->
             val on = key == selected
             Text(
