@@ -140,6 +140,17 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         Body("gadgets.muse.ai → Account → SDK tokens で取得して、ここに貼ってください。" +
                             "または: adb push sdk_token /sdcard/Android/data/com.rusty.museecho/files/ してアプリを再起動。")
                     }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse("https://gadgets.muse.ai"))
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    }) { Text("トークンの取得ページを開く（gadgets.muse.ai）") }
+                    Body("開いたページで Account → SDK tokens を選ぶと、トークンを発行してコピーできます。コピーしたら、この画面に戻って下の欄に貼ってください。", Palette.muted)
+                    Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = token, onValueChange = { token = it; tokenMessage = null },

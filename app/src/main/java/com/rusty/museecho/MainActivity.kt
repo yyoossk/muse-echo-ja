@@ -17,6 +17,7 @@ import com.rusty.museecho.gadget.GadgetService
 import com.rusty.museecho.gadget.GadgetState
 import com.rusty.museecho.gadget.Screen
 import com.rusty.museecho.gadget.Talk
+import com.rusty.museecho.protocol.Store
 import com.rusty.museecho.ui.MuseEchoApp
 import com.rusty.museecho.ui.UiActions
 import kotlinx.coroutines.Job
@@ -39,9 +40,24 @@ class MainActivity : ComponentActivity() {
         pendingTalk = false
     }
 
+    /**
+     * First-launch runtime permissions: Bluetooth (pairing), microphone
+     * (voice) and notifications. The Echo got these granted over adb; a phone
+     * install has to ask, and until now nothing did — so the gadget service's
+     * foreground start was refused and even saving the SDK token failed with
+     * "service not started". Whatever the user answers, (re)start the service
+     * afterwards: once the permissions exist, its foreground start can
+     * succeed, and a service that is already running retries going foreground
+     * from onStartCommand.
+     */
+    private val startupPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        startGadgetService()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        GadgetService.start(this)
+        requestStartupPermissions()
+        startGadgetService()
         autoLaunched = intent?.getBooleanExtra(EXTRA_AUTO, false) == true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
@@ -250,6 +266,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun startGadgetService() {
+        runCatching { GadgetService.start(this) }
+            .onFailure { GadgetState.log("サービスを開始できませんでした: ${it.message}") }
+    }
+
+    /** Runtime permissions the gadget still needs; empty when all are granted. */
+    private fun missingStartupPermissions(): Array<String> {
+        val wanted = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            wanted += Manifest.permission.BLUETOOTH_SCAN
+            wanted += Manifest.permission.BLUETOOTH_ADVERTISE
+            wanted += Manifest.permission.BLUETOOTH_CONNECT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            wanted += Manifest.permission.POST_NOTIFICATIONS
+        }
+        return wanted.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }.toTypedArray()
+    }
+
+    private fun requestStartupPermissions() {
+        val missing = missingStartupPermissions()
+        if (missing.isNotEmpty()) runCatching { startupPermissions.launch(missing) }
+    }
+
     private fun startTalking() {
         GadgetService.instance?.startTalking()
     }
@@ -297,10 +339,22 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun saveToken(token: String): String? =
-            GadgetService.instance?.saveSdkToken(token) ?: "ガジェットサービスがまだ起動していません"
+            GadgetService.instance?.saveSdkToken(token) ?: runCatching {
+                // The service isn't up (its foreground start may still be
+                // waiting on the permissions asked for at launch): write the
+                // token file directly and kick the service — it reads the
+                // file when it starts.
+                Store(filesDir).saveSdkToken(token)
+                startGadgetService()
+                null
+            }.getOrElse { it.message ?: "ガジェットサービスがまだ起動していません" }
 
-        override fun hasToken(): Boolean = GadgetService.instance?.hasSdkToken() == true
-        override fun isPaired(): Boolean = GadgetService.instance?.isPaired() == true
+        // Token / pairing state lives in files the service reads from the
+        // same dir, so it can be answered even before the service is up.
+        override fun hasToken(): Boolean = GadgetService.instance?.hasSdkToken()
+            ?: runCatching { Store(filesDir).sdkToken() != null }.getOrDefault(false)
+        override fun isPaired(): Boolean = GadgetService.instance?.isPaired()
+            ?: runCatching { Store(filesDir).loadPairing() != null }.getOrDefault(false)
         override fun bleName(): String = GadgetService.instance?.identity()?.bleName ?: "MuseGadget…"
         override fun nodeId(): String = GadgetService.instance?.identity()?.nodeId ?: ""
         override fun dismissRinging() {

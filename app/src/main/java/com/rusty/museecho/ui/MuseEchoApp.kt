@@ -249,7 +249,10 @@ fun MuseEchoApp(actions: UiActions) {
                 }
             }
         }
-        var showSetup by remember { mutableStateOf(false) }
+        // Not set up yet (no SDK token saved, or never paired): start with
+        // the setup panel open, so pairing is the first thing the user can
+        // do. Once paired, launches go straight to the home screen as usual.
+        var showSetup by remember { mutableStateOf(!actions.hasToken() || !actions.isPaired()) }
         var showKeyboard by remember { mutableStateOf(false) }
         var showHistory by remember { mutableStateOf(false) }
         val micOff by GadgetState.micOff.collectAsState()

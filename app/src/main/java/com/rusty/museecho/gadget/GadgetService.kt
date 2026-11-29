@@ -263,6 +263,10 @@ class GadgetService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A (re)start after the launch-time permission request lands here:
+        // if the foreground start was refused at onCreate time, retry it now
+        // that the permissions may have been granted.
+        if (!foregroundStarted) startInForeground()
         when (intent?.action) {
             ACTION_PAIR -> startPairing()
             ACTION_STOP_PAIR -> stopPairing("ペアリングをキャンセルしました")
@@ -2079,19 +2083,38 @@ class GadgetService : Service() {
 
     // -- Notification ---------------------------------------------------------------
 
+    /** True once startForeground has succeeded; retried from onStartCommand until then. */
+    @Volatile
+    private var foregroundStarted = false
+
     private fun startInForeground() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Muse 接続", NotificationManager.IMPORTANCE_LOW))
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // The microphone type keeps wake-word listening and voice notes
-            // allowed while another app is in front.
-            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && micAllowed()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            startForeground(NOTIFICATION_ID, notification, type)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        // The typed start enforces the Bluetooth / microphone runtime
+        // permissions (API 34+). Without them it throws SecurityException —
+        // on a fresh phone install that killed the service before it could
+        // even save the SDK token. Degrade step by step instead of dying,
+        // and let onStartCommand retry the full typed start once
+        // MainActivity has asked for the permissions.
+        val typed = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // The microphone type keeps wake-word listening and voice notes
+                // allowed while another app is in front.
+                var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && micAllowed()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                startForeground(NOTIFICATION_ID, notification, type)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
         }
+        val started = typed.isSuccess || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && runCatching {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        }.isSuccess) || runCatching {
+            startForeground(NOTIFICATION_ID, notification)
+        }.isSuccess
+        if (started) foregroundStarted = true
+        else GadgetState.log("foreground start failed: ${typed.exceptionOrNull()?.message}")
     }
 
     private fun updateNotification() {
