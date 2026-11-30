@@ -605,6 +605,9 @@ class Chores(
             put("day_night_look", p.dayNightLook)
             put("ambience", p.ambience)
             put("ui_sounds", p.uiSounds)
+            put("thinking_cue", p.thinkingCue)
+            put("error_cue", p.errorCue)
+            put("pairing_cue", p.pairingCue)
             put("weather_accents", p.weatherAccents)
             put("guest_wifi_ssid", p.guestWifiSsid)
             // Never the password itself: just whether there is one (the page leaves the box empty).

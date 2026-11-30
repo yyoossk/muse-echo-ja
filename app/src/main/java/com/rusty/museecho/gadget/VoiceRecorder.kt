@@ -12,8 +12,11 @@ import kotlin.concurrent.thread
 /**
  * Records a voice note: 16 kHz mono 16-bit PCM, wrapped as WAV, the same
  * format the ESP32 boards upload. Capped at [MAX_SECONDS].
+ *
+ * [onLevel] hears every buffer's level (0..1) as it is read, for the
+ * home screen's mic waveform; it adds no capture of its own.
  */
-class VoiceRecorder {
+class VoiceRecorder(private val onLevel: (Float) -> Unit = {}) {
     @Volatile
     private var recording = false
     private var worker: Thread? = null
@@ -78,6 +81,7 @@ class VoiceRecorder {
                         peak = maxOf(peak, kotlin.math.abs(buf[i].toInt()))
                     }
                     level = peak / 32768f
+                    onLevel(level)
                     if (endOnSilence) {
                         val now = System.currentTimeMillis()
                         var sum = 0.0

@@ -39,6 +39,8 @@ class WakeWord(
     private val onLoud: () -> Unit = {},
     /** The TV or music is playing: other voices about, so it needs to be surer. */
     private val noisy: () -> Boolean = { false },
+    /** Every buffer's RMS level, for the home screen's mic waveform. */
+    private val onLevel: (Double) -> Unit = {},
 ) {
     @Volatile
     private var running = false
@@ -166,6 +168,7 @@ class WakeWord(
                 if (n == 0) continue
                 val now = System.currentTimeMillis()
                 val level = rms(chunk, n)
+                onLevel(level)
                 if (level > maxOf(LOUD_RMS, noiseFloor * 12)) onLoud()
                 // Track the floor: fall fast toward quiet, rise slowly with steady noise (a fan, a TV).
                 noiseFloor = if (level < noiseFloor) noiseFloor * 0.7 + level * 0.3 else noiseFloor * 0.995 + level * 0.005

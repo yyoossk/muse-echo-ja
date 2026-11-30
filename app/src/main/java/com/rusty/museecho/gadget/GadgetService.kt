@@ -68,12 +68,15 @@ class GadgetService : Service() {
         private set
     lateinit var roku: com.rusty.museecho.integrations.Roku
         private set
-    private val recorder = VoiceRecorder()
+    private val recorder = VoiceRecorder { level -> GadgetState.pushMicLevel(level) }
     private val imageHttp = okhttp3.OkHttpClient.Builder().callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build()
     lateinit var errors: ErrorLog
         private set
     /** Throttles the error cue sound (see [ErrorCue]). */
     private val errorCue = ErrorCue()
+
+    /** One thinking cue per wait, however many paths ask (see [ThinkingCueGate]). */
+    private val thinkingCueGate = ThinkingCueGate()
     lateinit var notes: com.rusty.museecho.integrations.Notes
         private set
     lateinit var history: com.rusty.museecho.integrations.History
@@ -115,13 +118,13 @@ class GadgetService : Service() {
         // Error entries carry what the user was just doing (screen / last
         // action), so a reported failure can be placed, not just read.
         ErrorLog.contextProvider = { GadgetState.contextDescription() }
-        // A recorded error also makes a small sound (a UI sound: the
-        // UI-sounds setting and quiet hours decide, and ErrorCue keeps a
-        // burst of errors to one cue a minute).
+        // A recorded error also makes a small sound (its own setting —
+        // on by default, unlike UI sounds — and quiet hours decide, and
+        // ErrorCue keeps a burst of errors to one cue a minute).
         ErrorLog.onAdded = {
             runCatching {
                 val prefs = Prefs(this)
-                if (errorCue.shouldPlay(System.currentTimeMillis(), prefs.uiSounds, QuietHours.isQuiet(prefs))) {
+                if (errorCue.shouldPlay(System.currentTimeMillis(), prefs.errorCue, QuietHours.isQuiet(prefs))) {
                     errorChime()
                 }
             }
@@ -293,18 +296,18 @@ class GadgetService : Service() {
             strict = { GadgetState.speaking.value },
             onLoud = ::onLoudNoise,
             noisy = { GadgetState.tvPlaying.value || GadgetState.nowPlaying.value != null || GadgetState.laptopStatus.value?.playing == true },
+            onLevel = { rms -> GadgetState.pushMicLevel(MicWaveform.normalizeRms(rms)) },
         )
         applyWakeWord()
         checkModelsAtStartup()
-        // A small cue while Muse is thinking (after listening, before the
-        // reply starts): a UI sound, so the UI-sounds setting and quiet
-        // hours decide whether it plays.
+        // A small cue while Muse is thinking (after listening, before
+        // the reply starts). It is fired directly where the talk state
+        // enters WAITING (see enterWaiting) so a brief wait can't be
+        // conflated away; this collector is the backstop, and the gate
+        // keeps the two paths to one cue per wait.
         scope.launch {
             GadgetState.talk.collect { talk ->
-                val prefs = Prefs(this@GadgetService)
-                if (talk == Talk.WAITING && ThinkingCue.shouldPlay(prefs.uiSounds, QuietHours.isQuiet(prefs))) {
-                    thinkingChime()
-                }
+                if (talk == Talk.WAITING) maybeThinkingCue() else thinkingCueGate.reset()
             }
         }
         scope.launch {
@@ -989,7 +992,7 @@ class GadgetService : Service() {
     private suspend fun offlineTurn(text: String?, wav: ByteArray?) {
         GadgetState.setReplySource("オフライン")
         val heard = text?.takeIf { it.isNotBlank() } ?: wav?.let {
-            GadgetState.setTalk(Talk.WAITING)
+            enterWaiting()
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 runCatching { wakeWord.transcribe(it.copyOfRange(44, it.size)) }.getOrDefault("")
             }
@@ -1036,7 +1039,7 @@ class GadgetService : Service() {
                         heardText = heard
                         GadgetState.setHeard(heard)
                     }
-                    GadgetState.setTalk(if (partial == null || partial.text.isEmpty()) Talk.WAITING else Talk.REPLIED)
+                    if (partial == null || partial.text.isEmpty()) enterWaiting() else GadgetState.setTalk(Talk.REPLIED)
                     partial?.let { GadgetState.setReply(it.text) }
                 }
                 if (reply != null) {
@@ -1171,14 +1174,34 @@ class GadgetService : Service() {
         return "警報" + (title?.let { ": ${it.take(80)}" } ?: "")
     }
 
-    /** The "thinking" cue (see [ThinkingCue]): a short, soft beep while Muse composes a reply. */
+    /**
+     * Enter the WAITING talk state, sounding the thinking cue on the way
+     * in. Firing here — at the moment the state is set, not only from a
+     * StateFlow collector — means a wait too brief for the collector to
+     * observe still gets its cue.
+     */
+    private fun enterWaiting() {
+        if (GadgetState.talk.value != Talk.WAITING) maybeThinkingCue()
+        GadgetState.setTalk(Talk.WAITING)
+    }
+
+    /** Play the thinking cue, at most once per wait (see [ThinkingCueGate]). */
+    private fun maybeThinkingCue() {
+        if (!thinkingCueGate.tryFire()) return
+        val prefs = Prefs(this)
+        if (ThinkingCue.shouldPlay(prefs.thinkingCue, QuietHours.isQuiet(prefs))) {
+            thinkingChime()
+        }
+    }
+
+    /** The "thinking" cue (see [ThinkingCue]): a short beep while Muse composes a reply, at the pairing chime's level so it is clearly audible. */
     private fun thinkingChime() {
         val beep = android.media.ToneGenerator(
-            android.media.AudioManager.STREAM_NOTIFICATION, 30,
+            android.media.AudioManager.STREAM_NOTIFICATION, 50,
         )
-        beep.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 150)
+        beep.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 200)
         scope.launch {
-            delay(450)
+            delay(500)
             beep.release()
         }
     }
@@ -1520,6 +1543,9 @@ class GadgetService : Service() {
         bool("day_night_look")?.let { v -> p.dayNightLook = v; GadgetState.setLooks(p); done += "day_night_look" }
         bool("ambience")?.let { v -> p.ambience = v; GadgetState.setLooks(p); done += "ambience" }
         bool("ui_sounds")?.let { v -> p.uiSounds = v; done += "ui_sounds" }
+        bool("thinking_cue")?.let { v -> p.thinkingCue = v; done += "thinking_cue" }
+        bool("error_cue")?.let { v -> p.errorCue = v; done += "error_cue" }
+        bool("pairing_cue")?.let { v -> p.pairingCue = v; done += "pairing_cue" }
         str("guest_wifi_ssid")?.let { v -> p.guestWifiSsid = v; GadgetState.setGuestWifi(p.guestWifiSsid.isNotBlank()); done += "guest_wifi_ssid" }
         str("guest_wifi_pass")?.takeIf { it.isNotEmpty() }?.let { v -> p.guestWifiPass = v; done += "guest_wifi_pass" }
         str("guest_wifi_sec")?.takeIf { it in setOf("WPA", "WEP", "nopass") }?.let { v -> p.guestWifiSec = v; done += "guest_wifi_sec" }
@@ -2588,9 +2614,11 @@ class GadgetService : Service() {
                 GadgetState.setBle(BlePairing.DONE, "ペアリング完了！")
                 // Say so out loud and on screen, not just in Setup's status
                 // line: pairing is the one moment the user is watching the
-                // phone, not the Echo. The chime respects quiet hours; the
-                // bubble and glow don't make noise.
-                if (!QuietHours.isQuiet(Prefs(this@GadgetService))) softChime()
+                // phone, not the Echo. The chime has its own setting (on
+                // by default) and respects quiet hours; the bubble and
+                // glow don't make noise.
+                val prefs = Prefs(this@GadgetService)
+                if (PairingCue.shouldPlay(prefs.pairingCue, QuietHours.isQuiet(prefs))) softChime()
                 GadgetState.say("ペアリングが完了しました", 30)
                 GadgetState.setAlertGlow(true)
                 GadgetState.log("ペアリングが完了しました")
@@ -2975,6 +3003,20 @@ class Prefs(context: Context) {
     var uiSounds: Boolean
         get() = prefs.getBoolean("ui_sounds", false)
         set(v) = prefs.edit().putBoolean("ui_sounds", v).apply()
+    /**
+     * The adopted cue sounds each have their own switch, ON by default:
+     * they must not ride on [uiSounds], whose default is off — that gate
+     * silently disabled the thinking and error cues on fresh installs.
+     */
+    var thinkingCue: Boolean
+        get() = prefs.getBoolean("thinking_cue", ThinkingCue.DEFAULT_ON)
+        set(v) = prefs.edit().putBoolean("thinking_cue", v).apply()
+    var errorCue: Boolean
+        get() = prefs.getBoolean("error_cue", ErrorCue.DEFAULT_ON)
+        set(v) = prefs.edit().putBoolean("error_cue", v).apply()
+    var pairingCue: Boolean
+        get() = prefs.getBoolean("pairing_cue", PairingCue.DEFAULT_ON)
+        set(v) = prefs.edit().putBoolean("pairing_cue", v).apply()
     var weatherAccents: Boolean
         get() = prefs.getBoolean("weather_accents", true)
         set(v) = prefs.edit().putBoolean("weather_accents", v).apply()
@@ -3384,16 +3426,16 @@ class Prefs(context: Context) {
             "blob_birthday", "blob_energy", "blob_friend", "blob_name", "blob_room", "blob_sounds",
             "caption_size", "clock_face", "come_to_front", "custom_commands", "daily_thing", "daily_thing_json",
             "day_night_look", "desktop_colors", "desktop_updated_ms", "diary", "dismissed_alerts",
-            "display_name", "follow_up", "frame_clock", "frame_delay_min", "frame_favs",
+            "display_name", "error_cue", "follow_up", "frame_clock", "frame_delay_min", "frame_favs",
             "frame_hidden", "guest_until", "guest_wifi_pass", "guest_wifi_sec", "guest_wifi_ssid",
             "laptop_break", "laptop_known_apps", "laptop_muted_apps", "laptop_notifications",
             "manual_brightness", "mic_off", "morning_brief", "muse_name", "night_off_min",
-            "night_scene", "page_order", "pages_hidden", "puff_away_sleepovers", "puff_house_build",
+            "night_scene", "page_order", "pages_hidden", "pairing_cue", "puff_away_sleepovers", "puff_house_build",
             "puff_sniffles", "quiet_dim", "quiet_dim_saved", "quiet_enabled", "quiet_end",
             "quiet_end_weekend", "quiet_skip_until", "quiet_start", "quiet_start_weekend",
             "quiet_until", "return_to_front", "room_sense", "show_gadget_alerts",
             "show_muse_initiated", "show_server_pill", "speak_replies", "still_until", "theme",
-            "thing_history", "barge_in", "false_wake_events", "false_wake_suggested_ms", "timer_countdown_voice", "timer_volume", "tts_auto_volume", "tts_builtin_boost", "tts_builtin_voice", "tts_clarity", "tts_dictionary", "tts_engine", "tts_fast_mode", "tts_normalize", "tts_pitch", "tts_preload", "tts_rate", "tts_rate_builtin", "tts_rate_system", "tts_selftest_last_ms", "tts_sentence_pause_ms", "tts_voice", "ui_sounds", "update_window_enabled", "update_window_end", "update_window_start", "user_name", "voice_level",
+            "thing_history", "thinking_cue", "barge_in", "false_wake_events", "false_wake_suggested_ms", "timer_countdown_voice", "timer_volume", "tts_auto_volume", "tts_builtin_boost", "tts_builtin_voice", "tts_clarity", "tts_dictionary", "tts_engine", "tts_fast_mode", "tts_normalize", "tts_pitch", "tts_preload", "tts_rate", "tts_rate_builtin", "tts_rate_system", "tts_selftest_last_ms", "tts_sentence_pause_ms", "tts_voice", "ui_sounds", "update_window_enabled", "update_window_end", "update_window_start", "user_name", "voice_level",
             "wake_auto_sensitivity", "wake_low_memory", "wake_model_offered", "wake_pause_until", "wake_phrase", "wake_phrase_2", "wake_sensitivity", "wake_word", "warm_evenings",
             "weather_accents", "weather_lat", "weather_lon", "weather_prefecture", "wellness_end", "wellness_eyes",
             "wellness_start", "wellness_stretch", "wellness_water",

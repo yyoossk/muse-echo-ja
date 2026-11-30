@@ -7,10 +7,29 @@ import org.junit.Test
 class ThinkingCueTest {
 
     @Test
-    fun playsOnlyWhenUiSoundsOnAndNotQuiet() {
-        assertTrue(ThinkingCue.shouldPlay(uiSounds = true, quiet = false))
-        assertFalse(ThinkingCue.shouldPlay(uiSounds = false, quiet = false))
-        assertFalse(ThinkingCue.shouldPlay(uiSounds = true, quiet = true))
-        assertFalse(ThinkingCue.shouldPlay(uiSounds = false, quiet = true))
+    fun playsOnlyWhenItsOwnSettingIsOnAndNotQuiet() {
+        assertTrue(ThinkingCue.shouldPlay(enabled = true, quiet = false))
+        assertFalse(ThinkingCue.shouldPlay(enabled = false, quiet = false))
+        assertFalse(ThinkingCue.shouldPlay(enabled = true, quiet = true))
+        assertFalse(ThinkingCue.shouldPlay(enabled = false, quiet = true))
+    }
+
+    @Test
+    fun freshInstallsHaveTheCueOn() {
+        // The Prefs default for "thinking_cue" is this constant: a fresh
+        // install must hear the cue without touching any setting. (It used
+        // to ride on the UI-sounds setting, whose default is off.)
+        assertTrue(ThinkingCue.DEFAULT_ON)
+    }
+
+    @Test
+    fun gateFiresOncePerWait() {
+        val gate = ThinkingCueGate()
+        assertTrue(gate.tryFire())
+        // The direct call site and the talk-state collector both ask:
+        // only the first gets through.
+        assertFalse(gate.tryFire())
+        gate.reset()
+        assertTrue(gate.tryFire())
     }
 }

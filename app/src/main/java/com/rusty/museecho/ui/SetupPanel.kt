@@ -848,16 +848,49 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     )
                 }
                 Body("天気は、選んだ都道府県の県庁所在地の予報を表示します。", Palette.muted)
-                ChoiceRow(
-                    options = com.rusty.museecho.integrations.Prefectures.ALL.map { it.name to it.name },
-                    selected = weatherPref,
-                ) { name ->
-                    com.rusty.museecho.integrations.Prefectures.byName(name)?.let { p ->
-                        weatherPref = name
-                        prefs.weatherPrefecture = name
-                        actions.saveWeatherLocation(p.lat, p.lon)
-                        weatherMessage = "保存しました（${p.name}・${p.capital}）"
-                    }
+                // One tappable row, not all 47 chips at once: the list
+                // opens in a dialog and closes on selection.
+                var weatherPickerOpen by remember { mutableStateOf(false) }
+                Row(
+                    Modifier.fillMaxWidth().clickable { weatherPickerOpen = true }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        weatherPref.ifBlank { "選んでください" },
+                        color = if (weatherPref.isBlank()) Palette.muted else Palette.ink,
+                        fontSize = 15.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("変更", color = Palette.muted, fontSize = 13.sp)
+                }
+                if (weatherPickerOpen) {
+                    AlertDialog(
+                        onDismissRequest = { weatherPickerOpen = false },
+                        title = { Text("天気の場所") },
+                        text = {
+                            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                                com.rusty.museecho.integrations.Prefectures.ALL.forEach { p ->
+                                    val on = p.name == weatherPref
+                                    Text(
+                                        p.name,
+                                        color = if (on) Palette.teal else Palette.ink,
+                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontSize = 15.sp,
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            weatherPref = p.name
+                                            prefs.weatherPrefecture = p.name
+                                            actions.saveWeatherLocation(p.lat, p.lon)
+                                            weatherMessage = "保存しました（${p.name}・${p.capital}）"
+                                            weatherPickerOpen = false
+                                        }.padding(vertical = 10.dp),
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { weatherPickerOpen = false }) { Text("閉じる") }
+                        },
+                    )
                 }
                 weatherMessage?.let { Body(it, Palette.teal) }
 
@@ -1259,6 +1292,9 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 var dayNightOn by remember { mutableStateOf(prefs.dayNightLook) }
                 var ambienceOn by remember { mutableStateOf(prefs.ambience) }
                 var uiSoundsOn by remember { mutableStateOf(prefs.uiSounds) }
+                var thinkingCueOn by remember { mutableStateOf(prefs.thinkingCue) }
+                var errorCueOn by remember { mutableStateOf(prefs.errorCue) }
+                var pairingCueOn by remember { mutableStateOf(prefs.pairingCue) }
                 ToggleRow("昼と夜の見た目", "明るい部屋では軽やかに、暗い部屋では深くまぶしさ控えめに（光センサーから）", dayNightOn) {
                     dayNightOn = it; prefs.dayNightLook = it; GadgetState.setLooks(prefs); if (!it) Palette.lift = 0.5f
                 }
@@ -1271,6 +1307,15 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 ToggleRow("UI の音", "柔らかいクリック、ページ間の風の音、カードのチャイム（おやすみ時間は鳴りません）", uiSoundsOn) {
                     uiSoundsOn = it; prefs.uiSounds = it
+                }
+                ToggleRow("考え中の合図音", "返事を待っている間に短い音で知らせます（おやすみ時間は鳴りません）", thinkingCueOn) {
+                    thinkingCueOn = it; prefs.thinkingCue = it
+                }
+                ToggleRow("エラーの合図音", "エラーが記録されたときに短い音で知らせます（おやすみ時間は鳴りません）", errorCueOn) {
+                    errorCueOn = it; prefs.errorCue = it
+                }
+                ToggleRow("ペアリング完了の合図音", "ペアリングが終わったときに音で知らせます（おやすみ時間は鳴りません）", pairingCueOn) {
+                    pairingCueOn = it; prefs.pairingCue = it
                 }
                 ToggleRow("就寝リマインダー", "普段電気が消える時間を覚え、それよりずっと遅くまで起きていると声をかけます", bedOn) {
                     bedOn = it; prefs.bedtimeHint = it

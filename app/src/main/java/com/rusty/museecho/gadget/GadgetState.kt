@@ -188,6 +188,29 @@ object GadgetState {
         _micOff.value = off
     }
 
+    /**
+     * What the microphone is hearing, as a rolling waveform for the home
+     * screen (see [MicWaveform]): the wake-word listener and the note
+     * recorder push every buffer they already read, so the strip costs
+     * no extra capture. When the pushes stop (mic off, quiet hours),
+     * [micWaveAt] goes stale and the strip hides itself.
+     */
+    private val micWaveform = MicWaveform()
+    private val _micWave = MutableStateFlow(List(MicWaveform.SLOTS) { 0f })
+    val micWave: StateFlow<List<Float>> = _micWave.asStateFlow()
+
+    /** When the last mic level arrived. */
+    @Volatile
+    var micWaveAt = 0L
+        private set
+
+    fun pushMicLevel(level: Float) {
+        val now = System.currentTimeMillis()
+        micWaveform.push(level.coerceIn(0f, 1f), now)
+        micWaveAt = now
+        _micWave.value = micWaveform.snapshot(now)
+    }
+
     /** The screen is off (the offline 「画面を消して」 command): the UI is
      * covered in black until a tap or 「画面をつけて」 brings it back.
      * Listening continues — that's how the voice way back works. */

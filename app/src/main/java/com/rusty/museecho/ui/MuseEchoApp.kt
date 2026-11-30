@@ -366,6 +366,7 @@ fun MuseEchoApp(actions: UiActions) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 StatusTray(actions)
+                MicWaveStrip()
             }
             UpdateChip(Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp), actions)
             Row(Modifier.align(Alignment.TopEnd).padding(6.dp).onSizeChanged { iconsWidth = it.width }) {
@@ -1452,6 +1453,52 @@ private fun StatusChip(modifier: Modifier) {
         Text(label, color = Palette.ink, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 260.dp))
     }
 }
+
+/**
+ * A small scrolling waveform of what the microphone is hearing right
+ * now, in the status row: it dances while you talk and sits flat in
+ * silence, so you can see the mic is alive before you even say the
+ * wake phrase. Fed by the buffers the wake-word listener and the note
+ * recorder already read (see MicWaveform) — no capture of its own —
+ * and it fades away when levels stop arriving (mic off, quiet hours).
+ */
+@Composable
+private fun MicWaveStrip() {
+    val levels by GadgetState.micWave.collectAsState()
+    var fresh by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            fresh = System.currentTimeMillis() - GadgetState.micWaveAt < MIC_WAVE_FRESH_MS
+            delay(200)
+        }
+    }
+    AnimatedVisibility(fresh, enter = fadeIn(), exit = fadeOut()) {
+        Canvas(
+            Modifier.glass(RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 7.dp)
+                .width(104.dp).height(18.dp),
+        ) {
+            val n = levels.size
+            if (n == 0) return@Canvas
+            val barW = size.width / n
+            val mid = size.height / 2f
+            val minH = 1.5.dp.toPx()
+            levels.forEachIndexed { i, lv ->
+                val h = (size.height * lv.coerceIn(0f, 1f)).coerceAtLeast(minH)
+                val x = i * barW + barW / 2f
+                drawLine(
+                    color = Palette.teal,
+                    start = Offset(x, mid - h / 2f),
+                    end = Offset(x, mid + h / 2f),
+                    strokeWidth = (barW * 0.55f).coerceAtLeast(1f),
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+/** How long after the last mic level the waveform strip still counts as live. */
+private const val MIC_WAVE_FRESH_MS = 800L
 
 @Composable
 private fun Captions(modifier: Modifier, actions: UiActions) {
