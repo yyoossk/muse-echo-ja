@@ -39,13 +39,13 @@ class DownloadResumeTest {
 
     @Test
     fun partSizesMatchTheHostedTtsPack() {
-        // The real pack: 158,396,013 bytes in 4 parts split at 45 MiB.
-        val total = 158_396_013L
+        // The real pack: 158,427,654 bytes in 4 parts split at 45 MiB.
+        val total = 158_427_654L
         val part = 47_185_920L
         assertEquals(part, DownloadResume.partSize(total, 4, part, 0))
         assertEquals(part, DownloadResume.partSize(total, 4, part, 1))
         assertEquals(part, DownloadResume.partSize(total, 4, part, 2))
-        assertEquals(16_838_253L, DownloadResume.partSize(total, 4, part, 3))
+        assertEquals(16_869_894L, DownloadResume.partSize(total, 4, part, 3))
         assertEquals(total, (0..3).sumOf { DownloadResume.partSize(total, 4, part, it) })
     }
 }

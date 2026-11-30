@@ -43,7 +43,7 @@ class StorageSpaceTest {
     @Test
     fun ttsEstimateIsThreeTimesTheZip() {
         // The parts, the reassembled zip and the extracted model at once.
-        assertEquals(158_396_013L * 3, StorageSpace.ttsModelNeededBytes(BuiltinVoice.MELO))
+        assertEquals(158_427_654L * 3, StorageSpace.ttsModelNeededBytes(BuiltinVoice.MELO))
     }
 
     @Test

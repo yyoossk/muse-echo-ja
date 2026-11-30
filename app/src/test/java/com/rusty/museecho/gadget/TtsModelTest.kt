@@ -17,7 +17,7 @@ class TtsModelTest {
         parts.forEachIndexed { index, url ->
             assertEquals(
                 "https://github.com/yyoossk/muse-echo-ja/releases/download/" +
-                    "tts-melo-ja-v1/tts-model-melo-ja.zip.part${index + 1}",
+                    "tts-melo-ja-v2/tts-model-melo-ja-v2.zip.part${index + 1}",
                 url,
             )
         }
@@ -26,10 +26,24 @@ class TtsModelTest {
     @Test
     fun meloPackHashAndSizeArePinned() {
         assertEquals(
-            "7246bc5f57bb464429f90aad2f20bc80c687bc85aaf9f7f3955b35d211460769",
+            "d72579682214b880d8fe5602ba2ca42c423fc7371a047342ca29db76b7857f13",
             BuiltinVoice.MELO.zipSha256,
         )
-        assertEquals(158_396_013L, BuiltinVoice.MELO.zipBytes)
+        assertEquals(158_427_654L, BuiltinVoice.MELO.zipBytes)
+    }
+
+    @Test
+    fun meloSupersededDirsCoverTheV1PackOnly() {
+        val parent = File("tts")
+        assertEquals(
+            listOf(File(parent, "melo-ja")),
+            TtsModel.supersededDirs(parent, BuiltinVoice.MELO),
+        )
+        // The current pack's own directory must never be on the list.
+        assertTrue(
+            TtsModel.supersededDirs(parent, BuiltinVoice.MELO)
+                .none { it.name == BuiltinVoice.MELO.dirName },
+        )
     }
 
     @Test

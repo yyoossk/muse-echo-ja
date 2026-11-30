@@ -34,13 +34,13 @@ enum class BuiltinVoice(
 ) {
     MELO(
         "MeloTTS",
-        "melo-ja",
+        "melo-ja-v2",
         (1..4).map {
             "https://github.com/yyoossk/muse-echo-ja/releases/download/" +
-                "tts-melo-ja-v1/tts-model-melo-ja.zip.part$it"
+                "tts-melo-ja-v2/tts-model-melo-ja-v2.zip.part$it"
         },
-        "7246bc5f57bb464429f90aad2f20bc80c687bc85aaf9f7f3955b35d211460769",
-        158_396_013L,
+        "d72579682214b880d8fe5602ba2ca42c423fc7371a047342ca29db76b7857f13",
+        158_427_654L,
         "約158MB",
     );
 
@@ -70,6 +70,21 @@ object TtsModel {
         val d = dir(context, voice)
         return REQUIRED.all { File(d, it).isFile }
     }
+
+    /** Pack directories superseded by the current pack, per voice. The v1
+     * MeloTTS pack (dirName "melo-ja") read Japanese incorrectly — its
+     * lexicon's tone ids were invalid for the model — and v2 replaced it
+     * under a new dirName so existing installs fetch the new pack instead
+     * of seeing the old one as present (see BUILD_REPORT §36). */
+    private val SUPERSEDED_DIR_NAMES: Map<BuiltinVoice, List<String>> =
+        mapOf(BuiltinVoice.MELO to listOf("melo-ja"))
+
+    /** Directories under the tts folder [parent] that a successful install
+     * of [voice]'s current pack makes stale. Pure, for tests. */
+    internal fun supersededDirs(parent: File, voice: BuiltinVoice): List<File> =
+        SUPERSEDED_DIR_NAMES[voice].orEmpty()
+            .filter { it != voice.dirName }
+            .map { File(parent, it) }
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -264,6 +279,14 @@ object TtsModel {
                 }
                 if (!present(appCtx, voice)) return@withContext "モデルを置けませんでした"
                 GadgetState.log("内蔵の読み上げモデル（${voice.label}）をダウンロードしました")
+                // The new pack is in: drop any superseded pack directory
+                // (the v1 pack lived under another name) so a storage-tight
+                // device never holds two ~170 MB packs at once.
+                supersededDirs(parent, voice).forEach { stale ->
+                    if (stale.exists() && stale.deleteRecursively()) {
+                        GadgetState.log("古い内蔵音声モデル（${stale.name}）を削除しました")
+                    }
+                }
                 deleteParts()
                 null
             } catch (e: DownloadCancelledException) {

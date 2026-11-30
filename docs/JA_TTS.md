@@ -2,16 +2,18 @@
 
 このフォークの音声出力方針と、内蔵日本語ニューラル TTS の候補調査の記録。
 
-## 結論（現行方針、2026-11-30 更新）
+## 結論（現行方針、2026-12-01 更新）
 
 - **読み上げエンジンは設定で選択する（自動／システム／内蔵）。** 2026-11-29 のユーザー決定により、それまでの「システム TTS 専用」方針は置き換えられた。
   - **自動**（既定）: 端末に日本語のシステム音声があればシステム TTS、無ければ内蔵音声（モデル DL 済みの場合）、どちらも無ければ無言（字幕のみ）。
   - **システム**: 従来どおりシステム TTS のみ。`Speaker.kt` はロケールを ja-JP → 端末の既定ロケール → 英語の順に試す。
   - **内蔵**: sherpa-onnx による内蔵音声のみ。LineageOS の Echo Show 5 のように日本語 TTS エンジンが無い端末でも声が出る。
 - **内蔵音声は MeloTTS 日本語。** sherpa-onnx 1.13.8 を復元し、`NeuralVoice` が MeloTTS を駆動する。モデルは APK に同梱せず、ウェイクワードモデルと同じ方式で必要時にダウンロードする（`TtsModel`）。
-  - モデルパック: `tts-model-melo-ja.zip`（158,396,013 バイト、SHA-256 `7246bc5f57bb464429f90aad2f20bc80c687bc85aaf9f7f3955b35d211460769`）。
-  - 配布方法: 158MB の単一ファイルはリリース添付の上限に当たるため、45MB ごとに4分割してリリース `tts-melo-ja-v1` に置く（`tts-model-melo-ja.zip.part1` 〜 `.part4`）。アプリは順にダウンロードして連結し、SHA-256 が上記の値と一致したときだけ展開する（不一致なら削除してエラー表示）。配布元 URL: `https://github.com/yyoossk/muse-echo-ja/releases/download/tts-melo-ja-v1/tts-model-melo-ja.zip.part1` 〜 `.part4`
-  - 出所: HuggingFace `MiaoMint/MeloTTS-ONNX` の `onnx_exports/ja/`（MeloTTS 本体は MIT）。sherpa-onnx 1.13.8 で読めるよう、model.onnx の埋め込みメタデータ `jieba` を 0→1 に変更（lexicon / tokens は原版のまま）。VM 上で実際に合成し、Vosk 聞き取りで内容語の一致を確認済み（テスト文 4.96 秒、RTF 0.70）。
+  - モデルパック（現行 v2）: `tts-model-melo-ja-v2.zip`（158,427,654 バイト、SHA-256 `d72579682214b880d8fe5602ba2ca42c423fc7371a047342ca29db76b7857f13`）。
+  - 配布方法: 158MB の単一ファイルはリリース添付の上限に当たるため、45MB ごとに4分割してリリース `tts-melo-ja-v2` に置く（`tts-model-melo-ja-v2.zip.part1` 〜 `.part4`）。アプリは順にダウンロードして連結し、SHA-256 が上記の値と一致したときだけ展開する（不一致なら削除してエラー表示）。配布元 URL: `https://github.com/yyoossk/muse-echo-ja/releases/download/tts-melo-ja-v2/tts-model-melo-ja-v2.zip.part1` 〜 `.part4`
+  - 出所: MeloTTS 本体は MyShell.ai（MIT）。ONNX 変換は `qqder/vits-melo-tts-ja`（MiaoMint/MeloTTS-ONNX の ONNX 書き出しを元に、sherpa-onnx 用に lexicon を作り直したもの）。sherpa-onnx 1.13.8 で実際に合成し、Vosk 聞き取りでテスト文と日常文が正しく読めることを確認済み。
+  - **v1 パックの問題（2026-12-01 判明、実機報告が発端）**: 初代パック（`tts-melo-ja-v1`、MiaoMint の `onnx_exports/ja/` をそのまま使い、埋め込みメタデータ `jieba` を 0→1 に変更したもの）は、日本語の読みが大きく崩れていた。lexicon のトーン列が全て 0 で、このモデルの `tone_start` は 6 のため日本語として無効なトーン ID になっており、「ミューズ」のような基本的な項目も欠けていた。当時の検証記録（BUILD_REPORT §331: テスト文 4.96 秒、RTF 0.70、内容一致）は再現できず（再測定では 3.93 秒で内容が崩壊）、検証が不十分だった。v2 は格納フォルダ名も `melo-ja-v2` に変え、既存インストールが旧パックを「あり」と誤認しないようにした。v2 の導入に成功すると、旧パックのフォルダ（`melo-ja`）は自動で削除される。
+  - v2 でも残るフロントエンドの限界: 長音符「ー」はトークンに無く、lexicon に無い単語では落ちる。単漢字の読みは文脈を見ないものがある（例: 「分」は「わけ」と読む）。
   - 速度設定（`Prefs.ttsRate`）は内蔵経路でも合成速度に反映される。字幕と発話状態の扱いはシステム経路と同じ。
 - **Piper 日本語音声は採用しなかった（検証不合格）。** 公式の日本語 Piper 音声（ja_JP-hi_fi_captain-medium、これ1つだけ）は OpenJTalk のフルコンテキストラベル由来の音素列で学習されており、sherpa-onnx の espeak-ng フロントエンド（日本語は漢字カバレッジなし）では再現できない。実際に合成すると音は出るが内容が崩壊し、Vosk 聞き取りで意味不明な文字列になった。「動かない選択肢は出さない」ため、設定の選択肢にも入れていない。
 - **サイズの代償**: sherpa-onnx のネイティブライブラリが戻ったため、APK は約44MB → 約98MB（タグ 20261130-0046 で 98,062,986 バイト）。
