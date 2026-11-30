@@ -1298,8 +1298,13 @@ class GadgetService : Service() {
         android.content.pm.PackageManager.PERMISSION_GRANTED
 
     /**
-     * Start a voice note. [handsFree] ends it on silence (wake word and
-     * follow-ups); a follow-up keeps Muse's answer on screen while it listens.
+     * Start a voice note. Every note ends on silence: once the user stops
+     * speaking it is sent right away, whether it was started with the talk
+     * button or hands-free. [handsFree] marks the turns nobody pressed a
+     * button for (wake word, follow-ups, barge-in); it drives the listening
+     * caption and the false-wake bookkeeping in [stopTalking], not the
+     * recording end. A follow-up keeps Muse's answer on screen while it
+     * listens.
      */
     fun startTalking(handsFree: Boolean = false): Boolean {
         val followUp = GadgetState.followUp.value
@@ -1315,7 +1320,7 @@ class GadgetService : Service() {
         }
         speaker.stop()
         wakeWord.pause()
-        val ok = recorder.start(endOnSilence = handsFree, noiseFloor = wakeWord.noiseFloor) { scope.launch { stopTalking() } }
+        val ok = recorder.start(endOnSilence = true, noiseFloor = wakeWord.noiseFloor) { scope.launch { stopTalking() } }
         if (!ok) {
             wakeWord.resume()
             GadgetState.setReply("マイクを開けませんでした")
