@@ -98,6 +98,8 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     var speak by remember { mutableStateOf(prefs.speakReplies) }
     var front by remember { mutableStateOf(prefs.comeToFront) }
     var confirmUnpair by remember { mutableStateOf(false) }
+    var pairingExportMsg by remember { mutableStateOf<String?>(null) }
+    var pairingExported by remember { mutableStateOf<List<String>?>(null) }
     var showPairing by remember { mutableStateOf(false) }
     var followUp by remember { mutableStateOf(prefs.followUp) }
     var museMsgs by remember { mutableStateOf(prefs.showMuseInitiated) }
@@ -151,6 +153,54 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
         }
     }
 
+    val pairingExportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        pairingExportMsg = "書き出しています…"
+        pairingExported = null
+        uiScope.launch {
+            val (written, error) = actions.exportPairing(uri.toString())
+            if (error != null) {
+                pairingExportMsg = error
+            } else {
+                pairingExportMsg = null
+                pairingExported = written
+            }
+        }
+    }
+
+    /**
+     * The pairing-info export button and its result lines, shared by the
+     * paired summary at the top of the panel and the pairing section: pair
+     * on a device whose Bluetooth works, export, and move the files to a
+     * device that cannot host the pairing itself.
+     */
+    @Composable
+    fun PairingExportRow() {
+        TextButton(onClick = {
+            if (actions.pairingStateFiles().isEmpty()) {
+                pairingExported = null
+                pairingExportMsg = "まだ書き出すペアリング情報がありません。先にこの端末でペアリングしてください。"
+            } else {
+                pairingExportLauncher.launch(null)
+            }
+        }) { Text("ペアリング情報を書き出す") }
+        pairingExportMsg?.let { Body(it, Palette.muted) }
+        pairingExported?.let { names ->
+            Body("ペアリング情報を書き出しました（${names.joinToString("、")}）。", Palette.teal)
+            Body("これらのファイルはペアリングの鍵そのものです。取り扱いに注意してください。" +
+                "同じ情報を2台で同時に使わないでください（移した先で使うときは、元の端末のアプリは止めてください）。", Palette.amber)
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Palette.night)) {
         Row(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp)) {
             Column(Modifier.weight(1.15f).fillMaxHeight().verticalScroll(settingsScroll)) {
@@ -201,6 +251,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         }
                         TextButton(onClick = { showPairing = true }) { Text("トークンとペアリング…") }
                     }
+                    PairingExportRow()
                 } else {
                     Sec("token", "1 · SDKトークン")
                     if (hasToken) {
@@ -289,6 +340,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     if (paired && confirmUnpair) {
                         Body("トークンとペアリングが消えて、最初の設定画面に戻ります（アプリが再起動します）。設定はそのまま残ります。", Palette.amber)
                     }
+                    PairingExportRow()
 
                 }
 

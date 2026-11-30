@@ -213,6 +213,12 @@ interface UiActions {
     suspend fun backupModels(treeUri: String): String?
     /** Restore the models from the picked folder (SAF tree URI); null on success, else what went wrong. */
     suspend fun restoreModels(treeUri: String): String?
+    /** The pairing-state files saved on this device (identity / pairing / token), by name. */
+    fun pairingStateFiles(): List<String>
+    /** Copy the pairing-state files into the picked folder (SAF tree URI), keeping their exact
+     * names so another device can import them; returns the written file names and an error
+     * (null on success). The files are the pairing keys themselves. */
+    suspend fun exportPairing(treeUri: String): Pair<List<String>, String?>
     /** Reset all Setup preferences to defaults (pairing and token untouched), then restart the app. */
     fun resetSettings(onResult: (String) -> Unit)
     /** Restart the app as-is: settings and pairing are untouched. */

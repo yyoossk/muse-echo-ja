@@ -721,6 +721,13 @@ class MainActivity : ComponentActivity() {
             return problem
         }
 
+        override fun pairingStateFiles(): List<String> =
+            com.rusty.museecho.gadget.PairingExport.stateFiles(applicationContext.filesDir).map { it.name }
+
+        override suspend fun exportPairing(treeUri: String): Pair<List<String>, String?> =
+            com.rusty.museecho.gadget.PairingExport.export(
+                applicationContext, android.net.Uri.parse(treeUri))
+
         override fun resetSettings(onResult: (String) -> Unit) {
             GadgetService.instance?.resetSettings(onResult) ?: onResult("サービスが動いていません")
         }
