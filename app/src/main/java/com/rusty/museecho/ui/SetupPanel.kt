@@ -556,7 +556,8 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                             progress = { (modelProgress ?: 0) / 100f },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         )
-                        Body("ダウンロード中… ${modelProgress}%" + (modelDetail?.let { "（$it）" } ?: ""), Palette.muted)
+                        Body("ダウンロード中… ${modelProgress}%", Palette.muted)
+                        modelDetail?.let { Body(it, Palette.muted) }
                         OutlinedButton(onClick = { modelControl?.cancel() }) { Text("ダウンロードを中止") }
                     } else {
                         OutlinedButton(onClick = {
@@ -835,7 +836,8 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                                 progress = { (ttsProgress ?: 0) / 100f },
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             )
-                            Body("ダウンロード中… ${ttsProgress}%" + (ttsDetail?.let { "（$it）" } ?: ""), Palette.muted)
+                            Body("ダウンロード中… ${ttsProgress}%", Palette.muted)
+                            ttsDetail?.let { Body(it, Palette.muted) }
                             OutlinedButton(onClick = { ttsControl?.cancel() }) { Text("ダウンロードを中止") }
                         } else {
                             OutlinedButton(onClick = {

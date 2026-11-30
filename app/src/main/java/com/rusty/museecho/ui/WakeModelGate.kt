@@ -55,7 +55,8 @@ fun WakeModelGate(actions: UiActions) {
                         progress = { (progress ?: 0) / 100f },
                         modifier = Modifier.padding(top = 12.dp),
                     )
-                    Text("ダウンロード中… ${progress}%" + (detail?.let { "（$it）" } ?: ""), modifier = Modifier.padding(top = 6.dp))
+                    Text("ダウンロード中… ${progress}%", modifier = Modifier.padding(top = 6.dp))
+                    detail?.let { Text(it, modifier = Modifier.padding(top = 2.dp)) }
                 }
                 error?.let { Text(it, modifier = Modifier.padding(top = 8.dp)) }
             }
