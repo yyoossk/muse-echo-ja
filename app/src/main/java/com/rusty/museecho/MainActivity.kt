@@ -51,13 +51,13 @@ class MainActivity : ComponentActivity() {
      * from onStartCommand.
      */
     private val startupPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        startGadgetService()
+        ensureGadgetService()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestStartupPermissions()
-        startGadgetService()
+        ensureGadgetService()
         autoLaunched = intent?.getBooleanExtra(EXTRA_AUTO, false) == true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
@@ -142,6 +142,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // The system may have killed the service while this activity stayed
+        // on screen (the Echo is memory-tight): bring it back.
+        ensureGadgetService()
         visible = true
         current = java.lang.ref.WeakReference(this)
         // Remembered across a crash: if the process dies while this is on screen, the service reopens it.
@@ -287,7 +290,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startGadgetService() {
+    /**
+     * The single ensure-service path: (re)start the gadget service through
+     * the same foreground-service route used at launch. Safe to call when
+     * the service is already running — the start command is simply
+     * delivered again, and a running service retries going foreground from
+     * onStartCommand. Called from onCreate and onResume: on the
+     * memory-tight Echo the system can kill the service while this
+     * activity lives on, and without a nudge nothing would bring it back
+     * until the activity is recreated.
+     */
+    private fun ensureGadgetService() {
         runCatching { GadgetService.start(this) }
             .onFailure { GadgetState.log("サービスを開始できませんでした: ${it.message}") }
     }
@@ -396,7 +409,7 @@ class MainActivity : ComponentActivity() {
                 // token file directly and kick the service — it reads the
                 // file when it starts.
                 Store(filesDir).saveSdkToken(token)
-                startGadgetService()
+                ensureGadgetService()
                 null
             }.getOrElse { it.message ?: "ガジェットサービスがまだ起動していません" }
 
@@ -704,8 +717,17 @@ class MainActivity : ComponentActivity() {
             GadgetService.instance?.applySpeakerVoice()
         }
 
-        override fun testSpeak(): String? =
-            GadgetService.instance?.testSpeak() ?: "サービスが起動していません"
+        override fun testSpeak(): String? {
+            val service = GadgetService.instance
+            if (service == null) {
+                // The system stopped the service while the UI stayed open:
+                // start it again instead of leaving a dead end, and ask for
+                // one more tap once it is up.
+                ensureGadgetService()
+                return "サービスを起動しました。少し待ってもう一度押してください。"
+            }
+            return service.testSpeak()
+        }
 
         override suspend fun backupModels(treeUri: String): String? =
             com.rusty.museecho.gadget.ModelBackup.backup(applicationContext, android.net.Uri.parse(treeUri))
