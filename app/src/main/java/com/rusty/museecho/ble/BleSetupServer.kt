@@ -85,11 +85,38 @@ class BleSetupServer(
         // legacy advertisement can still work, so let the attempt decide
         // (a real failure arrives in onStartFailure).
         if (!a.isMultipleAdvertisementSupported) log("chip reports no multi-advertisement support; trying one anyway")
-        val advertiser = a.bluetoothLeAdvertiser
+        var advertiser = a.bluetoothLeAdvertiser
             ?: return StartResult.Unsupported("この Bluetooth チップは LE ペリフェラルとして発信できません")
 
-        val gatt = manager.openGattServer(context, callback)
-            ?: return StartResult.Unsupported("GATT サーバーを開けませんでした")
+        // The Bluetooth stack often refuses the GATT server transiently
+        // (radio toggling, busy, a stale registration from a crashed run),
+        // so retry a few times before calling it unsupported.
+        var opened: BluetoothGattServer? = null
+        for (attempt in 1..GATT_OPEN_ATTEMPTS) {
+            opened = runCatching { manager.openGattServer(context, callback) }
+                .onFailure { log("GATT サーバーを開く試行 $attempt 回目で例外: ${it.message}") }
+                .getOrNull()
+            if (opened != null) break
+            log("GATT サーバーを開けませんでした（$attempt 回目）")
+            if (attempt < GATT_OPEN_ATTEMPTS) Thread.sleep(GATT_OPEN_RETRY_MS)
+        }
+        if (opened == null) {
+            // Plain retries weren't enough: cycle the radio once from here
+            // and make a final attempt (the adapter is known to be on —
+            // start() returned early otherwise).
+            opened = cycleBluetoothAndRetry(a)
+            if (opened != null) {
+                // The radio was cycled, so the advertiser fetched before the
+                // cycle is stale; get a fresh one.
+                advertiser = a.bluetoothLeAdvertiser ?: run {
+                    runCatching { opened?.close() }
+                    return StartResult.Unsupported("この Bluetooth チップは LE ペリフェラルとして発信できません")
+                }
+            }
+        }
+        val gatt = opened ?: return StartResult.Unsupported(
+            "GATT サーバーを開けませんでした。Bluetooth をいったんオフにしてからオンに戻すと直ることがあります。" +
+                "それでも開けない場合は、ノートPCからペアリングする方法（プロジェクトの tools/pair-via-linux.sh）もあります")
         server = gatt
         val service = BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         service.addCharacteristic(BluetoothGattCharacteristic(
@@ -133,6 +160,54 @@ class BleSetupServer(
         val scanResponse = AdvertiseData.Builder().setIncludeDeviceName(true).build()
         advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback)
         return StartResult.Ok
+    }
+
+    /**
+     * Last resort when the stack keeps refusing a GATT server: cycle the
+     * radio once (off, wait for STATE_OFF, on, wait for STATE_ON) and try
+     * once more. On Android 11 an app holding BLUETOOTH_ADMIN can still do
+     * this. Only ever called from [start] — inside a pairing attempt the
+     * user started, never at app start — and only when the adapter was on
+     * to begin with. Any failure just returns null; [start] then reports
+     * Unsupported with the manual hint.
+     */
+    @Suppress("DEPRECATION")
+    private fun cycleBluetoothAndRetry(a: BluetoothAdapter): BluetoothGattServer? = runCatching {
+        log("Bluetooth をいったんオフにして入れ直します")
+        if (!a.disable()) {
+            log("Bluetooth をオフにできませんでした")
+            return@runCatching null
+        }
+        if (!awaitAdapterState(a, BluetoothAdapter.STATE_OFF)) {
+            log("Bluetooth がオフになりませんでした（今の状態: ${a.state}）。オンに戻します")
+            runCatching { a.enable() }
+            return@runCatching null
+        }
+        log("Bluetooth がオフになりました。オンに戻します")
+        if (!a.enable()) {
+            log("Bluetooth をオンにできませんでした")
+            return@runCatching null
+        }
+        if (!awaitAdapterState(a, BluetoothAdapter.STATE_ON)) {
+            log("Bluetooth がオンになりませんでした（今の状態: ${a.state}）")
+            return@runCatching null
+        }
+        log("Bluetooth がオンになりました。GATT サーバーをもう一度開きます")
+        val gatt = runCatching { manager.openGattServer(context, callback) }
+            .onFailure { log("入れ直し後の GATT サーバー試行で例外: ${it.message}") }
+            .getOrNull()
+        if (gatt == null) log("入れ直し後も GATT サーバーを開けませんでした")
+        gatt
+    }.onFailure { log("Bluetooth の入れ直しで例外: ${it.message}") }.getOrNull()
+
+    /** Poll the adapter until it reaches [wanted] or the timeout runs out. */
+    private fun awaitAdapterState(a: BluetoothAdapter, wanted: Int): Boolean {
+        val deadline = System.currentTimeMillis() + ADAPTER_STATE_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (a.state == wanted) return true
+            Thread.sleep(ADAPTER_STATE_POLL_MS)
+        }
+        return a.state == wanted
     }
 
     fun stop() {
@@ -243,6 +318,10 @@ class BleSetupServer(
         val TX_UUID: UUID = UUID.fromString("d75dc4ca-7b2b-4e9c-8f0a-1d2e3f4a5b6c")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         const val PAIRED_FLAG_COMPANY_ID = 0xFFFF
+        const val GATT_OPEN_ATTEMPTS = 3
+        const val GATT_OPEN_RETRY_MS = 600L
+        const val ADAPTER_STATE_TIMEOUT_MS = 10_000L
+        const val ADAPTER_STATE_POLL_MS = 250L
 
         fun advertiseError(code: Int) = when (code) {
             AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE -> "アドバタイズデータが大きすぎます"

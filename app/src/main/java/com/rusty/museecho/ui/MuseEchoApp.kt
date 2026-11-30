@@ -101,6 +101,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rusty.museecho.gadget.BrightnessMode
 import com.rusty.museecho.gadget.DownloadControl
 import com.rusty.museecho.gadget.GadgetState
 import com.rusty.museecho.gadget.Link
@@ -2080,18 +2081,35 @@ private fun QuickPanel(open: Boolean, onClose: () -> Unit) {
                     Text("${(100 * vol / max).toInt()}%", color = Palette.muted, fontSize = 15.sp, modifier = Modifier.width(52.dp).padding(start = 8.dp))
                 }
                 val prefs = remember { com.rusty.museecho.gadget.Prefs(ctx) }
-                var auto by remember(open) { mutableStateOf(prefs.autoBrightness) }
+                var brightMode by remember(open) { mutableStateOf(prefs.brightnessMode) }
                 var bright by remember(open) { mutableStateOf(prefs.manualBrightness.takeIf { it >= 0f } ?: 0.6f) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("☀️", fontSize = 26.sp, modifier = Modifier.padding(8.dp))
                     ChunkySlider((bright - 0.04f) / 0.96f, onChange = { f ->
-                        // Picking a brightness by hand turns auto off (the switch turns it back on).
+                        // Picking a brightness by hand switches to manual mode.
                         bright = 0.04f + f * 0.96f; touched++
                         prefs.manualBrightness = bright
-                        if (auto) { auto = false; prefs.autoBrightness = false }
+                        if (brightMode != BrightnessMode.MANUAL) {
+                            brightMode = BrightnessMode.MANUAL
+                            prefs.brightnessMode = brightMode
+                        }
                     }, modifier = Modifier.weight(1f), colors = listOf(Palette.amber.copy(alpha = 0.7f), Palette.amber))
-                    Text("自動", color = if (auto) Palette.teal else Palette.muted, fontSize = 15.sp, modifier = Modifier.padding(start = 8.dp))
-                    androidx.compose.material3.Switch(checked = auto, onCheckedChange = { touched++; auto = it; prefs.autoBrightness = it })
+                    // Tapping the label cycles the three modes (same modes as Setup).
+                    TextButton(onClick = {
+                        touched++
+                        brightMode = when (brightMode) {
+                            BrightnessMode.SYSTEM -> BrightnessMode.MANUAL
+                            BrightnessMode.MANUAL -> BrightnessMode.APP_AUTO
+                            BrightnessMode.APP_AUTO -> BrightnessMode.SYSTEM
+                        }
+                        prefs.brightnessMode = brightMode
+                    }) {
+                        Text(when (brightMode) {
+                            BrightnessMode.SYSTEM -> "システム"
+                            BrightnessMode.MANUAL -> "手動"
+                            BrightnessMode.APP_AUTO -> "自動"
+                        }, color = if (brightMode == BrightnessMode.MANUAL) Palette.muted else Palette.teal, fontSize = 15.sp)
+                    }
                 }
             }
         }

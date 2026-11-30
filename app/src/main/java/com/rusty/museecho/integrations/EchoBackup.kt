@@ -96,6 +96,14 @@ object EchoBackup {
                 "set" -> edit.putStringSet(k, (v as JsonArray).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet())
             }
         }
+        // Old backups predate the brightness_mode key: their
+        // auto_brightness=true meant the app's own sensor curve, so carry
+        // it over instead of silently landing on the system default.
+        val prefsObj = root["prefs"] as? JsonObject
+        if (prefsObj != null && !prefsObj.containsKey("brightness_mode")) {
+            val legacyAuto = ((prefsObj["auto_brightness"] as? JsonObject)?.get("v") as? JsonPrimitive)?.booleanOrNull
+            if (legacyAuto == true) edit.putString("brightness_mode", "app_auto")
+        }
         edit.commit()
         return n
     }

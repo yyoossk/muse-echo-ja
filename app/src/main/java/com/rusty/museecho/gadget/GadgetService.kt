@@ -576,6 +576,11 @@ class GadgetService : Service() {
      * WRITE_SETTINGS this skips silently (one log line per quiet period).
      * Called every watchdog tick; once dimmed it doesn't touch the level
      * again until quiet ends, so a manual change while dimmed stands.
+     *
+     * The brightness MODE is saved and restored alongside the value
+     * (Prefs.quietDimSavedMode): the dim forces MODE_MANUAL to take hold,
+     * and restoring only the value used to leave a system that had been on
+     * adaptive brightness stuck on manual forever.
      */
     private fun reconcileQuietDim(prefs: Prefs, quiet: Boolean) {
         if (quiet && prefs.quietDim) {
@@ -590,7 +595,11 @@ class GadgetService : Service() {
             val resolver = contentResolver
             val current = android.provider.Settings.System.getInt(
                 resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128)
+            val currentMode = android.provider.Settings.System.getInt(
+                resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
             prefs.quietDimSaved = current
+            prefs.quietDimSavedMode = currentMode
             android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
                 android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
             android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS,
@@ -598,12 +607,13 @@ class GadgetService : Service() {
             GadgetState.log("おやすみ時間なので画面を暗くしました")
         } else {
             quietDimSkipLogged = false
-            val saved = prefs.quietDimSaved
-            if (saved < 0) return
+            val target = QuietDimRestore.restoreTarget(prefs.quietDimSaved, prefs.quietDimSavedMode) ?: return
             prefs.quietDimSaved = -1
             if (!android.provider.Settings.System.canWrite(this)) return
             android.provider.Settings.System.putInt(
-                contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, saved)
+                contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, target.first)
+            android.provider.Settings.System.putInt(
+                contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, target.second)
             GadgetState.log("おやすみ時間が終わったので画面の明るさを戻しました")
         }
     }
@@ -969,19 +979,25 @@ class GadgetService : Service() {
         }
 
         override fun setBrightnessPercent(percent: Int): Int? {
-            if (!android.provider.Settings.System.canWrite(this@GadgetService)) return null
-            val resolver = contentResolver
+            // Window-level only: switch the app to its manual brightness
+            // mode at the requested level. The system brightness and its
+            // mode (adaptive included) are never written from here, so no
+            // WRITE_SETTINGS grant is needed either.
+            val p = Prefs(this@GadgetService)
             val target = percent.coerceIn(0, 100)
-            android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
-                android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS,
-                (target * 255 / 100).coerceAtLeast(1))
+            p.manualBrightness = target / 100f
+            p.brightnessMode = BrightnessMode.MANUAL
             GadgetState.showLevel("brightness", target / 100f)
             return target
         }
 
         override fun brightnessPercent(): Int? {
-            if (!android.provider.Settings.System.canWrite(this@GadgetService)) return null
+            val p = Prefs(this@GadgetService)
+            if (p.brightnessMode == BrightnessMode.MANUAL && p.manualBrightness >= 0f) {
+                return Math.round(p.manualBrightness * 100)
+            }
+            // Following the system (or the sensor curve): report the level
+            // the system is at right now — a read, nothing is written.
             val raw = android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128)
             return (raw * 100 + 127) / 255
         }
@@ -1594,7 +1610,19 @@ class GadgetService : Service() {
         bool("come_to_front")?.let { v -> p.comeToFront = v; done += "come_to_front" }
         bool("return_to_front")?.let { v -> p.returnToFront = v; done += "return_to_front" }
         bool("show_server_pill")?.let { v -> p.showServerPill = v; GadgetState.setServerPill(v); done += "show_server_pill" }
-        bool("auto_brightness")?.let { v -> p.autoBrightness = v; done += "auto_brightness" }
+        val brightnessModeKey = str("brightness_mode")
+        if (brightnessModeKey != null) {
+            p.brightnessMode = BrightnessMode.fromKey(brightnessModeKey)
+            done += "brightness_mode"
+        } else {
+            // Old backups / hub payloads only carry auto_brightness: true
+            // meant the app's own sensor curve, false the system default.
+            bool("auto_brightness")?.let { v ->
+                p.brightnessMode = BrightnessMode.fromLegacyAuto(v)
+                done += "brightness_mode"
+            }
+        }
+        num("manual_brightness")?.let { v -> p.manualBrightness = v.toFloat().coerceIn(0f, 1f); done += "manual_brightness" }
         bool("laptop_notifications")?.let { v -> p.laptopNotifications = v; done += "laptop_notifications" }
         str("wake_sensitivity")?.let { v ->
             WakeWord.Sensitivity.entries.firstOrNull { it.name == v }?.let { setWakeSensitivity(it); done += "wake_sensitivity" }
@@ -2596,6 +2624,9 @@ class GadgetService : Service() {
             firmwareVersion = BuildConfig.VERSION_NAME,
             sdkToken = sdkToken,
         )
+        // Close out any earlier attempt first: a GATT server left open by a
+        // previous session can make the new one's openGattServer fail.
+        stopPairing(null)
         lateinit var controller: SetupController
         val server = BleSetupServer(
             context = this,
@@ -2908,11 +2939,21 @@ class Prefs(context: Context) {
         set(v) = prefs.edit().putStringSet("announced_alerts", v.toSet()).apply()
 
     /** Come back to the front after a minute behind another app. */
-    /** Brightness picked on the swipe-down panel while auto brightness is off (-1: the system's). */
+    /** The manual brightness level (0..1) used in BrightnessMode.MANUAL (-1: unset). */
     var manualBrightness: Float
         get() = prefs.getFloat("manual_brightness", -1f)
         set(v) = prefs.edit().putFloat("manual_brightness", v).apply()
 
+    /**
+     * How the window brightness is decided (see [BrightnessMode]). The
+     * default is SYSTEM for every install, old ones included: the legacy
+     * auto_brightness key no longer takes part in the decision.
+     */
+    var brightnessMode: BrightnessMode
+        get() = BrightnessMode.fromKey(prefs.getString("brightness_mode", null))
+        set(v) = prefs.edit().putString("brightness_mode", v.key).apply()
+
+    /** Legacy key (the old app-auto switch). Kept so old backups still parse; nothing decides from it. */
     var autoBrightness: Boolean
         get() = prefs.getBoolean("auto_brightness", true)
         set(v) = prefs.edit().putBoolean("auto_brightness", v).apply()
@@ -3199,6 +3240,16 @@ class Prefs(context: Context) {
         get() = prefs.getInt("quiet_dim_saved", -1)
         set(v) = prefs.edit().putInt("quiet_dim_saved", v).apply()
 
+    /**
+     * The SCREEN_BRIGHTNESS_MODE (0 = manual, 1 = automatic) saved alongside
+     * [quietDimSaved] and restored with it, so a system that was on adaptive
+     * brightness returns to adaptive. Dims saved by older versions have no
+     * mode stored; those restore as automatic (the mode the dim forced off).
+     */
+    var quietDimSavedMode: Int
+        get() = prefs.getInt("quiet_dim_saved_mode", QuietDimRestore.MODE_AUTOMATIC)
+        set(v) = prefs.edit().putInt("quiet_dim_saved_mode", v).apply()
+
     var wakeSensitivity: WakeWord.Sensitivity
         get() = runCatching { WakeWord.Sensitivity.valueOf(prefs.getString("wake_sensitivity", null) ?: "HIGH") }
             .getOrDefault(WakeWord.Sensitivity.HIGH)
@@ -3441,6 +3492,7 @@ class Prefs(context: Context) {
             "auto_restart_last_ms", "auto_restart_weekly",
             "background", "bedtime_hint",
             "blob_birthday", "blob_energy", "blob_friend", "blob_name", "blob_room", "blob_sounds",
+            "brightness_mode",
             "caption_size", "clock_face", "come_to_front", "custom_commands", "daily_thing", "daily_thing_json",
             "day_night_look", "desktop_colors", "desktop_updated_ms", "diary", "dismissed_alerts",
             "display_name", "error_cue", "follow_up", "frame_clock", "frame_delay_min", "frame_favs",
@@ -3448,7 +3500,7 @@ class Prefs(context: Context) {
             "laptop_break", "laptop_known_apps", "laptop_muted_apps", "laptop_notifications",
             "manual_brightness", "mic_off", "mic_source", "morning_brief", "muse_name", "night_off_min",
             "night_scene", "page_order", "pages_hidden", "pairing_cue", "puff_away_sleepovers", "puff_house_build",
-            "puff_sniffles", "quiet_dim", "quiet_dim_saved", "quiet_enabled", "quiet_end",
+            "puff_sniffles", "quiet_dim", "quiet_dim_saved", "quiet_dim_saved_mode", "quiet_enabled", "quiet_end",
             "quiet_end_weekend", "quiet_skip_until", "quiet_start", "quiet_start_weekend",
             "quiet_until", "return_to_front", "room_sense", "show_gadget_alerts",
             "show_muse_initiated", "show_server_pill", "speak_replies", "still_until", "theme",

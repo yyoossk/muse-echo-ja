@@ -117,7 +117,7 @@ class MainActivity : ComponentActivity() {
             sleepAfterNightLight = false
             if (GadgetState.quiet.value && GadgetState.roomDark.value != false) {
                 GadgetState.startNightLight()
-                window.attributes = window.attributes.apply { screenBrightness = NIGHT_LIGHT_LEVEL }
+                applyImmediateBrightness(NIGHT_LIGHT_LEVEL)
             }
             // Tucked in for the night: a touch gets it up again.
             if (GadgetState.tuckedIn.value) {
@@ -127,7 +127,7 @@ class MainActivity : ComponentActivity() {
             // The first tap on a sleeping screen only wakes it.
             if (GadgetState.asleep.value) {
                 GadgetState.setAsleep(false)
-                window.attributes = window.attributes.apply { screenBrightness = if (GadgetState.nightLight.value) NIGHT_LIGHT_LEVEL else 0.05f }
+                applyImmediateBrightness(if (GadgetState.nightLight.value) NIGHT_LIGHT_LEVEL else 0.05f)
                 return true
             }
             // The photo frame handles its own touches (a tap ends it, press and hold for favourite / hide).
@@ -229,20 +229,41 @@ class MainActivity : ComponentActivity() {
 
     private fun applyBrightness() {
         val p = com.rusty.museecho.gadget.Prefs(this)
-        val target = brightnessOverride
-            ?: if (p.autoBrightness && autoLevel >= 0f) autoLevel
-            else if (!p.autoBrightness && p.manualBrightness >= 0f) p.manualBrightness
-            else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        // The mode decides (see BrightnessControl): in system mode the
+        // target is always BRIGHTNESS_OVERRIDE_NONE, whatever override or
+        // sensor level is pending — the window follows the system.
+        val target = com.rusty.museecho.gadget.BrightnessControl.target(
+            p.brightnessMode, brightnessOverride, autoLevel, p.manualBrightness,
+        ) ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         if (abs(window.attributes.screenBrightness - target) > 0.008f) {
             window.attributes = window.attributes.apply { screenBrightness = target }
         }
     }
 
     /**
+     * A one-off brightness level from the touch handler (the night light,
+     * waking from asleep). In system mode the window must stay on the
+     * system's brightness, so this re-applies the decision (which clears
+     * any override to BRIGHTNESS_OVERRIDE_NONE) instead of writing [level].
+     * The state transitions around it happen either way.
+     */
+    private fun applyImmediateBrightness(level: Float) {
+        if (com.rusty.museecho.gadget.Prefs(this).brightnessMode ==
+            com.rusty.museecho.gadget.BrightnessMode.SYSTEM
+        ) {
+            applyBrightness()
+            return
+        }
+        window.attributes = window.attributes.apply { screenBrightness = level }
+    }
+
+    /**
      * Auto brightness from the light sensor: brightness follows the log of the room's lux
      * (people see light roughly logarithmically), eased over a couple of seconds so it never
      * jumps, and only stepping when the change is noticeable (the screen's own glow reaches
-     * the sensor, so tiny wobbles are ignored).
+     * the sensor, so tiny wobbles are ignored). The level computed here only drives the
+     * window in APP_AUTO mode — in system mode applyBrightness always follows the system —
+     * but the day/night look (Palette.lift) tracks the room in every mode.
      */
     private fun autoBrightness() {
         lifecycleScope.launch {
@@ -324,7 +345,7 @@ class MainActivity : ComponentActivity() {
 
         override fun brightnessLevel(): Int? {
             val p = com.rusty.museecho.gadget.Prefs(this@MainActivity)
-            return if (p.autoBrightness || p.manualBrightness < 0f) null
+            return if (p.brightnessMode != com.rusty.museecho.gadget.BrightnessMode.MANUAL || p.manualBrightness < 0f) null
             else Math.round(p.manualBrightness * 100)
         }
 
@@ -334,7 +355,7 @@ class MainActivity : ComponentActivity() {
             // The same Prefs the swipe-down panel writes; applyBrightness()
             // picks the change up on its next pass.
             p.manualBrightness = next / 100f
-            p.autoBrightness = false
+            p.brightnessMode = com.rusty.museecho.gadget.BrightnessMode.MANUAL
             return next
         }
 

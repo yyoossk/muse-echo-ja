@@ -353,18 +353,27 @@ class EchoCommands(
     }
 
     private fun brightness(level: Int?): JsonObject {
-        val resolver = context.contentResolver
+        val p = Prefs(context)
         if (level != null) {
-            if (!Settings.System.canWrite(context)) {
-                return commandError("this app isn't allowed to change system settings yet; " +
-                    "grant it with: adb shell appops set ${context.packageName} WRITE_SETTINGS allow")
-            }
-            Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, (level.coerceIn(0, 100) * 255 / 100).coerceAtLeast(1))
-            GadgetState.showLevel("brightness", level / 100f)
+            // Window-level only: the app switches to its manual brightness
+            // mode at the requested level. The system brightness and its
+            // mode (adaptive included) are never written, so no
+            // WRITE_SETTINGS grant is needed.
+            val target = level.coerceIn(0, 100)
+            p.manualBrightness = target / 100f
+            p.brightnessMode = BrightnessMode.MANUAL
+            GadgetState.showLevel("brightness", target / 100f)
+            return commandOk(buildJsonObject { put("level", target) })
         }
-        val raw = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-        return commandOk(buildJsonObject { put("level", (raw * 100 + 127) / 255) })
+        val current = if (p.brightnessMode == BrightnessMode.MANUAL && p.manualBrightness >= 0f) {
+            Math.round(p.manualBrightness * 100)
+        } else {
+            // Following the system (or the sensor curve): report the level
+            // the system is at right now — a read, nothing is written.
+            val raw = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+            (raw * 100 + 127) / 255
+        }
+        return commandOk(buildJsonObject { put("level", current) })
     }
 
     private suspend fun say(text: String?): JsonObject {

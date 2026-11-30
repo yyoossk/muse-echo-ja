@@ -644,7 +644,8 @@ class Chores(
             put("come_to_front", p.comeToFront)
             put("return_to_front", p.returnToFront)
             put("show_server_pill", p.showServerPill)
-            put("auto_brightness", p.autoBrightness)
+            put("brightness_mode", p.brightnessMode.key)
+            put("manual_brightness", p.manualBrightness)
             put("laptop_notifications", p.laptopNotifications)
             put("wake_sensitivity", p.wakeSensitivity.name)
             put("guest_until_ms", GadgetState.guestUntil.value)
@@ -659,6 +660,11 @@ class Chores(
             })
             // Friendly names and a line about each, where the internal names don't say enough.
             put("choice_labels", buildJsonObject {
+                put("brightness_mode", buildJsonObject {
+                    put("system", "システムに従う")
+                    put("manual", "手動で調整")
+                    put("app_auto", "アプリの自動調整")
+                })
                 put("wake_sensitivity", buildJsonObject {
                     WakeWord.Sensitivity.entries.forEach { put(it.name, it.label) }
                 })

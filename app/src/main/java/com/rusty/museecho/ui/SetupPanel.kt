@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rusty.museecho.BuildConfig
 import com.rusty.museecho.gadget.BlePairing
+import com.rusty.museecho.gadget.BrightnessMode
 import com.rusty.museecho.gadget.DownloadControl
 import com.rusty.museecho.gadget.ErrorLog
 import com.rusty.museecho.gadget.GadgetState
@@ -123,7 +124,10 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     var qaMessage by remember { mutableStateOf<String?>(null) }
     val uiScope = androidx.compose.runtime.rememberCoroutineScope()
     var weatherMessage by remember { mutableStateOf<String?>(null) }
-    val bleOk = remember { actions.blePairingSupported() }
+    // Not remembered: recomputed on every recomposition, so a stale "false"
+    // (from before Bluetooth was toggled or the stack recovered) can't
+    // outlive its cause while the panel stays open.
+    val bleOk = actions.blePairingSupported()
     val museName by GadgetState.museName.collectAsState()
     var nameField by remember { mutableStateOf(museName) }
     var laptopHost by remember { mutableStateOf(actions.laptopHost()) }
@@ -785,10 +789,31 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     front = it
                     prefs.comeToFront = it
                 }
-                var autoBright by remember { mutableStateOf(prefs.autoBrightness) }
-                ToggleRow("明るさ自動調整", "部屋の明るさに合わせます。暗い所では暗く、明るい所では明るく", autoBright) {
-                    autoBright = it
-                    prefs.autoBrightness = it
+                var brightMode by remember { mutableStateOf(prefs.brightnessMode) }
+                var brightLevel by remember { mutableStateOf(prefs.manualBrightness.takeIf { it >= 0f } ?: 0.6f) }
+                Body("画面の明るさ", Palette.ink)
+                ChoiceRow(
+                    options = listOf("system" to "システムに従う", "manual" to "手動で調整", "app_auto" to "アプリの自動調整"),
+                    selected = brightMode.key,
+                ) { key ->
+                    brightMode = BrightnessMode.fromKey(key)
+                    prefs.brightnessMode = brightMode
+                    if (brightMode == BrightnessMode.MANUAL && prefs.manualBrightness < 0f) {
+                        prefs.manualBrightness = brightLevel
+                    }
+                }
+                Body(when (brightMode) {
+                    BrightnessMode.SYSTEM -> "端末の明るさ設定そのままです。システムの明るさ自動調整がオンなら、そちらに従います。"
+                    BrightnessMode.MANUAL -> "下のスライダーの明るさに固定します。"
+                    BrightnessMode.APP_AUTO -> "部屋の明るさに合わせます。暗い所では暗く、明るい所では明るく。"
+                }, Palette.muted)
+                if (brightMode == BrightnessMode.MANUAL) {
+                    androidx.compose.material3.Slider(
+                        value = brightLevel,
+                        onValueChange = { brightLevel = it; prefs.manualBrightness = it },
+                        valueRange = 0.04f..1f,
+                    )
+                    Body("明るさ ${(brightLevel * 100).roundToInt()}%", Palette.muted)
                 }
                 val guestOn = rememberGuest()
                 ToggleRow("ゲストモード", "予定・メモ・履歴・リマインダーを4時間隠します（上の目のボタンでも同じ）", guestOn) {
