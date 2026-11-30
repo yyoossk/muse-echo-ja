@@ -25,6 +25,9 @@ object WakeModel {
     fun dir(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.filesDir, WakeWord.MODEL_DIR_NAME)
 
+    /** Top-level parts a complete model folder has; the startup check (ModelCheck) uses this list. */
+    val REQUIRED_PARTS = listOf("am", "graph", "conf", "ivector")
+
     /** Same check [WakeWord.modelPresent] does, without needing the service. */
     fun present(context: Context): Boolean {
         val d = dir(context)
@@ -40,40 +43,80 @@ object WakeModel {
      * Download and install the model. [onProgress] gets 0..100 while the zip
      * downloads (extraction afterwards is quick and unreported). Returns null
      * on success, else a Japanese error message. [control] cancels: the HTTP
-     * call is cancelled (the socket closes mid-transfer), the partial zip is
-     * deleted, any already-installed model is left untouched, and the result
-     * is [DownloadControl.CANCELLED_MESSAGE].
+     * call is cancelled (the socket closes mid-transfer) and any
+     * already-installed model is left untouched; the result is
+     * [DownloadControl.CANCELLED_MESSAGE]. An interrupted attempt (cancel,
+     * network failure) keeps its partial zip, and the next attempt resumes
+     * from it with a Range request instead of starting over.
      */
-    suspend fun download(context: Context, control: DownloadControl, onProgress: (Int) -> Unit): String? = withContext(Dispatchers.IO) {
+    suspend fun download(context: Context, control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit = {}): String? {
+        // A corrupt download (bad zip, missing model folders) gets one
+        // automatic fresh attempt — the bad zip is deleted by the first
+        // attempt, so the retry really does start over (see VerifyRetry).
+        var attempt = 0
+        while (true) {
+            val problem = downloadOnce(context, control, onProgress, onDetail)
+            if (!VerifyRetry.shouldRetry(problem, attempt)) return problem
+            GadgetState.log("ウェイクワードのモデルの検証に失敗したため、ダウンロードし直します")
+            attempt++
+        }
+    }
+
+    private suspend fun downloadOnce(context: Context, control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit = {}): String? = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val zipFile = File(appCtx.cacheDir, "vosk-model-ja.zip")
+        var installed = false
         try {
+            val existing = if (zipFile.isFile) zipFile.length() else 0L
+            // Stop before the transfer, not in the middle of it: the zip
+            // and the unpacked model both need room (see StorageSpace).
+            val free = minOf(StorageSpace.freeBytes(zipFile), StorageSpace.freeBytes(dir(appCtx)))
+            if (StorageSpace.insufficient(free, StorageSpace.WAKE_MODEL_NEEDED_BYTES, existing)) {
+                return@withContext StorageSpace.shortageMessage(StorageSpace.WAKE_MODEL_NEEDED_BYTES, free)
+            }
             val req = Request.Builder().url(ZIP_URL)
                 .header("User-Agent", "MuseEcho-JA (wake-word model download)")
+                .apply { DownloadResume.rangeHeader(existing)?.let { header("Range", it) } }
                 .build()
             val call = http.newCall(req)
             control.attach(call)
             try {
                 call.execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext "ダウンロードに失敗しました（HTTP ${resp.code}）"
-                    val body = resp.body ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
-                    val total = body.contentLength()
-                    body.byteStream().use { input ->
-                        zipFile.outputStream().use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            var done = 0L
-                            var lastPct = -1
-                            while (true) {
-                                if (control.isCancelled) throw DownloadCancelledException()
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                done += n
-                                if (total > 0) {
-                                    val pct = (done * 100 / total).toInt()
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        onProgress(pct)
+                    when {
+                        // The kept file already is the whole zip (a previous
+                        // attempt downloaded it but didn't get to install).
+                        resp.code == 416 && existing > 0L -> onProgress(100)
+                        !resp.isSuccessful -> return@withContext "ダウンロードに失敗しました（HTTP ${resp.code}）"
+                        else -> {
+                            val body = resp.body ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
+                            val append = existing > 0L && DownloadResume.appends(resp.code)
+                            val total = DownloadResume.totalBytes(body.contentLength(), existing, append)
+                            val eta = if (total > 0) DownloadEta(total) else null
+                            var lastDetail: String? = null
+                            body.byteStream().use { input ->
+                                java.io.FileOutputStream(zipFile, append).use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    var done = if (append) existing else 0L
+                                    var lastPct = -1
+                                    while (true) {
+                                        if (control.isCancelled) throw DownloadCancelledException()
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        out.write(buf, 0, n)
+                                        done += n
+                                        if (total > 0) {
+                                            val pct = (done * 100 / total).toInt().coerceIn(0, 100)
+                                            if (pct != lastPct) {
+                                                lastPct = pct
+                                                onProgress(pct)
+                                            }
+                                            eta?.sample(done, System.currentTimeMillis())?.let { d ->
+                                                if (d != lastDetail) {
+                                                    lastDetail = d
+                                                    onDetail(d)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -102,6 +145,7 @@ object WakeModel {
                         val out = File(tmp, rel)
                         // No escaping the staging dir, whatever the zip claims.
                         if (!out.canonicalPath.startsWith(tmp.canonicalPath + File.separator)) {
+                            zipFile.delete() // corrupt: don't keep it for a resume
                             return@withContext "モデルの zip が不正でした"
                         }
                         if (entry.isDirectory) {
@@ -114,6 +158,7 @@ object WakeModel {
                     }
                 }
                 if (!File(tmp, "am").isDirectory || !File(tmp, "graph").isDirectory) {
+                    zipFile.delete() // not a usable model zip: don't keep it for a resume
                     return@withContext "モデルの zip に必要なフォルダ（am / graph）がありませんでした"
                 }
                 if (modelDir.exists()) modelDir.deleteRecursively()
@@ -126,6 +171,7 @@ object WakeModel {
             }
             if (!present(appCtx)) return@withContext "モデルを置けませんでした"
             GadgetState.log("ウェイクワードの音声モデルをダウンロードしました")
+            installed = true
             null
         } catch (e: DownloadCancelledException) {
             DownloadControl.CANCELLED_MESSAGE
@@ -134,7 +180,9 @@ object WakeModel {
             if (control.isCancelled) DownloadControl.CANCELLED_MESSAGE
             else "ダウンロードに失敗しました： ${e.message ?: "通信エラー"}"
         } finally {
-            zipFile.delete()
+            // Only a finished install drops the zip; an interrupted attempt
+            // keeps its partial file so the next attempt can resume.
+            if (installed) zipFile.delete()
         }
     }
 }

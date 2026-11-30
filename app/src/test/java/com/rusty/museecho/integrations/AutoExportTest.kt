@@ -65,6 +65,43 @@ class AutoExportTest {
     }
 
     @Test
+    fun pruneKeepsOnlyTheNewestGenerations() {
+        val names = listOf(
+            "muse-echo-backup-20261120-0900.json",
+            "muse-echo-backup-20261127-0900.json",
+            "muse-echo-backup-20261125-0900.json",
+            "muse-echo-backup-20261129-0900.json",
+        )
+        // Timestamped names sort by age; keeping 2 drops the oldest two.
+        assertEquals(
+            listOf("muse-echo-backup-20261125-0900.json", "muse-echo-backup-20261120-0900.json"),
+            AutoExport.pruneCandidates(names, keep = 2),
+        )
+        assertEquals(emptyList<String>(), AutoExport.pruneCandidates(names, keep = 4))
+        assertEquals(emptyList<String>(), AutoExport.pruneCandidates(names, keep = 10))
+    }
+
+    @Test
+    fun pruneNeverTouchesOtherFiles() {
+        val names = listOf(
+            "muse-echo-backup-20261120-0900.json",
+            "muse-echo-backup-20261129-0900.json",
+            "大切なメモ.json",
+            "muse-echo-backup.json", // not one of ours: no timestamp
+            "写真.jpg",
+        )
+        assertEquals(
+            listOf("muse-echo-backup-20261120-0900.json"),
+            AutoExport.pruneCandidates(names, keep = 1),
+        )
+        // A keep of 0 or less still keeps the newest one.
+        assertEquals(
+            listOf("muse-echo-backup-20261120-0900.json"),
+            AutoExport.pruneCandidates(names, keep = 0),
+        )
+    }
+
+    @Test
     fun fileNameIsTimestampedJson() {
         val name = AutoExport.fileName(now)
         assertTrue(name, name.matches(Regex("muse-echo-backup-\\d{8}-\\d{4}\\.json")))

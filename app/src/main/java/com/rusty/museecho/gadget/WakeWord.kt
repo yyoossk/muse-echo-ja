@@ -75,44 +75,60 @@ class WakeWord(
     @Volatile
     private var sensitivity = Sensitivity.HIGH
 
-    /** Start listening for [phrase]. Returns an error message, or null when it's listening. */
+    /** Low-memory mode (see [WakeMemory]): smaller buffers, and the model
+     * is unloaded whenever listening stops. Set by the latest [start]. */
+    @Volatile
+    private var lowMemory = false
+
+    /**
+     * Start listening for [phrase] — and for the optional second phrase
+     * [phrase2]: either one wakes the Echo. Returns an error message, or
+     * null when it's listening.
+     */
     @SuppressLint("MissingPermission") // the caller checks RECORD_AUDIO
-    fun start(phrase: String, sensitivity: Sensitivity = Sensitivity.HIGH): String? {
+    fun start(phrase: String, sensitivity: Sensitivity = Sensitivity.HIGH, phrase2: String = "", lowMemory: Boolean = false): String? {
         this.sensitivity = sensitivity
+        this.lowMemory = lowMemory
         stop()
         if (!modelPresent) return "音声モデルがありません（vosk-model-small-ja-0.22 をアプリの files フォルダに vosk-model として置いてください）"
         val words = phraseWords(phrase)
         if (words.isEmpty()) return "ウェイクフレーズが空です"
-        val target = words.joinToString(" ")
+        // A second phrase that tokenises to the same words adds nothing.
+        val words2 = phraseWords(phrase2).takeIf { it.isNotEmpty() && it != words }
+        // Either kana script wakes it: the model's vocabulary mixes
+        // scripts (ねえ / ミューズ), so the typed spelling must not matter.
+        val phrases = KanaVariants.expand(listOfNotNull(words, words2))
+        val targets = phrases.map { it.joinToString(" ") }
         // The first word ("ねえ") is short and often heard as noise; at the most
-        // eager sensitivity the phrase's last word alone also counts. A one-word
+        // eager sensitivity a phrase's last word alone also counts. A one-word
         // phrase needs no short target: the whole phrase is that word.
-        val shortTarget = shortTargetFor(words, sensitivity)
+        val shortTargets = phrases.map { shortTargetFor(it, sensitivity) }
         running = true
         paused = false
         worker = thread(name = "wake-word", isDaemon = true) {
             try {
                 LibVosk.setLogLevel(LogLevel.WARNINGS)
                 val m = model ?: Model(modelDir.absolutePath).also { model = it }
-                // Everyday words sit alongside the phrase so ordinary speech has somewhere else to
-                // land, instead of being squeezed into the closest thing to the phrase.
-                val grammar = JsonArray(grammarEntries(words, sensitivity).map { JsonPrimitive(it) }).toString()
+                // Everyday words sit alongside the phrases so ordinary speech has somewhere else to
+                // land, instead of being squeezed into the closest thing to a phrase.
+                val grammar = JsonArray(grammarEntriesMulti(phrases, sensitivity).map { JsonPrimitive(it) }).toString()
                 Recognizer(m, RATE.toFloat(), grammar).use { rec ->
                     rec.setWords(true)
-                    listen(rec, target, shortTarget)
+                    listen(rec, targets, shortTargets)
                 }
             } catch (e: Throwable) {
                 log("wake word stopped: ${e.message}")
                 running = false
             }
         }
-        log("listening for \"$target\" (${sensitivity.label.lowercase()} sensitivity)")
+        log("listening for \"${targets.joinToString("\" / \"")}\" (${sensitivity.label.lowercase()} sensitivity)")
         return null
     }
 
     @SuppressLint("MissingPermission")
-    private fun listen(rec: Recognizer, target: String, shortTarget: String?) {
-        val bufBytes = maxOf(AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), 4096)
+    private fun listen(rec: Recognizer, targets: List<String>, shortTargets: List<String?>) {
+        val bufBytes = WakeMemory.audioBufferBytes(
+            AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), lowMemory)
         val chunk = ByteArray(RATE / 10 * 2) // 100 ms
         var record: AudioRecord? = null
         // Volume gate: in a quiet room Vosk sees nothing at all. Recent chunks
@@ -164,7 +180,7 @@ class WakeWord(
                 }
                 if (now >= feedUntil) {
                     preRoll.addLast(chunk.copyOf(n))
-                    if (preRoll.size > PRE_ROLL_CHUNKS) preRoll.removeFirst()
+                    if (preRoll.size > WakeMemory.preRollChunks(lowMemory)) preRoll.removeFirst()
                     continue
                 }
                 preRoll.clear()
@@ -179,12 +195,27 @@ class WakeWord(
                     continue
                 }
                 val need = sensitivity.minConf + if (noisy()) 0.05 else 0.0
-                val full = phraseConfidence(json, target.split(' '))
-                // The last word alone (Eager only): must be the whole utterance, and surer still.
-                val alone = if (shortTarget != null && !strict() && text == shortTarget) phraseConfidence(json, listOf(shortTarget)) else null
-                val heard = (full != null && full >= need) || (alone != null && alone >= minOf(0.97, need + 0.12))
-                if (!heard && (full != null || alone != null)) {
-                    log("wake word: heard \"$text\" but only %.0f%% sure; ignored".format(100 * (full ?: alone ?: 0.0)))
+                // Either phrase wakes it; each is judged the same way.
+                var heard = false
+                var best: Double? = null
+                for ((i, target) in targets.withIndex()) {
+                    val full = phraseConfidence(json, target.split(' '))
+                    if (full != null) {
+                        if (best == null || full > best) best = full
+                        if (full >= need) heard = true
+                    }
+                    // The last word alone (Eager only): must be the whole utterance, and surer still.
+                    val short = shortTargets.getOrNull(i)
+                    if (short != null && !strict() && text == short) {
+                        val alone = phraseConfidence(json, listOf(short))
+                        if (alone != null) {
+                            if (best == null || alone > best) best = alone
+                            if (alone >= minOf(0.97, need + 0.12)) heard = true
+                        }
+                    }
+                }
+                if (!heard && best != null) {
+                    log("wake word: heard \"$text\" but only %.0f%% sure; ignored".format(100 * best))
                 }
                 if (heard) {
                     rec.reset()
@@ -237,6 +268,34 @@ class WakeWord(
         }
     }
 
+    /**
+     * The post-download check: load the model from disk exactly as the
+     * listener will, build a recogniser and run a second of silence through
+     * it. Returns null when the whole pipeline works, else why not. Uses a
+     * throwaway [Model] — the listener's cached one may predate the
+     * download this is checking. Call on a worker thread (loading takes a
+     * moment, and on a 1 GB device it is the listener's memory twice over
+     * for that moment).
+     */
+    fun testLoad(): String? {
+        if (!modelPresent) return "音声モデルがありません"
+        return try {
+            LibVosk.setLogLevel(LogLevel.WARNINGS)
+            val m = Model(modelDir.absolutePath)
+            try {
+                Recognizer(m, RATE.toFloat()).use { rec ->
+                    rec.acceptWaveForm(ByteArray(RATE * 2), RATE * 2) // one second of silence
+                    rec.finalResult
+                }
+            } finally {
+                m.close()
+            }
+            null
+        } catch (e: Throwable) {
+            "モデルを読み込めませんでした： ${e.message ?: "不明なエラー"}"
+        }
+    }
+
     /** Hand the microphone over (e.g. to push-to-talk); [resume] takes it back. */
     fun pause() {
         paused = true
@@ -252,6 +311,12 @@ class WakeWord(
         running = false
         worker?.join(1500)
         worker = null
+        // Low-memory mode: don't keep the model resident between runs;
+        // the next start pays a reload from disk instead (see WakeMemory).
+        if (WakeMemory.releaseModelOnStop(lowMemory)) {
+            model?.close()
+            model = null
+        }
     }
 
     fun release() {
@@ -290,10 +355,22 @@ class WakeWord(
         }
 
         /** The Vosk grammar for the listener: the phrase, its short target, the stop word, distractors, [unk]. */
-        fun grammarEntries(words: List<String>, sensitivity: Sensitivity): List<String> {
-            val target = words.joinToString(" ")
-            return (listOfNotNull(target, shortTargetFor(words, sensitivity), STOP_WORD) +
-                DISTRACTORS.filter { it !in words } + "[unk]").distinct()
+        fun grammarEntries(words: List<String>, sensitivity: Sensitivity): List<String> =
+            grammarEntriesMulti(listOf(words), sensitivity)
+
+        /**
+         * The grammar for one or two phrases: every phrase, every short
+         * target, the stop word, distractors, [unk]. (A separate name, not
+         * an overload: List<String> and List<List<String>> erase to the
+         * same JVM signature.)
+         */
+        fun grammarEntriesMulti(phrases: List<List<String>>, sensitivity: Sensitivity): List<String> {
+            val usable = phrases.filter { it.isNotEmpty() }
+            val targets = usable.map { it.joinToString(" ") }
+            val shorts = usable.mapNotNull { shortTargetFor(it, sensitivity) }
+            val allWords = usable.flatten()
+            return (targets + shorts + listOf(STOP_WORD) +
+                DISTRACTORS.filter { it !in allWords } + "[unk]").distinct()
         }
 
         /** Root-mean-square level of 16-bit little-endian PCM, 0..32768. */

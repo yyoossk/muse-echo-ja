@@ -52,6 +52,6 @@ class SmallGadgetTest {
     @Test
     fun speechDropsMarkdownAndUrls() {
         val md = "## Today\n- **Rain** at 3pm\n- see [radar](https://x.test/r)\n\nMore at https://x.test/long ![map](https://x.test/m.png)"
-        assertEquals("Today\nRain at 3pm\nsee radar\nMore at a link", Markdown.toSpeech(md))
+        assertEquals("Today\nRain at 3pm\nsee radar\nMore at リンク", Markdown.toSpeech(md))
     }
 }

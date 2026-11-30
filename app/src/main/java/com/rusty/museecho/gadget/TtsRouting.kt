@@ -55,4 +55,33 @@ object TtsRouting {
      */
     fun captionsOnly(systemJapanese: Boolean, builtinPresent: Boolean): Boolean =
         !systemJapanese && !builtinPresent
+
+    /**
+     * Why nothing will be spoken, in one caption line — or null when the
+     * utterance does have a voice. Derived from the same facts [route]
+     * decides on, so the explanation can't drift from the behaviour: the
+     * user looking at a silent reply can tell whether the fix is a model
+     * download, a different engine choice, or waiting for the engine.
+     * [builtinPresent] (the on-disk pack check) separates "never
+     * downloaded" from "downloaded but won't load" on the built-in path.
+     */
+    fun silentReason(
+        choice: TtsEngineChoice,
+        systemReady: Boolean,
+        systemJapanese: Boolean,
+        builtinReady: Boolean,
+        builtinPresent: Boolean,
+    ): String? {
+        if (route(choice, systemReady, systemJapanese, builtinReady) != TtsRoute.NONE) return null
+        return when (choice) {
+            TtsEngineChoice.AUTO ->
+                if (builtinPresent) "内蔵音声を読み込めないため、字幕のみで表示しています"
+                else "日本語の音声が無いため、字幕のみで表示しています（設定から内蔵音声のモデルをダウンロードできます）"
+            TtsEngineChoice.SYSTEM ->
+                "読み上げエンジンの準備ができていないため、字幕のみで表示しています"
+            TtsEngineChoice.BUILTIN ->
+                if (builtinPresent) "内蔵音声を読み込めないため、字幕のみで表示しています"
+                else "内蔵音声のモデルが無いため、字幕のみで表示しています（設定からダウンロードできます）"
+        }
+    }
 }

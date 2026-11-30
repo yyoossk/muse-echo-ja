@@ -31,6 +31,49 @@ class ErrorLogTest {
     }
 
     @Test
+    fun pruneOldDropsOnlyDatedStaleEntries() {
+        val file = Files.createTempFile("errors", ".json").toFile()
+        val log = ErrorLog(file)
+        // Entries as add() writes them: "yyyy-MM-dd HH:mm:ss  message".
+        val now = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+            .parse("2026-11-30 12:00:00")!!.time
+        file.writeText(
+            """["2026-10-01 09:00:00  古いエラー","2026-11-29 09:00:00  新しいエラー","日付のない記録"]""",
+        )
+        assertEquals(1, log.pruneOld(now))
+        val kept = log.read()
+        assertEquals(2, kept.size)
+        assertTrue(kept.none { it.contains("古いエラー") })
+        assertTrue(kept.any { it.contains("新しいエラー") })
+        assertTrue(kept.any { it.contains("日付のない記録") })
+        // Nothing stale left: a second pass drops nothing.
+        assertEquals(0, log.pruneOld(now))
+        file.delete()
+    }
+
+    @Test
+    fun entriesCarryTheContextProvider() {
+        val file = Files.createTempFile("errors", ".json").toFile()
+        val log = ErrorLog(file)
+        try {
+            // No provider (the Setup viewer, tests): entries stay plain.
+            log.add("plain")
+            ErrorLog.contextProvider = { "直前の状態：画面：天気予報／操作：音声で質問（3秒前）" }
+            log.add("with context")
+            ErrorLog.contextProvider = { null }
+            log.add("no context known")
+        } finally {
+            ErrorLog.contextProvider = null
+        }
+        val entries = log.read()
+        assertEquals(3, entries.size)
+        assertTrue(entries[0].endsWith("plain"))
+        assertTrue(entries[1].endsWith("with context ｜ 直前の状態：画面：天気予報／操作：音声で質問（3秒前）"))
+        assertTrue(entries[2].endsWith("no context known"))
+        file.delete()
+    }
+
+    @Test
     fun missingOrBrokenFileReadsEmpty() {
         val file = Files.createTempFile("errors", ".json").toFile()
         file.writeText("not json")

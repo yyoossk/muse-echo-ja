@@ -126,6 +126,39 @@ object GadgetState {
         _replySource.value = source
     }
 
+    /** Why the current reply isn't being spoken (no Japanese voice, no
+     * model, …), shown as a caption line under the reply; null when the
+     * reply has a voice or the reason has been seen already. */
+    private val _speechNotice = MutableStateFlow<String?>(null)
+    val speechNotice: StateFlow<String?> = _speechNotice.asStateFlow()
+
+    fun setSpeechNotice(text: String?) {
+        _speechNotice.value = text
+    }
+
+    /** Which sentence of the reply is being read ("3 / 8 文"), for long
+     * replies; null when there is nothing to count (see [SpeechProgress]). */
+    private val _speechProgress = MutableStateFlow<String?>(null)
+    val speechProgress: StateFlow<String?> = _speechProgress.asStateFlow()
+
+    fun setSpeechProgress(index: Int, total: Int) {
+        _speechProgress.value = SpeechProgress.label(index, total)
+    }
+
+    fun clearSpeechProgress() {
+        _speechProgress.value = null
+    }
+
+    /** The built-in voice's model is loading right now (the startup
+     * preload, or the first reply that needs it); shown on the home
+     * screen so the wait doesn't look like a hang. */
+    private val _builtinPreparing = MutableStateFlow(false)
+    val builtinPreparing: StateFlow<Boolean> = _builtinPreparing.asStateFlow()
+
+    fun setBuiltinPreparing(on: Boolean) {
+        _builtinPreparing.value = on
+    }
+
     /** True while quiet hours are in effect. */
     private val _quiet = MutableStateFlow(false)
     val quiet: StateFlow<Boolean> = _quiet.asStateFlow()
@@ -153,6 +186,16 @@ object GadgetState {
 
     fun setMicOff(off: Boolean) {
         _micOff.value = off
+    }
+
+    /** The screen is off (the offline 「画面を消して」 command): the UI is
+     * covered in black until a tap or 「画面をつけて」 brings it back.
+     * Listening continues — that's how the voice way back works. */
+    private val _screenOff = MutableStateFlow(false)
+    val screenOff: StateFlow<Boolean> = _screenOff.asStateFlow()
+
+    fun setScreenOff(off: Boolean) {
+        _screenOff.value = off
     }
 
     /** What audio.play_url is playing, if anything. */
@@ -447,6 +490,14 @@ object GadgetState {
     /** Which idle page is showing: 0 clock, 1 agenda, 2 homelab. */
     private val _idlePage = MutableStateFlow(0)
     val idlePage: StateFlow<Int> = _idlePage.asStateFlow()
+
+    /** Note the screen on show / the last user action, for error records (see [LastContext]). */
+    fun noteScreen(name: String) = LastContext.noteScreen(name)
+
+    fun noteAction(label: String) = LastContext.noteAction(label, System.currentTimeMillis())
+
+    /** The "what just happened" line [ErrorLog] appends to new entries. */
+    fun contextDescription(): String? = LastContext.describe(System.currentTimeMillis())
 
     fun setIdlePage(p: Int) {
         _idlePage.value = p

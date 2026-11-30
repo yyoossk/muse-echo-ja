@@ -59,6 +59,49 @@ object AutoExport {
     fun fileName(nowMs: Long): String =
         "muse-echo-backup-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date(nowMs)) + ".json"
 
+    /**
+     * Generation management, kept pure for tests: of the files in the
+     * export folder, the ones to delete so only the newest [keep] exports
+     * remain. Only this feature's own names count (timestamped, so sorting
+     * by name sorts by age); anything else in the folder is never touched.
+     */
+    fun pruneCandidates(names: List<String>, keep: Int): List<String> {
+        val ours = names.filter { it.startsWith("muse-echo-backup-") && it.endsWith(".json") }
+            .sortedDescending()
+        return ours.drop(keep.coerceAtLeast(1))
+    }
+
+    /** Delete the exports [pruneCandidates] selects from the picked folder. */
+    private fun pruneOldExports(context: Context, treeUri: Uri, keep: Int) {
+        runCatching {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+            val found = mutableListOf<Pair<String, String>>() // document id to display name
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                ),
+                null, null, null,
+            )?.use { c ->
+                while (c.moveToNext()) found += c.getString(0) to (c.getString(1) ?: "")
+            }
+            val doomed = pruneCandidates(found.map { it.second }, keep).toSet()
+            var removed = 0
+            for ((docId, name) in found) {
+                if (name !in doomed) continue
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                if (runCatching { DocumentsContract.deleteDocument(context.contentResolver, docUri) }
+                        .getOrDefault(false)
+                ) removed++
+            }
+            if (removed > 0) {
+                GadgetState.log("古い自動書き出しを${removed}件消しました（新しい${keep}件を残します）")
+            }
+        }
+    }
+
     /** The picked folder's display name, for Setup; null when unresolvable. */
     fun folderName(context: Context, treeUriString: String): String? = runCatching {
         val treeUri = Uri.parse(treeUriString)
@@ -98,6 +141,7 @@ object AutoExport {
             } ?: error("ファイルを開けませんでした")
             prefs.autoExportLastMs = now
             GadgetState.log("設定を自動で書き出しました（$name）")
+            pruneOldExports(context, treeUri, prefs.autoExportKeep)
         }.onFailure {
             GadgetState.log("設定の自動書き出しに失敗しました： ${it.message ?: "不明なエラー"}")
         }

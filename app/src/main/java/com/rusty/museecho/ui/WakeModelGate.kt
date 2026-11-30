@@ -32,6 +32,7 @@ fun WakeModelGate(actions: UiActions) {
     val prefs = remember { Prefs(ctx) }
     var show by remember { mutableStateOf(!prefs.wakeModelOffered && !WakeModel.present(ctx)) }
     var progress by remember { mutableStateOf<Int?>(null) }
+    var detail by remember { mutableStateOf<String?>(null) }
     var control by remember { mutableStateOf<DownloadControl?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -54,7 +55,7 @@ fun WakeModelGate(actions: UiActions) {
                         progress = { (progress ?: 0) / 100f },
                         modifier = Modifier.padding(top = 12.dp),
                     )
-                    Text("ダウンロード中… ${progress}%", modifier = Modifier.padding(top = 6.dp))
+                    Text("ダウンロード中… ${progress}%" + (detail?.let { "（$it）" } ?: ""), modifier = Modifier.padding(top = 6.dp))
                 }
                 error?.let { Text(it, modifier = Modifier.padding(top = 8.dp)) }
             }
@@ -68,8 +69,9 @@ fun WakeModelGate(actions: UiActions) {
                     val c = DownloadControl()
                     control = c
                     scope.launch {
-                        val problem = actions.downloadWakeModel(c) { p -> progress = p }
+                        val problem = actions.downloadWakeModel(c, { p -> progress = p }) { d -> detail = d }
                         progress = null
+                        detail = null
                         control = null
                         if (problem == null) {
                             dismiss()

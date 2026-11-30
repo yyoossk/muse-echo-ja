@@ -25,6 +25,20 @@ import kotlin.math.abs
 class NeuralVoice(
     private val modelDir: () -> File,
     private val speechRate: () -> Float,
+    /** The user's reading dictionary, applied to the text before synthesis. */
+    private val dictionary: () -> List<ReadingDictionary.Entry> = { emptyList() },
+    /** Playback gain for the Setup volume boost (1.0 = off). */
+    private val gain: () -> Float = { 1.0f },
+    /** Breathing room between sentences, in ms (0 = none). */
+    private val sentencePauseMs: () -> Int = { 0 },
+    /** Level each sentence toward the running average (see [LoudnessNorm]). */
+    private val normalize: () -> Boolean = { false },
+    /** Lift the consonant band a little (see [ClarityFilter]). */
+    private val clarity: () -> Boolean = { false },
+    /** Speed-first synthesis for slow devices (see [BuiltinFastMode]). */
+    private val fastMode: () -> Boolean = { false },
+    /** Fires true while the model loads, false when it is done (or failed). */
+    private val onLoadingChanged: (Boolean) -> Unit = {},
     private val log: (String) -> Unit = { GadgetState.log(it) },
 ) {
     @Volatile private var tts: OfflineTts? = null
@@ -34,11 +48,17 @@ class NeuralVoice(
     @Volatile private var failed = false
 
     @Volatile private var stopRequested = false
+
+    /** Skip just the sentence playing now (see [skipSentence]). */
+    @Volatile private var skipSentence = false
     private val runId = AtomicLong(0)
     private val speakLock = Any()
 
     @Volatile private var peak = 0f
     @Volatile private var lastActiveMs = 0L
+
+    /** The running loudness target for [LoudnessNorm]; only touched under speakLock. */
+    private var normTarget = 0.0
 
     /** True when the selected voice's pack is on disk and loading hasn't failed. */
     val ready: Boolean get() = installed() && !failed
@@ -46,6 +66,17 @@ class NeuralVoice(
     fun installed(): Boolean {
         val d = modelDir()
         return File(d, "model.onnx").isFile && File(d, "lexicon.txt").isFile && File(d, "tokens.txt").isFile
+    }
+
+    /**
+     * Load the engine ahead of time (Setup's preload option), so the first
+     * reply doesn't pay the model-load cost. No-op without a pack on disk;
+     * a failed load is remembered by [engine] and reported when speech is
+     * actually attempted, not here.
+     */
+    fun preloadAsync() {
+        if (!installed()) return
+        thread(name = "neural-preload", isDaemon = true) { runCatching { engine() } }
     }
 
     /** After a (re)download: drop the loaded engine so the next speak reloads. */
@@ -66,6 +97,18 @@ class NeuralVoice(
         val lexicon = File(dir, "lexicon.txt")
         val tokens = File(dir, "tokens.txt")
         if (!model.isFile || !lexicon.isFile || !tokens.isFile) return null
+        // The load takes seconds on a slow device; say so on screen (the
+        // service wires this to GadgetState.builtinPreparing), so the wait
+        // for the first reply doesn't look like a hang.
+        onLoadingChanged(true)
+        try {
+            return loadEngine(dir, model, lexicon, tokens)
+        } finally {
+            onLoadingChanged(false)
+        }
+    }
+
+    private fun loadEngine(dir: File, model: File, lexicon: File, tokens: File): OfflineTts? {
         return try {
             val started = System.currentTimeMillis()
             val engine = OfflineTts(
@@ -98,76 +141,159 @@ class NeuralVoice(
         }
     }
 
+    /** Synthesis results, reused across utterances (see [SynthCache]). */
+    private val cache = SynthCache()
+
+    /** One sentence's audio, from the cache or freshly generated. */
+    private fun synthesize(engine: OfflineTts, part: String, speed: Float): SynthCache.Entry? {
+        cache.get(part, speed)?.let { return it }
+        val sink = SampleSink()
+        val audio = engine.generateWithCallback(part, 0, speed, sink.callback)
+        if (sink.error != null) {
+            log("内蔵の読み上げに失敗しました： ${sink.error}")
+            return null
+        }
+        val entry = SynthCache.Entry(sink.chunks, audio.sampleRate)
+        if (entry.chunks.isNotEmpty()) cache.put(part, speed, entry)
+        return entry
+    }
+
     /**
-     * Speak on the calling thread (use a worker). Streams: the engine is
-     * asked for one sentence at a time and samples are written to the track
-     * as they arrive, so playback starts with the first sentence while the
-     * rest still generate. [onStart] fires when audio actually begins.
+     * Speak on the calling thread (use a worker). The next sentence is
+     * synthesized on a side thread while the current one plays, so the
+     * gap between sentences is just the playback hand-off; sentences
+     * already in the [SynthCache] skip generation altogether. [onStart]
+     * fires when audio actually begins.
      */
-    fun speakBlocking(text: String, onStart: () -> Unit = {}) {
+    fun speakBlocking(text: String, onStart: () -> Unit = {}, onProgress: (Int, Int) -> Unit = { _, _ -> }) {
         val engine = engine() ?: return
         val id = runId.incrementAndGet()
         stopRequested = false
-        val parts = splitSentences(text)
+        skipSentence = false
+        // The reading dictionary rewrites how things are read, never what
+        // the captions show (callers keep the original text for those).
+        val parts = splitSentences(ReadingDictionary.apply(text, dictionary()))
         if (parts.isEmpty()) return
         synchronized(speakLock) {
             if (runId.get() != id) return
             var track: android.media.AudioTrack? = null
             var started = false
-            var lastEnd = 0f
+            val speed = BuiltinFastMode.synthSpeed(speechRate(), fastMode())
+            val pool = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                Thread(r, "neural-presynth").apply { isDaemon = true }
+            }
             try {
-                for (part in parts) {
+                var future = pool.submit(java.util.concurrent.Callable { synthesize(engine, parts[0], speed) })
+                for (i in parts.indices) {
                     if (stopRequested || runId.get() != id) break
-                    val sink = SampleSink()
-                    val speed = speechRate().coerceIn(0.5f, 2f)
-                    val audio = engine.generateWithCallback(part, 0, speed, sink.callback)
-                    if (sink.error != null) {
-                        log("内蔵の読み上げに失敗しました： ${sink.error}")
-                        break
+                    skipSentence = false
+                    val entry = runCatching { future.get() }.getOrNull() ?: break
+                    // Start the next sentence generating before this one plays.
+                    future = if (i + 1 < parts.size) {
+                        pool.submit(java.util.concurrent.Callable { synthesize(engine, parts[i + 1], speed) })
+                    } else {
+                        pool.submit(java.util.concurrent.Callable<SynthCache.Entry?> { null })
                     }
                     if (stopRequested || runId.get() != id) break
-                    val chunks = sink.chunks
+                    val chunks = entry.chunks
                     if (chunks.isEmpty()) continue
+                    onProgress(i + 1, parts.size)
                     if (track == null) {
-                        track = newTrack(audio.sampleRate)
+                        track = newTrack(entry.sampleRate)
                         track.play()
                     }
+                    // Loudness normalisation: pull this sentence toward
+                    // the running level of the ones before it, so the
+                    // volume doesn't jump between sentences. The gain is
+                    // applied at playback (like the boost), so the
+                    // synthesis cache stays level-agnostic.
+                    val normGain = if (normalize()) {
+                        val r = LoudnessNorm.rms(chunks)
+                        val g = LoudnessNorm.gainFor(r, normTarget)
+                        normTarget = LoudnessNorm.nextTarget(normTarget, r)
+                        g
+                    } else {
+                        1.0f
+                    }
+                    val clarityFilter = if (clarity()) ClarityFilter() else null
                     // Crossfade chunk edges: the model clicks there otherwise.
-                    val fade = (audio.sampleRate / 200).coerceAtLeast(1) // 5 ms
+                    val fade = (entry.sampleRate / 200).coerceAtLeast(1) // 5 ms
                     var prevTail = FloatArray(0)
                     for (chunk in chunks) {
-                        if (stopRequested || runId.get() != id) break
+                        if (stopRequested || skipSentence || runId.get() != id) break
                         val out = FloatArray(chunk.size)
                         System.arraycopy(chunk, 0, out, 0, chunk.size)
                         if (prevTail.isNotEmpty()) {
                             val m = minOf(fade, prevTail.size, out.size)
-                            for (i in 0 until m) {
-                                val t = (i + 1f) / (m + 1f)
-                                out[i] = prevTail[i] * (1f - t) + out[i] * t
+                            for (j in 0 until m) {
+                                val t = (j + 1f) / (m + 1f)
+                                out[j] = prevTail[j] * (1f - t) + out[j] * t
                             }
                         }
-                        writeAll(track, out)
-                        val p = out.maxOfOrNull { abs(it) } ?: 0f
+                        val clarified = clarityFilter?.process(out) ?: out
+                        val gained = applyGain(clarified, (gain() * normGain).coerceIn(0.3f, 3f))
+                        writeAll(track, gained)
+                        val p = gained.maxOfOrNull { abs(it) } ?: 0f
                         if (p > peak) peak = p
                         lastActiveMs = System.currentTimeMillis()
                         if (!started) {
                             started = true
                             onStart()
                         }
-                        prevTail = if (out.size > fade) out.copyOfRange(out.size - fade, out.size) else out
+                        prevTail = if (gained.size > fade) gained.copyOfRange(gained.size - fade, gained.size) else gained
                     }
-                    lastEnd = chunks.lastOrNull()?.lastOrNull() ?: 0f
+                    if (skipSentence) {
+                        // Cut this sentence off: drop the track (and its
+                        // buffered tail with it) and move straight on; the
+                        // next sentence opens a fresh one.
+                        track?.let { runCatching { it.stop() }; runCatching { it.release() } }
+                        track = null
+                        skipSentence = false
+                        continue
+                    }
+                    // The user's pause between sentences: silence on the
+                    // same track, so it costs no playback hand-off.
+                    if (i + 1 < parts.size && !stopRequested && runId.get() == id) {
+                        val pause = SentencePause.clampMs(sentencePauseMs())
+                        val t = track
+                        if (pause > 0 && t != null) {
+                            writeAll(t, FloatArray(SentencePause.silenceSamples(entry.sampleRate, pause)))
+                        }
+                    }
                 }
                 // Let the tail drain before the track goes away.
                 if (track != null && !stopRequested && runId.get() == id) Thread.sleep(350)
             } catch (t: Throwable) {
                 log("内蔵の読み上げに失敗しました： ${t.message ?: t.javaClass.simpleName}")
             } finally {
+                pool.shutdownNow()
                 runCatching { track?.stop() }
                 runCatching { track?.release() }
                 peak = 0f
             }
         }
+    }
+
+    /**
+     * The weekly self-test's synthesis (see [VoiceSelfTest]): generate
+     * the fixed test sentence without playing anything, and judge the
+     * samples. Call on a worker thread. False when the engine won't load
+     * or the audio isn't speech-shaped.
+     */
+    fun selfTest(): Boolean {
+        val engine = engine() ?: return false
+        val sink = SampleSink()
+        val audio = runCatching {
+            engine.generateWithCallback(VoiceSelfTest.TEST_SENTENCE, 0, 1.0f, sink.callback)
+        }.getOrNull() ?: return false
+        if (sink.error != null) return false
+        val all = FloatArray(sink.chunks.sumOf { it.size })
+        var off = 0
+        for (chunk in sink.chunks) {
+            chunk.copyInto(all, off)
+            off += chunk.size
+        }
+        return VoiceSelfTest.healthy(all, audio.sampleRate)
     }
 
     /** Receives generated chunks. A real class implementing the function
@@ -225,6 +351,11 @@ class NeuralVoice(
         runId.incrementAndGet()
     }
 
+    /** Drop the sentence playing now and carry on with the next one. */
+    fun skipSentence() {
+        skipSentence = true
+    }
+
     /** Recent output loudness 0..1 for the blob's speaking animation; -1 idle. */
     fun outputLevel(): Float {
         if (System.currentTimeMillis() - lastActiveMs > 250) return -1f
@@ -243,6 +374,18 @@ class NeuralVoice(
     }
 
     companion object {
+        /**
+         * The Setup volume boost: scale [samples] by [gain], hard-clipped
+         * to the valid range so loud peaks distort instead of wrapping.
+         * A gain of exactly 1 returns the input unchanged.
+         */
+        fun applyGain(samples: FloatArray, gain: Float): FloatArray {
+            if (gain == 1.0f) return samples
+            val out = FloatArray(samples.size)
+            for (i in samples.indices) out[i] = (samples[i] * gain).coerceIn(-1f, 1f)
+            return out
+        }
+
         /** Split into speakable chunks at Japanese sentence punctuation. */
         fun splitSentences(text: String): List<String> =
             firstChunks(text)

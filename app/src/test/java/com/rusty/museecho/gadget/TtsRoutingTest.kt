@@ -83,6 +83,39 @@ class TtsRoutingTest {
     }
 
     @Test
+    fun silentReasonExplainsOnlyWhenSilent() {
+        // A voice exists: no reason to show.
+        assertEquals(null, TtsRouting.silentReason(
+            TtsEngineChoice.AUTO, systemReady = true, systemJapanese = true, builtinReady = false, builtinPresent = false))
+        assertEquals(null, TtsRouting.silentReason(
+            TtsEngineChoice.BUILTIN, systemReady = false, systemJapanese = false, builtinReady = true, builtinPresent = true))
+        // AUTO with nothing Japanese at all: say so, and point at the download.
+        assertEquals(
+            "日本語の音声が無いため、字幕のみで表示しています（設定から内蔵音声のモデルをダウンロードできます）",
+            TtsRouting.silentReason(
+                TtsEngineChoice.AUTO, systemReady = true, systemJapanese = false, builtinReady = false, builtinPresent = false),
+        )
+        // AUTO with a pack on disk that won't load is a different problem.
+        assertEquals(
+            "内蔵音声を読み込めないため、字幕のみで表示しています",
+            TtsRouting.silentReason(
+                TtsEngineChoice.AUTO, systemReady = true, systemJapanese = false, builtinReady = false, builtinPresent = true),
+        )
+        // SYSTEM chosen but the engine isn't up.
+        assertEquals(
+            "読み上げエンジンの準備ができていないため、字幕のみで表示しています",
+            TtsRouting.silentReason(
+                TtsEngineChoice.SYSTEM, systemReady = false, systemJapanese = false, builtinReady = true, builtinPresent = true),
+        )
+        // BUILTIN chosen but the pack was never downloaded.
+        assertEquals(
+            "内蔵音声のモデルが無いため、字幕のみで表示しています（設定からダウンロードできます）",
+            TtsRouting.silentReason(
+                TtsEngineChoice.BUILTIN, systemReady = true, systemJapanese = true, builtinReady = false, builtinPresent = false),
+        )
+    }
+
+    @Test
     fun namesRoundTripAndDefault() {
         assertEquals(TtsEngineChoice.BUILTIN, TtsEngineChoice.fromName("BUILTIN"))
         assertEquals(TtsEngineChoice.SYSTEM, TtsEngineChoice.fromName("SYSTEM"))

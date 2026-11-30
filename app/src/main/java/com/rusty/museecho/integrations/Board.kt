@@ -100,7 +100,7 @@ class Glance(file: File) : JsonFileState<GlanceLine>(file, GlanceLine.serializer
 data class WeatherNow(
     val tempF: Int, val highF: Int, val lowF: Int, val summary: String, val atMs: Long,
     /** Tomorrow's forecast ("" if it wasn't in the response). */
-    val tomorrowSummary: String = "", val tomorrowHighF: Int? = null,
+    val tomorrowSummary: String = "", val tomorrowHighF: Int? = null, val tomorrowLowF: Int? = null,
     /** Wind right now, mph (0 if unknown). */
     val windMph: Int = 0,
 )
@@ -134,6 +134,7 @@ class Weather(private val http: OkHttpClient = OkHttpClient.Builder().callTimeou
                     atMs = System.currentTimeMillis(),
                     tomorrowSummary = second("weather_code")?.let { describe(it.toInt()) }.orEmpty(),
                     tomorrowHighF = second("temperature_2m_max")?.let { Math.round(it).toInt() },
+                    tomorrowLowF = second("temperature_2m_min")?.let { Math.round(it).toInt() },
                     windMph = ((current["wind_speed_10m"] as? JsonPrimitive)?.doubleOrNull ?: 0.0).let { Math.round(it).toInt() },
                 )
             }

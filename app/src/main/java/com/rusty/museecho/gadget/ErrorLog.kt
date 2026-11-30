@@ -19,8 +19,15 @@ class ErrorLog(private val file: File) {
 
     @Synchronized
     fun add(message: String) {
-        val list = (read() + "${stamp.format(Date())}  ${message.take(300)}").takeLast(MAX)
+        // What the user was just doing rides along (see LastContext), so a
+        // reported error says where it happened, not just what it was.
+        val context = runCatching { contextProvider?.invoke() }.getOrNull()
+        val entry = "${stamp.format(Date())}  ${message.take(300)}" + (context?.let { " ｜ $it" } ?: "")
+        val list = (read() + entry).takeLast(MAX)
         runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), list)) }
+        // Let the service react (the error cue sound, see ErrorCue). Best
+        // effort only: this also runs on the crash path, on a dying thread.
+        runCatching { onAdded?.invoke() }
     }
 
     @Synchronized
@@ -32,6 +39,25 @@ class ErrorLog(private val file: File) {
     @Synchronized
     fun clear() {
         runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), emptyList())) }
+    }
+
+    /**
+     * Drop entries older than [maxAgeMs] (30 days by default), so the log
+     * stays about what's wrong now instead of growing stale history. An
+     * entry whose leading timestamp can't be parsed is kept — never delete
+     * what can't be dated. Returns how many entries went; the file is only
+     * rewritten when something was dropped.
+     */
+    @Synchronized
+    fun pruneOld(nowMs: Long, maxAgeMs: Long = THIRTY_DAYS_MS): Int {
+        val entries = read()
+        val cutoff = nowMs - maxAgeMs
+        val kept = entries.filter { e -> entryTimeMs(e)?.let { it >= cutoff } ?: true }
+        val dropped = entries.size - kept.size
+        if (dropped > 0) {
+            runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), kept)) }
+        }
+        return dropped
     }
 
     /**
@@ -50,8 +76,33 @@ class ErrorLog(private val file: File) {
     }
 
     companion object {
+        /**
+         * Where "what the user was just doing" comes from, wired once by
+         * the service (GadgetState's LastContext). Null in tests and in the
+         * Setup viewer (which only reads), where entries stay plain.
+         */
+        @Volatile
+        var contextProvider: (() -> String?)? = null
+
+        /**
+         * Called after each entry is recorded, wired once by the service
+         * (the error cue sound). Null in tests and in the Setup viewer,
+         * which only reads.
+         */
+        @Volatile
+        var onAdded: (() -> Unit)? = null
+
         const val MAX = 25
+        const val THIRTY_DAYS_MS = 30L * 24 * 3600_000L
         private const val RELAUNCH_GAP_MS = 60_000L
+
+        private val STAMP_FORMAT = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+
+        /** The epoch ms of an entry's leading "yyyy-MM-dd HH:mm:ss" stamp, or null when it has none. */
+        fun entryTimeMs(entry: String): Long? {
+            if (entry.length < 19) return null
+            return runCatching { synchronized(STAMP_FORMAT) { STAMP_FORMAT.parse(entry.substring(0, 19)) } }.getOrNull()?.time
+        }
 
         /** Reopen the app in two seconds, at most once a minute. */
         fun scheduleRelaunch(context: android.content.Context) {

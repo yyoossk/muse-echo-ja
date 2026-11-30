@@ -42,6 +42,17 @@ fun GithubUpdateGate() {
     LaunchedEffect(Unit) {
         if (UpdateGateState.checked) return@LaunchedEffect
         UpdateGateState.checked = true
+        // The user's update-check window: outside it, the automatic check
+        // stays silent (the manual check in Setup always runs).
+        val prefs = com.rusty.museecho.gadget.Prefs(ctx.applicationContext)
+        if (!com.rusty.museecho.update.UpdateWindow.isAllowed(
+                prefs.updateWindowEnabled, prefs.updateWindowStart, prefs.updateWindowEnd,
+                java.time.LocalTime.now(),
+            )
+        ) {
+            com.rusty.museecho.gadget.GadgetState.log("更新確認の時間帯ではないため、自動の更新確認を省略しました")
+            return@LaunchedEffect
+        }
         val found = GithubUpdater(ctx.applicationContext).check()
         if (found != null && found.tag != UpdateGateState.dismissedTag &&
             found.tag != com.rusty.museecho.update.UpdateSkip.skippedTag(ctx.applicationContext)
@@ -61,6 +72,13 @@ fun GithubUpdateGate() {
         stage = UpdateStage.DOWNLOADING
         scope.launch {
             try {
+                // Safety net first: keep the pre-update settings on the
+                // device before the new build goes on. Never blocks: a
+                // failed save just means no backup this time.
+                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.rusty.museecho.update.PreUpdateBackup.save(ctx.applicationContext)
+                }
+                if (saved) com.rusty.museecho.gadget.GadgetState.log("更新の前に、設定のバックアップを保存しました")
                 val apk = updater.download(rel)
                 updater.install(apk)
                 stage = UpdateStage.NONE

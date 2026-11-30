@@ -54,6 +54,32 @@ class WakeWordTest {
     }
 
     @Test
+    fun grammarRegistersTwoPhrases() {
+        val entries = WakeWord.grammarEntriesMulti(
+            listOf(listOf("ねえ", "ミューズ"), listOf("ねえ", "アシスタント")),
+            WakeWord.Sensitivity.HIGH,
+        )
+        assert(entries.contains("ねえ ミューズ"))
+        assert(entries.contains("ねえ アシスタント"))
+        // At eager sensitivity both phrases also get their last-word short target.
+        assert(entries.contains("ミューズ"))
+        assert(entries.contains("アシスタント"))
+        assert(entries.contains(WakeWord.STOP_WORD))
+        assert(entries.contains("[unk]"))
+    }
+
+    @Test
+    fun grammarForTwoPhrasesSharesAShortTargetOnce() {
+        val entries = WakeWord.grammarEntriesMulti(
+            listOf(listOf("ねえ", "ミューズ"), listOf("ミューズ")),
+            WakeWord.Sensitivity.HIGH,
+        )
+        assert(entries.contains("ねえ ミューズ"))
+        // "ミューズ" is phrase 2 itself and phrase 1's short target: registered once.
+        assertEquals(1, entries.count { it == "ミューズ" })
+    }
+
+    @Test
     fun grammarRegistersOneWordJapanesePhrase() {
         val entries = WakeWord.grammarEntries(listOf("ミューズ"), WakeWord.Sensitivity.HIGH)
         assertEquals("ミューズ", entries.first())

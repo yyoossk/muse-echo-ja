@@ -46,8 +46,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -114,6 +116,12 @@ interface UiActions {
     fun toggleTalk()
     /** Stop the reply being spoken right now (either speech engine). */
     fun stopSpeaking()
+    /** Skip the sentence being read right now and move to the next one. */
+    fun skipSentence()
+    /** The manual brightness percent (null = automatic), for the home-screen brightness button. */
+    fun brightnessLevel(): Int?
+    /** Step the screen brightness to the next level (wrapping); returns the new percent. */
+    fun cycleBrightness(): Int
     fun sendText(text: String)
     fun micLevel(): Float
     fun dismissScreen()
@@ -128,7 +136,11 @@ interface UiActions {
     fun bleName(): String
     fun nodeId(): String
     fun dismissRinging()
+    /** Snooze what's ringing: silence it and ring again in five minutes. */
+    fun snoozeRinging()
     fun cancelTimer(id: String)
+    /** Cancel every timer and alarm at once. */
+    fun cancelAllTimers()
     fun blePairingSupported(): Boolean
     fun setMuseName(name: String)
     fun laptopHost(): String
@@ -140,6 +152,8 @@ interface UiActions {
     fun refreshQuiet()
     fun setMicOff(off: Boolean)
     fun morningBrief()
+    /** Read today's schedule aloud from the on-device agenda (works offline). */
+    fun speakTodaySchedule()
     fun findPhone()
     fun notes(): kotlinx.coroutines.flow.StateFlow<com.rusty.museecho.integrations.PinnedNote>
     fun removeNote(item: String)
@@ -170,9 +184,17 @@ interface UiActions {
     fun wakePhrase(): String
     fun wakeModelPresent(): Boolean
     fun setWakeWord(enabled: Boolean, phrase: String): String?
+    /** The optional second wake phrase ("" = only one phrase). */
+    fun wakePhrase2(): String
+    /** Save the second wake phrase and re-apply the wake word; null = ok, else what went wrong. */
+    fun setWakePhrase2(phrase: String): String?
+    /** Wake-word listening is paused until this epoch ms (0 = not paused). */
+    fun wakePauseUntil(): Long
+    /** Pause wake-word listening for [minutes] from now (0 = resume now). */
+    fun setWakePause(minutes: Int)
     /** Download the wake-word model; null on success, else what went wrong. Progress is 0..100.
      * Cancelling [control] aborts the download and returns the cancelled message. */
-    suspend fun downloadWakeModel(control: DownloadControl, onProgress: (Int) -> Unit): String?
+    suspend fun downloadWakeModel(control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit = {}): String?
     /** The system TTS voices for the voice picker: (name, label) pairs; empty until the engine is ready. */
     fun ttsVoices(): List<Pair<String, String>>
     /** Apply the saved TTS voice choice to the running engine. */
@@ -185,9 +207,15 @@ interface UiActions {
     fun systemJapaneseAvailable(): Boolean
     /** Download the selected built-in voice's model; null on success, else what went wrong. Progress is 0..100.
      * Cancelling [control] aborts the download and returns the cancelled message. */
-    suspend fun downloadBuiltinModel(control: DownloadControl, onProgress: (Int) -> Unit): String?
+    suspend fun downloadBuiltinModel(control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit = {}): String?
+    /** Copy the downloaded models into the picked folder (SAF tree URI); null on success, else what went wrong. */
+    suspend fun backupModels(treeUri: String): String?
+    /** Restore the models from the picked folder (SAF tree URI); null on success, else what went wrong. */
+    suspend fun restoreModels(treeUri: String): String?
     /** Reset all Setup preferences to defaults (pairing and token untouched), then restart the app. */
     fun resetSettings(onResult: (String) -> Unit)
+    /** Restart the app as-is: settings and pairing are untouched. */
+    fun restartApp()
     /** The full backup bundle as JSON text, for the file export in Setup; null when the service is down. */
     suspend fun exportBackup(): String?
     /** Restore a backup bundle read from a file; on success the app restarts. */
@@ -273,6 +301,7 @@ fun MuseEchoApp(actions: UiActions) {
         // the setup panel open, so pairing is the first thing the user can
         // do. Once paired, launches go straight to the home screen as usual.
         var showSetup by remember { mutableStateOf(!actions.hasToken() || !actions.isPaired()) }
+        LaunchedEffect(showSetup) { if (showSetup) GadgetState.noteAction("設定を開く") }
         var showKeyboard by remember { mutableStateOf(false) }
         var showHistory by remember { mutableStateOf(false) }
         val micOff by GadgetState.micOff.collectAsState()
@@ -379,13 +408,17 @@ fun MuseEchoApp(actions: UiActions) {
             QuickActionRow(Modifier.align(Alignment.BottomStart).padding(start = 20.dp, bottom = 30.dp), actions)
             Captions(Modifier.align(Alignment.BottomStart).padding(start = 20.dp, end = 120.dp, bottom = 18.dp), actions)
             TalkButton(Modifier.align(Alignment.BottomEnd).padding(18.dp), actions)
-            StopSpeechButton(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 114.dp), actions)
+            ScheduleButton(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 114.dp), actions)
+            StopSpeechButton(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 166.dp), actions)
+            SkipSpeechButton(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 218.dp), actions)
+            BrightnessButton(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 270.dp), actions)
 
             Column(Modifier.align(Alignment.TopCenter).padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 InternetBanner()
                 AlertBanner()
                 TimerChips(Modifier, actions)
                 NowPlayingChip(Modifier.padding(top = 6.dp), actions)
+                BuiltinPreparingChip(Modifier.padding(top = 6.dp))
                 LaptopNotes()
                 HomeEventChips(Modifier.padding(top = 6.dp))
             }
@@ -430,6 +463,12 @@ fun MuseEchoApp(actions: UiActions) {
             LevelOverlay(Modifier.align(Alignment.TopCenter).padding(top = 64.dp))
             StartupSplash()
             CleaningOverlay()
+            // The offline 「画面を消して」: black over everything until a
+            // tap (or the voice command, which never stops listening).
+            val screenOff by GadgetState.screenOff.collectAsState()
+            if (screenOff) {
+                Box(Modifier.fillMaxSize().background(Color.Black).clickable { GadgetState.setScreenOff(false) })
+            }
         }
     }
 }
@@ -684,7 +723,14 @@ private fun IdlePages(actions: UiActions) {
         }
     }
     val pager = androidx.compose.foundation.pager.rememberPagerState(pageCount = { pages.size })
-    LaunchedEffect(pager.currentPage, guest) { GadgetState.setIdlePage(pages.getOrElse(pager.currentPage) { 0 }) }
+    LaunchedEffect(pager.currentPage, guest) {
+        val id = pages.getOrElse(pager.currentPage) { 0 }
+        GadgetState.setIdlePage(id)
+        GadgetState.noteScreen(
+            if (id == 0) "ホーム（時計）"
+            else HomePage.entries.firstOrNull { it.id == id }?.label ?: "ページ$id",
+        )
+    }
     // A soft whoosh when a swipe lands on another page (not on start-up).
     var lastSettled by remember { mutableStateOf(-1) }
     LaunchedEffect(pager.settledPage) {
@@ -1227,6 +1273,23 @@ private fun NowPlayingChip(modifier: Modifier, actions: UiActions) {
     }
 }
 
+/**
+ * Shown while the built-in voice's model loads (the startup preload, or
+ * the first reply that needs it): the load takes seconds on a slow
+ * device, and without this the wait looks like a hang.
+ */
+@Composable
+private fun BuiltinPreparingChip(modifier: Modifier) {
+    val preparing by GadgetState.builtinPreparing.collectAsState()
+    if (!preparing) return
+    Row(
+        modifier.glass(RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("内蔵の声を準備しています…", color = Palette.ink, fontSize = 13.sp)
+    }
+}
+
 /** Today's (and earlier) exchanges on the Echo, newest first. */
 @Composable
 private fun HistoryPanel(actions: UiActions, onClose: () -> Unit) {
@@ -1401,7 +1464,10 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
     val handsFree by GadgetState.handsFree.collectAsState()
     val page by GadgetState.idlePage.collectAsState()
     val speaking by GadgetState.speaking.collectAsState()
+    val speechNotice by GadgetState.speechNotice.collectAsState()
     val capScale by GadgetState.captionScale.collectAsState()
+    // A voice that works again retires the "captions only" reason line.
+    LaunchedEffect(speaking) { if (speaking) GadgetState.setSpeechNotice(null) }
     // On the agenda and homelab pages the caption sits smaller, and steps aside after a few
     // seconds once nothing is happening, so the page underneath stays readable.
     val compact = page != 0
@@ -1422,6 +1488,7 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
         GadgetState.setHeard("")
         GadgetState.setReply("")
         GadgetState.setReplyImages(emptyList())
+        GadgetState.setSpeechNotice(null)
         GadgetState.setTalk(Talk.IDLE)
     }
     val visible = (heard.isNotEmpty() || reply.isNotEmpty() || talk != Talk.IDLE) && !stepAside
@@ -1469,9 +1536,12 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
                             }
                         }
                         Column(Modifier.weight(1f).heightIn(max = if (compact) 56.dp else 150.dp).verticalScroll(replyScroll)) {
+                            // Long replies shrink a step or two so they
+                            // aren't cut off (see CaptionShrink).
+                            val shrink = com.rusty.museecho.gadget.CaptionShrink.factor(reply.length)
                             Text(rememberReveal(remember(reply) { com.rusty.museecho.gadget.Markdown.toAnnotated(reply) }, Palette.ink.copy(alpha = 0.4f)),
                                 color = if (talk == Talk.ERROR) Palette.coral else Palette.ink,
-                                fontSize = (if (compact) 15f else 20f).times(capScale).sp, lineHeight = (if (compact) 20f else 27f).times(capScale).sp,
+                                fontSize = (if (compact) 15f else 20f).times(capScale).times(shrink).sp, lineHeight = (if (compact) 20f else 27f).times(capScale).times(shrink).sp,
                                 maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -1481,6 +1551,18 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
                             modifier = Modifier.size(width = 120.dp, height = 90.dp).clip(RoundedCornerShape(10.dp))
                                 .clickable { actions.showImage(bitmap) },
                             contentScale = ContentScale.Crop)
+                    }
+                }
+                // No voice for this reply: say why, right under it, so a
+                // silent Echo isn't a mystery (no Japanese voice, no model…).
+                speechNotice?.let {
+                    Text(it, color = Palette.amber, fontSize = (13f * capScale).sp, modifier = Modifier.padding(top = 6.dp))
+                }
+                // Where the voice is inside a long reply ("読み上げ： 3 / 8 文").
+                val speechProgress by GadgetState.speechProgress.collectAsState()
+                if (speaking) {
+                    speechProgress?.let {
+                        Text("読み上げ： $it", color = Palette.muted, fontSize = (13f * capScale).sp, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
                 // Once the reply is complete: open it full screen, or send it to the laptop.
@@ -1542,6 +1624,25 @@ private fun ReaderScreen(s: Screen.Reader, actions: UiActions) {
 }
 
 /**
+ * Read today's schedule aloud, from the agenda held on the device — it
+ * works while Muse is unreachable too. Sits above the talk button; the
+ * stop-speaking button moves one row up while speech is playing.
+ */
+@Composable
+private fun ScheduleButton(modifier: Modifier, actions: UiActions) {
+    val capScale by GadgetState.captionScale.collectAsState()
+    Row(
+        modifier.glass(RoundedCornerShape(50)).pressable(onClick = actions::speakTodaySchedule)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Event, "今日の予定を読み上げ", tint = Palette.teal, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("今日の予定", color = Palette.ink, fontSize = (15f * capScale).sp)
+    }
+}
+
+/**
  * Shown only while the Echo is speaking (either engine — the state is
  * [GadgetState.speaking], the same one the orb pulses with): one tap stops
  * the voice at once, and the button goes away when the speech ends.
@@ -1560,6 +1661,45 @@ private fun StopSpeechButton(modifier: Modifier, actions: UiActions) {
             Spacer(Modifier.width(6.dp))
             Text("読み上げを止める", color = Palette.ink, fontSize = (15f * capScale).sp)
         }
+    }
+}
+
+/** Shown with the stop button while speaking: jump past the sentence
+ * being read to the next one, without losing the rest of the reply. */
+@Composable
+private fun SkipSpeechButton(modifier: Modifier, actions: UiActions) {
+    val speaking by GadgetState.speaking.collectAsState()
+    val capScale by GadgetState.captionScale.collectAsState()
+    AnimatedVisibility(speaking, modifier, enter = fadeIn(), exit = fadeOut()) {
+        Row(
+            Modifier.glass(RoundedCornerShape(50)).pressable(onClick = actions::skipSentence)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.SkipNext, "次の文へ", tint = Palette.ink, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("次の文へ", color = Palette.ink, fontSize = (15f * capScale).sp)
+        }
+    }
+}
+
+/**
+ * Screen brightness without opening the swipe-down panel: each tap
+ * steps to the next level (see BrightnessSteps), and the label shows
+ * where it stands — a percent, or 自動 while the light sensor drives it.
+ */
+@Composable
+private fun BrightnessButton(modifier: Modifier, actions: UiActions) {
+    val capScale by GadgetState.captionScale.collectAsState()
+    var level by remember { mutableStateOf(actions.brightnessLevel()) }
+    Row(
+        modifier.glass(RoundedCornerShape(50)).pressable(onClick = { level = actions.cycleBrightness() })
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.WbSunny, "明るさ", tint = Palette.amber, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (level != null) "明るさ ${level}%" else "明るさ 自動", color = Palette.ink, fontSize = (15f * capScale).sp)
     }
 }
 
@@ -1677,6 +1817,15 @@ private fun TimerChips(modifier: Modifier, actions: UiActions) {
                     else "${item.label} · ${com.rusty.museecho.integrations.Timers.clock(item.dueAtMs - now.time)}",
                     color = Palette.ink, fontSize = 13.sp, maxLines = 1,
                 )
+            }
+        }
+        if (items.size >= 2) {
+            Row(
+                Modifier.glass(RoundedCornerShape(50))
+                    .clickable { actions.cancelAllTimers() }.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("全部消す", color = Palette.ink, fontSize = 13.sp, maxLines = 1)
             }
         }
     }
@@ -2023,6 +2172,10 @@ private fun RingContent(ringing: List<com.rusty.museecho.integrations.Countdown>
                 fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             Spacer(Modifier.height(6.dp))
             Text("どこかをタップすると止まります", color = Palette.muted, fontSize = 16.sp)
+            Spacer(Modifier.height(14.dp))
+            androidx.compose.material3.Button(onClick = actions::snoozeRinging) {
+                Text("5分後にもう一度", fontSize = 17.sp)
+            }
         }
     }
 }
@@ -2038,8 +2191,8 @@ internal fun Body(text: String, color: Color = Palette.ink) {
 }
 
 @Composable
-internal fun Mono(text: String) {
-    Text(text, color = Palette.muted, fontSize = 11.sp, lineHeight = 14.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, textAlign = TextAlign.Start)
+internal fun Mono(text: String, color: Color = Palette.muted) {
+    Text(text, color = color, fontSize = 11.sp, lineHeight = 14.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, textAlign = TextAlign.Start)
 }
 
 /** A new phone joined the Wi-Fi: offer guest mode for 4 hours. Goes away by itself after 10 minutes. */

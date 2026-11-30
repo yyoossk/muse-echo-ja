@@ -322,6 +322,22 @@ class MainActivity : ComponentActivity() {
 
         override fun micLevel(): Float = GadgetService.instance?.micLevel() ?: 0f
 
+        override fun brightnessLevel(): Int? {
+            val p = com.rusty.museecho.gadget.Prefs(this@MainActivity)
+            return if (p.autoBrightness || p.manualBrightness < 0f) null
+            else Math.round(p.manualBrightness * 100)
+        }
+
+        override fun cycleBrightness(): Int {
+            val p = com.rusty.museecho.gadget.Prefs(this@MainActivity)
+            val next = com.rusty.museecho.gadget.BrightnessSteps.next(brightnessLevel())
+            // The same Prefs the swipe-down panel writes; applyBrightness()
+            // picks the change up on its next pass.
+            p.manualBrightness = next / 100f
+            p.autoBrightness = false
+            return next
+        }
+
         override fun dismissScreen() = GadgetState.show(Screen.Idle)
 
         override fun clearCaptions() {
@@ -335,7 +351,21 @@ class MainActivity : ComponentActivity() {
         override fun cancelPair() = GadgetService.start(this@MainActivity, GadgetService.ACTION_STOP_PAIR)
         override fun reconnect() = GadgetService.start(this@MainActivity, GadgetService.ACTION_RECONNECT)
         override fun unpair() {
-            GadgetService.instance?.unpair()
+            val svc = GadgetService.instance
+            if (svc != null) {
+                svc.unpair()
+            } else {
+                // The service isn't up: clear the same pairing files directly
+                // and restart, so the app comes up on the setup flow.
+                val store = Store(filesDir)
+                store.deletePairing()
+                store.deleteSdkToken()
+                store.deleteIdentity()
+                getSharedPreferences("museecho", android.content.Context.MODE_PRIVATE).edit()
+                    .putLong("last_crash_relaunch", 0).commit()
+                com.rusty.museecho.gadget.ErrorLog.scheduleRelaunch(this@MainActivity)
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
         }
 
         override fun saveToken(token: String): String? =
@@ -361,8 +391,18 @@ class MainActivity : ComponentActivity() {
             GadgetService.instance?.dismissRinging()
         }
 
+        override fun snoozeRinging() {
+            GadgetService.instance?.snoozeRinging()
+        }
+
         override fun cancelTimer(id: String) {
             GadgetService.instance?.timers?.cancel(id)
+        }
+
+        override fun cancelAllTimers() {
+            val timers = GadgetService.instance?.timers ?: return
+            timers.cancel("all")
+            if (timers.ringing.value.isNotEmpty()) timers.dismiss()
         }
 
         override fun blePairingSupported(): Boolean =
@@ -397,6 +437,10 @@ class MainActivity : ComponentActivity() {
 
         override fun morningBrief() {
             GadgetService.instance?.morningBrief()
+        }
+
+        override fun speakTodaySchedule() {
+            GadgetService.instance?.speakTodaySchedule()
         }
 
         private val emptyNote = kotlinx.coroutines.flow.MutableStateFlow(com.rusty.museecho.integrations.PinnedNote())
@@ -544,13 +588,42 @@ class MainActivity : ComponentActivity() {
             GadgetService.instance?.stopSpeaking()
         }
 
+        override fun skipSentence() {
+            GadgetService.instance?.skipSentence()
+        }
+
         override suspend fun downloadWakeModel(
             control: com.rusty.museecho.gadget.DownloadControl,
             onProgress: (Int) -> Unit,
+            onDetail: (String) -> Unit,
         ): String? {
-            val problem = com.rusty.museecho.gadget.WakeModel.download(applicationContext, control, onProgress)
-            // (Re)start the listener with the model now in place.
-            if (problem == null) GadgetService.instance?.applyWakeWord()
+            // Mirror the progress into a notification, so the user can
+            // leave the settings screen while the model comes down.
+            val label = "ウェイクワードのモデル"
+            var lastPct = 0
+            var lastDetail: String? = null
+            val problem = com.rusty.museecho.gadget.WakeModel.download(
+                applicationContext, control,
+                onProgress = { p ->
+                    lastPct = p
+                    com.rusty.museecho.gadget.DownloadNotify.progress(applicationContext, label, p, lastDetail)
+                    onProgress(p)
+                },
+                onDetail = { d ->
+                    lastDetail = d
+                    com.rusty.museecho.gadget.DownloadNotify.progress(applicationContext, label, lastPct, d)
+                    onDetail(d)
+                },
+            )
+            when {
+                problem == null -> com.rusty.museecho.gadget.DownloadNotify.finished(applicationContext, label, ok = true)
+                problem == com.rusty.museecho.gadget.DownloadControl.CANCELLED_MESSAGE ->
+                    com.rusty.museecho.gadget.DownloadNotify.clear(applicationContext)
+                else -> com.rusty.museecho.gadget.DownloadNotify.finished(applicationContext, label, ok = false)
+            }
+            // Prove the fresh model loads and recognises, tell the user,
+            // then (re)start the listener on it.
+            if (problem == null) GadgetService.instance?.onWakeModelDownloaded()
             return problem
         }
 
@@ -566,10 +639,35 @@ class MainActivity : ComponentActivity() {
         override suspend fun downloadBuiltinModel(
             control: com.rusty.museecho.gadget.DownloadControl,
             onProgress: (Int) -> Unit,
+            onDetail: (String) -> Unit,
         ): String? {
             val voice = com.rusty.museecho.gadget.Prefs(this@MainActivity).builtinVoice
-            val problem = com.rusty.museecho.gadget.TtsModel.download(applicationContext, voice, control, onProgress)
-            if (problem == null) GadgetService.instance?.onBuiltinModelDownloaded()
+            val label = "内蔵音声のモデル"
+            var lastPct = 0
+            var lastDetail: String? = null
+            val problem = com.rusty.museecho.gadget.TtsModel.download(
+                applicationContext, voice, control,
+                onProgress = { p ->
+                    lastPct = p
+                    com.rusty.museecho.gadget.DownloadNotify.progress(applicationContext, label, p, lastDetail)
+                    onProgress(p)
+                },
+                onDetail = { d ->
+                    lastDetail = d
+                    com.rusty.museecho.gadget.DownloadNotify.progress(applicationContext, label, lastPct, d)
+                    onDetail(d)
+                },
+            )
+            when {
+                problem == null -> com.rusty.museecho.gadget.DownloadNotify.finished(applicationContext, label, ok = true)
+                problem == com.rusty.museecho.gadget.DownloadControl.CANCELLED_MESSAGE ->
+                    com.rusty.museecho.gadget.DownloadNotify.clear(applicationContext)
+                else -> com.rusty.museecho.gadget.DownloadNotify.finished(applicationContext, label, ok = false)
+            }
+            if (problem == null) {
+                GadgetService.instance?.onBuiltinModelDownloaded()
+                GadgetService.instance?.testBuiltinVoiceAfterDownload()
+            }
             return problem
         }
 
@@ -582,8 +680,32 @@ class MainActivity : ComponentActivity() {
         override fun testSpeak(): String? =
             GadgetService.instance?.testSpeak() ?: "サービスが起動していません"
 
+        override suspend fun backupModels(treeUri: String): String? =
+            com.rusty.museecho.gadget.ModelBackup.backup(applicationContext, android.net.Uri.parse(treeUri))
+
+        override suspend fun restoreModels(treeUri: String): String? {
+            val problem = com.rusty.museecho.gadget.ModelBackup.restore(
+                applicationContext, android.net.Uri.parse(treeUri))
+            if (problem == null) {
+                // Point the listener and the voice engine at the restored models.
+                GadgetService.instance?.applyWakeWord()
+                GadgetService.instance?.onBuiltinModelDownloaded()
+            }
+            return problem
+        }
+
         override fun resetSettings(onResult: (String) -> Unit) {
             GadgetService.instance?.resetSettings(onResult) ?: onResult("サービスが動いていません")
+        }
+
+        override fun restartApp() {
+            // The same relaunch sequence as a settings reset / restore: clear
+            // the crash-relaunch guard so the reopen isn't suppressed, then
+            // schedule the reopen and die.
+            getSharedPreferences("museecho", android.content.Context.MODE_PRIVATE).edit()
+                .putLong("last_crash_relaunch", 0).commit()
+            com.rusty.museecho.gadget.ErrorLog.scheduleRelaunch(this@MainActivity)
+            android.os.Process.killProcess(android.os.Process.myPid())
         }
 
         override suspend fun exportBackup(): String? = GadgetService.instance?.exportBackup()
@@ -591,6 +713,30 @@ class MainActivity : ComponentActivity() {
         override fun importBackupFile(bundle: String, onResult: (String) -> Unit) {
             GadgetService.instance?.importBackup(bundle, onResult) ?: onResult("サービスが動いていません")
         }
+        override fun wakePhrase2(): String =
+            com.rusty.museecho.gadget.Prefs(this@MainActivity).wakePhrase2
+
+        override fun setWakePhrase2(phrase: String): String? {
+            com.rusty.museecho.gadget.Prefs(this@MainActivity).wakePhrase2 = phrase
+            return GadgetService.instance?.applyWakeWord()
+        }
+
+        override fun wakePauseUntil(): Long =
+            com.rusty.museecho.gadget.Prefs(this@MainActivity).wakePauseUntil
+
+        override fun setWakePause(minutes: Int) {
+            val svc = GadgetService.instance
+            if (svc != null) {
+                svc.setWakePause(minutes)
+            } else {
+                // Service isn't up: just store the deadline; its applyWakeWord
+                // honours it when it next runs.
+                val prefs = com.rusty.museecho.gadget.Prefs(this@MainActivity)
+                prefs.wakePauseUntil =
+                    com.rusty.museecho.gadget.WakePause.untilFrom(System.currentTimeMillis(), minutes)
+            }
+        }
+
         override fun setWakeWord(enabled: Boolean, phrase: String): String? {
             val prefs = com.rusty.museecho.gadget.Prefs(this@MainActivity)
             prefs.wakeWordEnabled = enabled

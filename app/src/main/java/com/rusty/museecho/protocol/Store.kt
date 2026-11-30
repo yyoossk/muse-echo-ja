@@ -50,6 +50,16 @@ class Store(private val dir: File) {
         File(dir, PAIRING_FILE).delete()
     }
 
+    /** Forget the SDK token (full unpair: the setup flow asks for a new one). */
+    fun deleteSdkToken() {
+        File(dir, SDK_TOKEN_FILE).delete()
+    }
+
+    /** Forget the device identity; a fresh MAC is generated on next load. */
+    fun deleteIdentity() {
+        File(dir, IDENTITY_FILE).delete()
+    }
+
     /** The SDK token, or null if none is saved. Throws if the saved one is malformed. */
     fun sdkToken(): String? {
         val token = read(SDK_TOKEN_FILE)?.trim()?.takeIf { it.isNotEmpty() } ?: return null

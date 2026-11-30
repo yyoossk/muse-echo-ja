@@ -56,7 +56,11 @@ enum class BuiltinVoice(
  * [WakeModel]: the user taps one button instead of pushing files with adb.
  */
 object TtsModel {
-    private val REQUIRED = listOf("model.onnx", "lexicon.txt", "tokens.txt")
+    /** Files a complete pack must have; the startup check (ModelCheck) uses the same list. */
+    val REQUIRED = listOf("model.onnx", "lexicon.txt", "tokens.txt")
+
+    /** The hosted parts were split at 45 MiB; every part but the last is this size. */
+    private const val PART_BYTES = 47_185_920L
 
     /** The directory [NeuralVoice] loads this voice from. */
     fun dir(context: Context, voice: BuiltinVoice): File =
@@ -93,58 +97,132 @@ object TtsModel {
      * [onProgress] gets 0..100 across all parts combined (extraction
      * afterwards is quick and unreported). Returns null on success, else a
      * Japanese error message. [control] cancels: the in-flight part's HTTP
-     * call is cancelled (the socket closes mid-transfer), the partial zip is
-     * deleted, any already-installed pack is left untouched, and the result
-     * is [DownloadControl.CANCELLED_MESSAGE].
+     * call is cancelled (the socket closes mid-transfer), any
+     * already-installed pack is left untouched, and the result is
+     * [DownloadControl.CANCELLED_MESSAGE]. An interrupted attempt keeps its
+     * part files, and the next attempt resumes: finished parts are skipped
+     * and a part-way part continues with a Range request.
      */
-    suspend fun download(context: Context, voice: BuiltinVoice, control: DownloadControl, onProgress: (Int) -> Unit): String? =
+    suspend fun download(context: Context, voice: BuiltinVoice, control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit = {}): String? {
+        // A pack that fails verification gets one automatic fresh
+        // attempt — the failed attempt drops its parts, so the retry
+        // really does start over (see VerifyRetry).
+        var attempt = 0
+        while (true) {
+            val problem = downloadOnce(context, voice, control, onProgress, onDetail)
+            if (!VerifyRetry.shouldRetry(problem, attempt)) return problem
+            GadgetState.log("内蔵音声のモデルの検証に失敗したため、ダウンロードし直します")
+            attempt++
+        }
+    }
+
+    private suspend fun downloadOnce(context: Context, voice: BuiltinVoice, control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit = {}): String? =
         withContext(Dispatchers.IO) {
             val appCtx = context.applicationContext
             val zipFile = File(appCtx.cacheDir, "tts-model-${voice.dirName}.zip")
+            fun partFile(index: Int) = File(appCtx.cacheDir, "tts-model-${voice.dirName}.part${index + 1}")
+            fun deleteParts() = voice.partUrls.indices.forEach { partFile(it).delete() }
+            // Verification failure also drops the parts: a corrupt part must
+            // not poison the next attempt's resume.
+            var keepParts = true
             try {
-                // The pack is hosted split into parts; append them in order
-                // and report progress against the known total size.
-                var done = 0L
+                // Stop before the transfer, not in the middle of it: the
+                // parts, the reassembled zip and the extracted model all
+                // need room at once (see StorageSpace). Parts an earlier
+                // attempt already fetched count towards the total.
+                val haveParts = voice.partUrls.indices.sumOf { i ->
+                    partFile(i).let { if (it.isFile) it.length() else 0L }
+                }
+                val free = minOf(StorageSpace.freeBytes(zipFile), StorageSpace.freeBytes(dir(appCtx, voice)))
+                val needed = StorageSpace.ttsModelNeededBytes(voice)
+                if (StorageSpace.insufficient(free, needed, haveParts)) {
+                    return@withContext StorageSpace.shortageMessage(needed, free)
+                }
+                val buf = ByteArray(64 * 1024)
+                var baseDone = 0L
                 var lastPct = -1
-                zipFile.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    for ((index, partUrl) in voice.partUrls.withIndex()) {
-                        if (control.isCancelled) throw DownloadCancelledException()
-                        val req = Request.Builder().url(partUrl)
-                            .header("User-Agent", "MuseEcho-JA (built-in TTS model download)")
-                            .build()
-                        val call = http.newCall(req)
-                        control.attach(call)
-                        try {
-                            call.execute().use { resp ->
-                                if (!resp.isSuccessful) {
-                                    return@withContext "ダウンロードに失敗しました（${index + 1} / ${voice.partUrls.size} 個目、HTTP ${resp.code}）"
-                                }
-                                val body = resp.body
-                                    ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
-                                body.byteStream().use { input ->
+                val eta = DownloadEta(voice.zipBytes)
+                var lastDetail: String? = null
+                fun report(current: Long) {
+                    val pct = (current * 100 / voice.zipBytes).toInt().coerceIn(0, 100)
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        onProgress(pct)
+                    }
+                    eta.sample(current, System.currentTimeMillis())?.let { d ->
+                        if (d != lastDetail) {
+                            lastDetail = d
+                            onDetail(d)
+                        }
+                    }
+                }
+                for ((index, partUrl) in voice.partUrls.withIndex()) {
+                    if (control.isCancelled) throw DownloadCancelledException()
+                    val expected = DownloadResume.partSize(voice.zipBytes, voice.partUrls.size, PART_BYTES, index)
+                    val file = partFile(index)
+                    val have = if (file.isFile) file.length() else 0L
+                    if (have == expected) {
+                        // Already fetched by an earlier attempt.
+                        baseDone += expected
+                        report(baseDone)
+                        continue
+                    }
+                    val startFrom = if (DownloadResume.resumable(have, expected)) have else 0L
+                    val req = Request.Builder().url(partUrl)
+                        .header("User-Agent", "MuseEcho-JA (built-in TTS model download)")
+                        .apply { DownloadResume.rangeHeader(startFrom)?.let { header("Range", it) } }
+                        .build()
+                    val call = http.newCall(req)
+                    control.attach(call)
+                    try {
+                        call.execute().use { resp ->
+                            if (resp.code == 416 && startFrom > 0L) {
+                                // Past the end of the part: the kept bytes
+                                // aren't the whole part, so they can't be
+                                // trusted — drop them; a retry fetches this
+                                // part fresh.
+                                file.delete()
+                                return@withContext "ダウンロードに失敗しました（${index + 1} / ${voice.partUrls.size} 個目、HTTP 416）"
+                            }
+                            if (!resp.isSuccessful) {
+                                return@withContext "ダウンロードに失敗しました（${index + 1} / ${voice.partUrls.size} 個目、HTTP ${resp.code}）"
+                            }
+                            val body = resp.body
+                                ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
+                            val append = startFrom > 0L && DownloadResume.appends(resp.code)
+                            var partDone = if (append) startFrom else 0L
+                            body.byteStream().use { input ->
+                                java.io.FileOutputStream(file, append).use { out ->
                                     while (true) {
                                         if (control.isCancelled) throw DownloadCancelledException()
                                         val n = input.read(buf)
                                         if (n < 0) break
                                         out.write(buf, 0, n)
-                                        done += n
-                                        val pct = (done * 100 / voice.zipBytes).toInt().coerceIn(0, 100)
-                                        if (pct != lastPct) {
-                                            lastPct = pct
-                                            onProgress(pct)
-                                        }
+                                        partDone += n
+                                        report(baseDone + partDone)
                                     }
                                 }
                             }
-                        } finally {
-                            control.detach(call)
                         }
+                    } finally {
+                        control.detach(call)
                     }
+                    baseDone += if (file.isFile) file.length() else 0L
                 }
                 if (control.isCancelled) throw DownloadCancelledException()
-                if (zipFile.length() == 0L) return@withContext "ダウンロードに失敗しました（ファイルが空でした）"
+
+                // Reassemble the parts in order and verify the whole pack.
+                zipFile.outputStream().use { out ->
+                    for ((index, _) in voice.partUrls.withIndex()) {
+                        partFile(index).inputStream().buffered().use { it.copyTo(out) }
+                    }
+                }
+                if (zipFile.length() != voice.zipBytes) {
+                    keepParts = false
+                    return@withContext "ダウンロードしたファイルの検証に失敗しました（大きさが一致しませんでした）"
+                }
                 if (sha256Hex(zipFile) != voice.zipSha256) {
+                    keepParts = false
                     return@withContext "ダウンロードしたファイルの検証に失敗しました（内容が一致しませんでした）"
                 }
 
@@ -186,6 +264,7 @@ object TtsModel {
                 }
                 if (!present(appCtx, voice)) return@withContext "モデルを置けませんでした"
                 GadgetState.log("内蔵の読み上げモデル（${voice.label}）をダウンロードしました")
+                deleteParts()
                 null
             } catch (e: DownloadCancelledException) {
                 DownloadControl.CANCELLED_MESSAGE
@@ -195,6 +274,7 @@ object TtsModel {
                 else "ダウンロードに失敗しました： ${e.message ?: "通信エラー"}"
             } finally {
                 zipFile.delete()
+                if (!keepParts) deleteParts()
             }
         }
 }

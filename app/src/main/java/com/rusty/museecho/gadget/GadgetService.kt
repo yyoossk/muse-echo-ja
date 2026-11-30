@@ -72,6 +72,8 @@ class GadgetService : Service() {
     private val imageHttp = okhttp3.OkHttpClient.Builder().callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build()
     lateinit var errors: ErrorLog
         private set
+    /** Throttles the error cue sound (see [ErrorCue]). */
+    private val errorCue = ErrorCue()
     lateinit var notes: com.rusty.museecho.integrations.Notes
         private set
     lateinit var history: com.rusty.museecho.integrations.History
@@ -110,20 +112,56 @@ class GadgetService : Service() {
         super.onCreate()
         instance = this
         errors = ErrorLog(java.io.File(filesDir, "errors.json")).also { it.installCrashHandler(this) }
+        // Error entries carry what the user was just doing (screen / last
+        // action), so a reported failure can be placed, not just read.
+        ErrorLog.contextProvider = { GadgetState.contextDescription() }
+        // A recorded error also makes a small sound (a UI sound: the
+        // UI-sounds setting and quiet hours decide, and ErrorCue keeps a
+        // burst of errors to one cue a minute).
+        ErrorLog.onAdded = {
+            runCatching {
+                val prefs = Prefs(this)
+                if (errorCue.shouldPlay(System.currentTimeMillis(), prefs.uiSounds, QuietHours.isQuiet(prefs))) {
+                    errorChime()
+                }
+            }
+        }
+        // Housekeeping: error entries older than 30 days go at startup (and
+        // daily in the watchdog), so the log stays about what's wrong now.
+        runCatching { errors.pruneOld(System.currentTimeMillis()) }
         store = Store(filesDir)
         importDroppedFiles()
         identity = store.loadOrCreateIdentity()
         val ua = "musegadget/${BuildConfig.VERSION_NAME} (Echo Show 5; Android ${Build.VERSION.RELEASE}) museecho"
         api = MuseApi(ua, log = GadgetState::log)
-        neural = NeuralVoice({ TtsModel.dir(this, Prefs(this).builtinVoice) }, { Prefs(this).ttsRate })
+        neural = NeuralVoice(
+            { TtsModel.dir(this, Prefs(this).builtinVoice) },
+            { Prefs(this).ttsRateBuiltin },
+            { Prefs(this).readingDictionary },
+            // The Setup boost, scaled by the room's noise when auto volume is on.
+            { Prefs(this).ttsBuiltinBoost * ambientSpeechFactor() },
+            { Prefs(this).ttsSentencePauseMs },
+            { Prefs(this).ttsNormalize },
+            { Prefs(this).ttsClarity },
+            { Prefs(this).ttsFastMode },
+            { loading -> GadgetState.setBuiltinPreparing(loading) },
+        )
         speaker = Speaker(
             this,
             { Prefs(this).ttsVoice.takeIf { v -> v.isNotBlank() } },
-            { Prefs(this).ttsRate },
+            { Prefs(this).ttsRateSystem },
+            { Prefs(this).ttsPitch },
             neural,
             { Prefs(this).ttsEngine },
+            { ambientSpeechFactor() },
+            { Prefs(this).ttsSentencePauseMs },
+            { TtsModel.present(this, Prefs(this).builtinVoice) },
+            { reason -> GadgetState.setSpeechNotice(reason) },
         )
         GadgetState.outputLevel = { neural.outputLevel() }
+        // Setup's preload option: warm the built-in voice now so the first
+        // reply of the day isn't the one that pays for loading the model.
+        if (Prefs(this).ttsPreload) neural.preloadAsync()
         timers = com.rusty.museecho.integrations.Timers(java.io.File(filesDir, "timers.json"))
         laptop = com.rusty.museecho.integrations.Laptop(this)
         roku = com.rusty.museecho.integrations.Roku(this)
@@ -257,8 +295,41 @@ class GadgetService : Service() {
             noisy = { GadgetState.tvPlaying.value || GadgetState.nowPlaying.value != null || GadgetState.laptopStatus.value?.playing == true },
         )
         applyWakeWord()
+        checkModelsAtStartup()
+        // A small cue while Muse is thinking (after listening, before the
+        // reply starts): a UI sound, so the UI-sounds setting and quiet
+        // hours decide whether it plays.
+        scope.launch {
+            GadgetState.talk.collect { talk ->
+                val prefs = Prefs(this@GadgetService)
+                if (talk == Talk.WAITING && ThinkingCue.shouldPlay(prefs.uiSounds, QuietHours.isQuiet(prefs))) {
+                    thinkingChime()
+                }
+            }
+        }
         scope.launch {
             GadgetState.link.collectLatest { updateNotification() }
+        }
+        // Tell the room when Muse goes away (and when it comes back):
+        // a chime plus a bubble on screen, once per drop.
+        val linkWatch = LinkWatch()
+        scope.launch {
+            GadgetState.link.collect { link ->
+                when (linkWatch.onLink(link, store.loadPairing() != null)) {
+                    LinkWatch.Event.DROPPED -> {
+                        GadgetState.log("ミューズとの接続が切れました")
+                        GadgetState.setAlertGlow(true)
+                        GadgetState.say("ミューズとの接続が切れました", 30)
+                        if (!QuietHours.isQuiet(Prefs(this@GadgetService))) softChime()
+                    }
+                    LinkWatch.Event.RESTORED -> {
+                        GadgetState.log("ミューズとの接続が戻りました")
+                        GadgetState.say("ミューズとの接続が戻りました", 20)
+                        if (!QuietHours.isQuiet(Prefs(this@GadgetService))) softChime()
+                    }
+                    LinkWatch.Event.NONE -> Unit
+                }
+            }
         }
         GadgetState.log("ガジェット ${identity.nodeId} を開始しました")
         // The process died (crash, native abort) while the app was on screen: bring it back.
@@ -334,6 +405,10 @@ class GadgetService : Service() {
             val prefs = Prefs(this)
             if (litSince > 0 && System.currentTimeMillis() - litSince >= 120_000) morningStartsEarly()
             val quiet = QuietHours.isQuiet(prefs)
+            maybeWeeklyRestart(prefs, quiet)
+            maybeAutoSensitivity(prefs)
+            maybePruneErrors()
+            maybeVoiceSelfTest(prefs)
             reconcileQuietDim(prefs, quiet)
             // Scheduled settings export to the folder picked in Setup; a no-op unless due.
             com.rusty.museecho.integrations.AutoExport.runIfDue(this)
@@ -343,6 +418,7 @@ class GadgetService : Service() {
                 if (!quiet) briefPending = true
                 applyWakeWord()
             } else if (prefs.wakeWordEnabled && !quiet && !wakeWord.listening && micAllowed() &&
+                !WakePause.isActive(prefs.wakePauseUntil, System.currentTimeMillis()) &&
                 GadgetState.talk.value != Talk.LISTENING
             ) {
                 errors.add("ウェイクワードが止まっていたので再起動しました")
@@ -361,6 +437,122 @@ class GadgetService : Service() {
             }
             delay(60_000)
         }
+    }
+
+    @Volatile
+    private var autoSensLastMs = 0L
+
+    /**
+     * Auto sensitivity (Setup option): once the listener has had a few
+     * minutes to learn the room's noise floor — and then hourly — set the
+     * wake sensitivity from it: eager in a quiet room, strict in a noisy
+     * one (see [AutoSensitivity]). A change goes through [setWakeSensitivity],
+     * exactly like a manual change.
+     */
+    private fun maybeAutoSensitivity(prefs: Prefs) {
+        if (!prefs.wakeAutoSensitivity) return
+        if (!::wakeWord.isInitialized || !wakeWord.listening) return
+        val now = System.currentTimeMillis()
+        if (now - startedAt < AUTO_SENS_WARMUP_MS) return
+        if (now - autoSensLastMs < AUTO_SENS_INTERVAL_MS) return
+        autoSensLastMs = now
+        val derived = AutoSensitivity.forFloor(wakeWord.noiseFloor)
+        if (derived != prefs.wakeSensitivity) {
+            GadgetState.log("部屋の静かさに合わせて、ウェイクワードの感度を「${derived.label}」にしました")
+            setWakeSensitivity(derived)
+        }
+    }
+
+    @Volatile
+    private var lastErrorPruneMs = 0L
+
+    /** Once a day, drop error-log entries older than 30 days (see [ErrorLog.pruneOld]). */
+    private fun maybePruneErrors() {
+        val now = System.currentTimeMillis()
+        if (now - lastErrorPruneMs < 24 * 3600_000L) return
+        lastErrorPruneMs = now
+        val dropped = runCatching { errors.pruneOld(now) }.getOrDefault(0)
+        if (dropped > 0) GadgetState.log("古いエラー記録を${dropped}件整理しました")
+    }
+
+    @Volatile
+    private var voiceTestRunning = false
+
+    /**
+     * The weekly built-in-voice self-test (see [VoiceSelfTest]): quietly
+     * synthesise the test sentence — never aloud — and check it is real
+     * speech. The run time is stamped before the test starts, so a broken
+     * voice is reported once a week, not on every watchdog tick. A
+     * failure lands in the log, the error record and an on-screen bubble.
+     */
+    private fun maybeVoiceSelfTest(prefs: Prefs) {
+        if (voiceTestRunning) return
+        val now = System.currentTimeMillis()
+        if (!VoiceSelfTest.isDue(TtsModel.present(this, prefs.builtinVoice), prefs.ttsSelfTestLastMs, now)) return
+        prefs.ttsSelfTestLastMs = now
+        voiceTestRunning = true
+        kotlin.concurrent.thread(name = "voice-self-test", isDaemon = true) {
+            try {
+                if (neural.selfTest()) {
+                    GadgetState.log("内蔵音声の自動テスト：正常でした")
+                } else {
+                    val msg = "内蔵音声の自動テストで異常が見つかりました。設定の「動作」から内蔵モデルを入れ直してください"
+                    errors.add(msg)
+                    GadgetState.log(msg)
+                    GadgetState.say(msg, 30)
+                }
+            } finally {
+                voiceTestRunning = false
+            }
+        }
+    }
+
+    /**
+     * A light startup check of the downloaded models: if a model folder is
+     * there but incomplete (an interrupted download, a bad copy), record it
+     * and point at the re-download in Setup — in the log, the error record
+     * and an on-screen bubble. A model that was never downloaded is normal
+     * and stays silent. The downloads verify themselves (sizes, SHA-256);
+     * this only checks that the pieces are still in place.
+     */
+    private fun checkModelsAtStartup() {
+        val wakePresent = WakeModel.dir(this).list()?.toSet().orEmpty()
+        if (ModelCheck.isCorrupt(wakePresent, WakeModel.REQUIRED_PARTS)) {
+            val missing = ModelCheck.missing(wakePresent, WakeModel.REQUIRED_PARTS)
+            val msg = "ウェイクワードのモデルが壊れているようです（不足： ${missing.joinToString("・")}）。設定の「ウェイクワード」からモデルを入れ直してください"
+            errors.add(msg)
+            GadgetState.log(msg)
+            GadgetState.say(msg, 30)
+        }
+        val ttsPresent = TtsModel.dir(this, Prefs(this).builtinVoice).list()?.toSet().orEmpty()
+        if (ModelCheck.isCorrupt(ttsPresent, TtsModel.REQUIRED)) {
+            val missing = ModelCheck.missing(ttsPresent, TtsModel.REQUIRED)
+            val msg = "内蔵音声のモデルが壊れているようです（不足： ${missing.joinToString("・")}）。設定の「動作」から内蔵モデルを入れ直してください"
+            errors.add(msg)
+            GadgetState.log(msg)
+            GadgetState.say(msg, 30)
+        }
+    }
+
+    /**
+     * The weekly auto-restart: when the option is on and a week has passed,
+     * restart during quiet hours via the same relaunch sequence as a
+     * settings reset. The first tick with the option on only sets the
+     * baseline, so enabling it never restarts the app immediately.
+     */
+    private fun maybeWeeklyRestart(prefs: Prefs, quiet: Boolean) {
+        if (!prefs.autoRestartWeekly) return
+        val now = System.currentTimeMillis()
+        if (prefs.autoRestartLastMs <= 0L) {
+            prefs.autoRestartLastMs = now
+            return
+        }
+        if (!WeeklyRestart.isDue(true, prefs.autoRestartLastMs, now, quiet)) return
+        GadgetState.log("週に1回の自動再起動をします")
+        prefs.autoRestartLastMs = now
+        getSharedPreferences("museecho", MODE_PRIVATE).edit().putLong("last_crash_relaunch", 0).commit()
+        ErrorLog.scheduleRelaunch(this)
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     /** Whether the "can't dim without permission" note was already logged this quiet period. */
@@ -461,6 +653,25 @@ class GadgetService : Service() {
         talk(BRIEF_PROMPT, null, label = "Morning brief")
     }
 
+    /**
+     * The home-screen schedule button: read today's agenda and reminders
+     * aloud from the copies held on the device (agenda.json / the
+     * reminders store), so it works while Muse is unreachable. The text
+     * also lands in the caption, so it can be read when no voice is
+     * available. An explicit tap speaks even when "read replies aloud"
+     * is off.
+     */
+    fun speakTodaySchedule() {
+        val items = GadgetState.agendaToday()
+        val day = reminders.value.value
+        val rems = if (BlobBrain.isToday(day.date, java.time.LocalDate.now())) day.items else emptyList()
+        val text = com.rusty.museecho.integrations.TodaySchedule.compose(items, rems)
+        GadgetState.setReply(text)
+        GadgetState.setReplySource("今日の予定")
+        if (speaker.available) speaker.speak(text)
+        GadgetState.log("今日の予定を読み上げました（予定${items.size}件・リマインダー${rems.size}件）")
+    }
+
     private fun onStopWord() {
         // Only while speaking, and not when the Echo itself is saying "stop".
         if (!GadgetState.speaking.value) return
@@ -468,6 +679,9 @@ class GadgetService : Service() {
         GadgetState.log("「止めて」を聞き取りました")
         speaker.stop()
         GadgetState.setFollowUp(false)
+        // Barge-in: cutting the voice off usually means "listen to me
+        // instead", so go straight into a hands-free note.
+        if (Prefs(this).bargeIn && !startTalking(handsFree = true)) wakeWord.resume()
     }
 
     /** Mic switch on the screen: off means no wake word and no voice notes. */
@@ -525,6 +739,14 @@ class GadgetService : Service() {
         val release = GadgetState.update.value ?: return onResult("待っている更新はありません")
         scope.launch {
             val msg = try {
+                // Safety net: keep the pre-update settings on the device
+                // before the new build goes on (see PreUpdateBackup).
+                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.rusty.museecho.update.PreUpdateBackup.save(this@GadgetService)
+                }
+                if (saved) {
+                    GadgetState.log("更新の前に、設定のバックアップを保存しました")
+                }
                 val apk = hub.download(release)
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { hub.install(apk) }
                 "${release.versionName} をインストール中… 画面で確認してください"
@@ -552,6 +774,9 @@ class GadgetService : Service() {
 
     // -- Timers -----------------------------------------------------------------------
 
+    /** Which countdown numbers have been said for the running timers (see [TimerCountdown]). */
+    private val timerCountdown = TimerCountdown()
+
     private suspend fun tickTimers() {
         while (true) {
             val rang = timers.tick()
@@ -562,7 +787,7 @@ class GadgetService : Service() {
                 val quiet = QuietHours.isQuiet(Prefs(this))
                 if (quiet && rang.none { it.isAlarm }) {
                     // Overnight, timers get a soft beep; alarms still ring properly.
-                    softChime()
+                    softChime(Prefs(this).timerVolume)
                 } else {
                     startChime()
                     // Let the chime get going, then say what it's for.
@@ -576,6 +801,20 @@ class GadgetService : Service() {
             }
             if (timers.ringing.value.isEmpty()) stopChime()
             GadgetState.setRinging(timers.ringing.value.isNotEmpty())
+            // A timer's last seconds, counted aloud (see TimerCountdown):
+            // not in quiet hours, and never over speech or a ring.
+            val cdPrefs = Prefs(this)
+            if (cdPrefs.timerCountdownVoice && !QuietHours.isQuiet(cdPrefs) &&
+                !GadgetState.speaking.value && timers.ringing.value.isEmpty()
+            ) {
+                val now = System.currentTimeMillis()
+                val running = timers.items.value.filter { !it.isAlarm }
+                timerCountdown.retainOnly(running.map { it.id }.toSet())
+                for (item in running) {
+                    val n = timerCountdown.next(item.id, item.dueAtMs, now) ?: continue
+                    speaker.speak(TimerCountdown.word(n))
+                }
+            }
             delay(1_000)
         }
     }
@@ -589,7 +828,12 @@ class GadgetService : Service() {
                 .setUsage(android.media.AudioAttributes.USAGE_ALARM)
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) isLooping = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                isLooping = true
+                // The user's own timer/alarm volume, relative to the
+                // device's alarm volume; speech volume doesn't affect it.
+                volume = Prefs(this@GadgetService).timerVolume.coerceIn(0f, 1f)
+            }
             play()
         }
     }
@@ -605,6 +849,16 @@ class GadgetService : Service() {
         timers.dismiss()
         stopChime()
         speaker.stop()
+    }
+
+    /** The ring screen's snooze button: silence now, ring again in five minutes. */
+    fun snoozeRinging() {
+        val added = timers.snooze()
+        if (added.isEmpty()) return
+        stopChime()
+        speaker.stop()
+        GadgetState.setRinging(false)
+        GadgetState.log("スヌーズしました。5分後にまた鳴ります： ${added.joinToString { it.label }}")
     }
 
     /** `laptop_token` / `laptop_host` pushed with adb, like `sdk_token`. */
@@ -632,17 +886,32 @@ class GadgetService : Service() {
 
     fun isPaired(): Boolean = store.loadPairing() != null
 
+    /**
+     * Full unpair from Setup: forget the pairing, the SDK token and the
+     * device identity, then restart the app so it comes up on the first-run
+     * setup flow with a fresh identity. User preferences ([Prefs]) are NOT
+     * touched — only the pairing state goes.
+     */
     fun unpair() {
         store.deletePairing()
+        store.deleteSdkToken()
+        store.deleteIdentity()
+        GadgetState.log("ペアリング・トークン・端末情報を消去しました。最初から設定し直してください")
         runner.poke()
-        GadgetState.log("このデバイスのペアリングを解除しました")
+        scope.launch {
+            delay(1_500)
+            getSharedPreferences("museecho", MODE_PRIVATE).edit().putLong("last_crash_relaunch", 0).commit()
+            ErrorLog.scheduleRelaunch(this@GadgetService)
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
     }
 
     fun reconnect() = runner.poke()
 
     /** Send a typed message ([text]) or a voice note ([wav]); progress shows in [GadgetState]. */
     private val offline by lazy {
-        OfflineAssistant(timers, { GadgetState.weather.value }, { GadgetState.museName.value }, device = offlineDevice)
+        OfflineAssistant(timers, { GadgetState.weather.value }, { GadgetState.museName.value }, device = offlineDevice,
+            customCommands = { Prefs(this).customCommands })
     }
 
     /**
@@ -677,17 +946,42 @@ class GadgetService : Service() {
             return pct
         }
 
+        override fun volumePercent(): Int {
+            val am = audio() ?: return 0
+            val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            if (max == 0) return 0
+            return (am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 + max / 2) / max
+        }
+
         override fun adjustBrightness(deltaPercent: Int): Int? {
+            val current = brightnessPercent() ?: return null
+            return setBrightnessPercent((current + deltaPercent).coerceIn(0, 100))
+        }
+
+        override fun setBrightnessPercent(percent: Int): Int? {
             if (!android.provider.Settings.System.canWrite(this@GadgetService)) return null
             val resolver = contentResolver
-            val raw = android.provider.Settings.System.getInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128)
-            val target = (((raw * 100 + 127) / 255) + deltaPercent).coerceIn(0, 100)
+            val target = percent.coerceIn(0, 100)
             android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
                 android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
             android.provider.Settings.System.putInt(resolver, android.provider.Settings.System.SCREEN_BRIGHTNESS,
                 (target * 255 / 100).coerceAtLeast(1))
             GadgetState.showLevel("brightness", target / 100f)
             return target
+        }
+
+        override fun brightnessPercent(): Int? {
+            if (!android.provider.Settings.System.canWrite(this@GadgetService)) return null
+            val raw = android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128)
+            return (raw * 100 + 127) / 255
+        }
+
+        override fun currentPageId(): Int = GadgetState.idlePage.value
+
+        override fun setScreenOff(off: Boolean): Boolean {
+            GadgetState.setScreenOff(off)
+            GadgetState.log(if (off) "画面を消しました" else "画面をつけました")
+            return true
         }
     }
 
@@ -701,6 +995,7 @@ class GadgetService : Service() {
             }
         }.orEmpty()
         GadgetState.setHeard(heard)
+        GadgetState.noteAction("オフライン命令")
         val answer = offline.answer(heard)
         GadgetState.log("オフライン： この場で答えました")
         history.add(com.rusty.museecho.integrations.Exchange(System.currentTimeMillis(), heard, answer, "Offline"))
@@ -709,6 +1004,7 @@ class GadgetService : Service() {
     }
 
     fun talk(text: String?, wav: ByteArray?, label: String? = null) {
+        GadgetState.noteAction("音声で質問")
         turnJob?.cancel()
         // Background asks (diary, thing of the day) give way to anything real.
         quietJob?.cancel()
@@ -875,8 +1171,35 @@ class GadgetService : Service() {
         return "警報" + (title?.let { ": ${it.take(80)}" } ?: "")
     }
 
-    internal fun softChime() {
-        val beep = android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 50)
+    /** The "thinking" cue (see [ThinkingCue]): a short, soft beep while Muse composes a reply. */
+    private fun thinkingChime() {
+        val beep = android.media.ToneGenerator(
+            android.media.AudioManager.STREAM_NOTIFICATION, 30,
+        )
+        beep.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 150)
+        scope.launch {
+            delay(450)
+            beep.release()
+        }
+    }
+
+    /** The error cue (see [ErrorCue]): a short negative tone when an error is recorded. */
+    private fun errorChime() {
+        val beep = android.media.ToneGenerator(
+            android.media.AudioManager.STREAM_NOTIFICATION, 30,
+        )
+        beep.startTone(android.media.ToneGenerator.TONE_PROP_NACK, 200)
+        scope.launch {
+            delay(500)
+            beep.release()
+        }
+    }
+
+    internal fun softChime(volumeScale: Float = 1.0f) {
+        val beep = android.media.ToneGenerator(
+            android.media.AudioManager.STREAM_NOTIFICATION,
+            (50 * volumeScale).toInt().coerceIn(0, 100),
+        )
         beep.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 200)
         scope.launch {
             delay(500)
@@ -885,8 +1208,27 @@ class GadgetService : Service() {
     }
 
     fun stopSpeaking() {
+        GadgetState.noteAction("読み上げを止める")
         speaker.stop()
         GadgetState.setFollowUp(false)
+    }
+
+    /** Skip the sentence being read and carry on with the next one. */
+    fun skipSentence() {
+        GadgetState.noteAction("文をスキップ")
+        speaker.skipSentence()
+    }
+
+    /**
+     * Speech loudness for the room right now (1.0 = as set): with auto
+     * volume on, the wake listener's learned noise floor scales speech
+     * down in quiet rooms (see [AmbientVolume]).
+     */
+    private fun ambientSpeechFactor(): Float {
+        val prefs = Prefs(this)
+        if (!prefs.ttsAutoVolume) return 1.0f
+        if (!::wakeWord.isInitialized) return 1.0f
+        return AmbientVolume.factor(wakeWord.noiseFloor)
     }
 
     fun togglePlayback() = commands.togglePause()
@@ -939,14 +1281,42 @@ class GadgetService : Service() {
         val wav = recorder.stop()
         recorder.summary?.let { GadgetState.log(it); recorder.summary = null }
         val wasFollowUp = GadgetState.followUp.value
+        val wasHandsFree = GadgetState.handsFree.value
         GadgetState.setFollowUp(false)
         wakeWord.resume()
         if (wav == null) {
+            // A hands-free wake nobody spoke after (and not an unanswered
+            // follow-up — that one followed a real conversation): most
+            // likely the room tripped the phrase. A run of them earns a
+            // sensitivity suggestion (see FalseWakeWatch).
+            if (wasHandsFree && !wasFollowUp) noteNoSpeechWake()
             // Nobody answered the follow-up: leave Muse's reply up.
             GadgetState.setTalk(if (wasFollowUp) Talk.REPLIED else Talk.IDLE)
             return
         }
+        // Somebody actually spoke: the streak of empty wakes is broken.
+        val prefs = Prefs(this)
+        if (prefs.falseWakeEvents.isNotEmpty()) prefs.falseWakeEvents = ""
         talk(null, wav)
+    }
+
+    /**
+     * One more wake that heard no voice: record it, and when they bunch
+     * up, suggest (never apply) a stricter wake sensitivity — on screen
+     * and in the log, at most once an hour.
+     */
+    private fun noteNoSpeechWake() {
+        val prefs = Prefs(this)
+        val now = System.currentTimeMillis()
+        val events = FalseWakeWatch.record(FalseWakeWatch.decode(prefs.falseWakeEvents), now)
+        prefs.falseWakeEvents = FalseWakeWatch.encode(events)
+        if (!FalseWakeWatch.shouldSuggest(events, prefs.wakeSensitivity, prefs.falseWakeSuggestedMs, now)) return
+        prefs.falseWakeSuggestedMs = now
+        val next = FalseWakeWatch.stricter(prefs.wakeSensitivity)
+        val msg = "ウェイクワードが続けて反応しましたが、声が聞こえませんでした。テレビなどの音に反応しているかもしれません。" +
+            "設定の「ウェイクワード」で感度を「${next.label}」に下げると、誤反応が減ります"
+        GadgetState.log(msg)
+        GadgetState.say(msg, 30)
     }
 
     fun micLevel(): Float = recorder.level
@@ -1979,6 +2349,14 @@ class GadgetService : Service() {
     }
 
     private fun onWake() {
+        // Barge-in off: the phrase heard over a reply only stops the voice.
+        if (GadgetState.speaking.value && !Prefs(this).bargeIn) {
+            GadgetState.log("読み上げを止めました（割り込みはオフ）")
+            speaker.stop()
+            GadgetState.setFollowUp(false)
+            wakeWord.resume()
+            return
+        }
         // Its own voice trailing off can sound like the phrase: ignore wakes right after speaking.
         if (System.currentTimeMillis() - GadgetState.speechEndedAt < WAKE_GRACE_MS) {
             GadgetState.log("ウェイクワードを無視しました（話し終えた直後）")
@@ -2002,15 +2380,27 @@ class GadgetService : Service() {
         if (!startTalking(handsFree = true)) wakeWord.resume()
     }
 
+    /** Pause wake-word listening for [minutes] from Setup (0 = resume now). */
+    fun setWakePause(minutes: Int) {
+        val prefs = Prefs(this)
+        prefs.wakePauseUntil = WakePause.untilFrom(System.currentTimeMillis(), minutes)
+        if (minutes > 0) GadgetState.log("ウェイクワードを${minutes}分間止めます")
+        applyWakeWord()
+    }
+
     /** (Re)apply the wake-word setting; returns an error message if it can't run. */
     fun applyWakeWord(): String? {
         val prefs = Prefs(this)
+        if (WakePause.isActive(prefs.wakePauseUntil, System.currentTimeMillis())) {
+            wakeWord.stop()
+            return null
+        }
         if (!prefs.wakeWordEnabled || QuietHours.isQuiet(prefs) || prefs.micOff) {
             wakeWord.stop()
             return null
         }
         if (!micAllowed()) return "ウェイクワードにはマイクの許可が必要です"
-        val error = wakeWord.start(prefs.wakePhrase, prefs.wakeSensitivity)
+        val error = wakeWord.start(prefs.wakePhrase, prefs.wakeSensitivity, prefs.wakePhrase2, prefs.wakeLowMemory)
         if (error != null) GadgetState.log("ウェイクワード： $error")
         return error
     }
@@ -2020,8 +2410,11 @@ class GadgetService : Service() {
     /** The system TTS voices for the Setup picker: (name, label) pairs; empty until the engine is ready. */
     fun speakerVoices(): List<Pair<String, String>> = speaker.voiceChoices()
 
-    /** Re-apply the Setup voice choice to the running TTS engine. */
-    fun applySpeakerVoice() = speaker.applyPreferredVoice()
+    /** Re-apply the Setup voice choice (and pitch) to the running TTS engine. */
+    fun applySpeakerVoice() {
+        speaker.applyPreferredVoice()
+        speaker.applySpeechPitch()
+    }
 
     /**
      * The Setup test button: speak the fixed sample with the saved voice at
@@ -2051,7 +2444,60 @@ class GadgetService : Service() {
 
     /** A built-in voice pack was (re)downloaded: the neural engine reloads on next speak. */
     fun onBuiltinModelDownloaded() {
-        if (::neural.isInitialized) neural.refresh()
+        if (::neural.isInitialized) {
+            neural.refresh()
+            if (Prefs(this).ttsPreload) neural.preloadAsync()
+        }
+    }
+
+    /**
+     * The wake-word model just finished downloading: prove it works before
+     * telling the user it does — load it fresh from disk and run silence
+     * through a recogniser (see [WakeWord.testLoad]) — then start the
+     * listener on it either way. The outcome lands in the log and an
+     * on-screen bubble; a failure also goes to the error record.
+     */
+    fun onWakeModelDownloaded() {
+        kotlin.concurrent.thread(name = "wake-model-test", isDaemon = true) {
+            val problem = wakeWord.testLoad()
+            if (problem == null) {
+                GadgetState.log("ウェイクワードのモデルの動作確認：正常でした")
+                GadgetState.say("ウェイクワードのモデルをダウンロードしました。動作確認もできました", 20)
+            } else {
+                val msg = "ウェイクワードのモデルの動作確認に失敗しました（$problem）。設定の「ウェイクワード」からモデルを入れ直してください"
+                errors.add(msg)
+                GadgetState.log(msg)
+                GadgetState.say(msg, 30)
+            }
+            applyWakeWord()
+        }
+    }
+
+    /**
+     * The built-in voice pack just finished downloading: run the same
+     * silent synthesis check as the weekly self-test, right now, and tell
+     * the user how it went (log + bubble; a failure also goes to the error
+     * record). Shares the weekly test's running guard so the two never
+     * synthesise at once.
+     */
+    fun testBuiltinVoiceAfterDownload() {
+        if (voiceTestRunning) return
+        voiceTestRunning = true
+        kotlin.concurrent.thread(name = "voice-download-test", isDaemon = true) {
+            try {
+                if (neural.selfTest()) {
+                    GadgetState.log("内蔵音声のダウンロード直後の確認：正常でした")
+                    GadgetState.say("内蔵音声のモデルをダウンロードしました。試し読みの確認もできました", 20)
+                } else {
+                    val msg = "内蔵音声のダウンロード直後の確認で異常が見つかりました。設定の「動作」から内蔵モデルを入れ直してください"
+                    errors.add(msg)
+                    GadgetState.log(msg)
+                    GadgetState.say(msg, 30)
+                }
+            } finally {
+                voiceTestRunning = false
+            }
+        }
     }
 
     /**
@@ -2140,6 +2586,14 @@ class GadgetService : Service() {
             provision = ::verifyAndSave,
             onComplete = {
                 GadgetState.setBle(BlePairing.DONE, "ペアリング完了！")
+                // Say so out loud and on screen, not just in Setup's status
+                // line: pairing is the one moment the user is watching the
+                // phone, not the Echo. The chime respects quiet hours; the
+                // bubble and glow don't make noise.
+                if (!QuietHours.isQuiet(Prefs(this@GadgetService))) softChime()
+                GadgetState.say("ペアリングが完了しました", 30)
+                GadgetState.setAlertGlow(true)
+                GadgetState.log("ペアリングが完了しました")
                 scope.launch {
                     delay(2_000) // let the final status notification reach the phone
                     stopPairing(null)
@@ -2297,6 +2751,10 @@ class GadgetService : Service() {
         const val PAIRING_WINDOW_MS = 10 * 60_000L
         const val RING_MAX_MS = 2 * 60_000L
         const val RECONNECT_KICK_MS = 5 * 60_000L
+        /** Auto sensitivity waits this long after start for the noise floor to settle. */
+        const val AUTO_SENS_WARMUP_MS = 3 * 60_000L
+        /** …and re-checks the room at most this often after that. */
+        const val AUTO_SENS_INTERVAL_MS = 3600_000L
         /** When the agenda is refreshed from the calendars (hours). */
         val AGENDA_HOURS = listOf(5, 12, 17)
         const val AGENDA_PROMPT = "Quietly, with no reply needed beyond \"done\": on the Echo Show, call agenda.set with " +
@@ -2646,6 +3104,11 @@ class Prefs(context: Context) {
         get() = prefs.getFloat("weather_lon", -81.6557f).toDouble()
         set(v) = prefs.edit().putFloat("weather_lon", v.toFloat()).apply()
 
+    /** The prefecture picked for the weather location in Setup ("" = none picked yet). */
+    var weatherPrefecture: String
+        get() = prefs.getString("weather_prefecture", null) ?: ""
+        set(v) = prefs.edit().putString("weather_prefecture", v).apply()
+
     var quietEnabled: Boolean
         get() = prefs.getBoolean("quiet_enabled", true)
         set(v) = prefs.edit().putBoolean("quiet_enabled", v).apply()
@@ -2691,6 +3154,49 @@ class Prefs(context: Context) {
         get() = prefs.getString("wake_phrase", null) ?: "ねえ ミューズ"
         set(v) = prefs.edit().putString("wake_phrase", v.trim().lowercase()).apply()
 
+    /** An optional second wake phrase; either it or [wakePhrase] wakes the Echo ("" = only one phrase). */
+    var wakePhrase2: String
+        get() = prefs.getString("wake_phrase_2", null) ?: ""
+        set(v) = prefs.edit().putString("wake_phrase_2", v.trim().lowercase()).apply()
+
+    /** Wake-word listening is paused until this epoch ms (0 = not paused); see [WakePause]. */
+    var wakePauseUntil: Long
+        get() = prefs.getLong("wake_pause_until", 0L)
+        set(v) = prefs.edit().putLong("wake_pause_until", v).apply()
+
+    /** Low-memory wake-word listening for memory-tight devices; see [WakeMemory]. */
+    var wakeLowMemory: Boolean
+        get() = prefs.getBoolean("wake_low_memory", false)
+        set(v) = prefs.edit().putBoolean("wake_low_memory", v).apply()
+
+    /**
+     * Barge-in: while a reply is being read aloud, the stop word or the
+     * wake phrase cuts the speech off and starts listening, instead of
+     * only stopping the voice.
+     */
+    var bargeIn: Boolean
+        get() = prefs.getBoolean("barge_in", true)
+        set(v) = prefs.edit().putBoolean("barge_in", v).apply()
+
+    /** Speech volume follows the room's noise level (see [AmbientVolume]). */
+    var ttsAutoVolume: Boolean
+        get() = prefs.getBoolean("tts_auto_volume", true)
+        set(v) = prefs.edit().putBoolean("tts_auto_volume", v).apply()
+
+    /**
+     * Timer / alarm sound volume as a relative scale (1.0 = the device's
+     * alarm volume as-is), kept separate from the speech volume: the ring
+     * can stay loud while replies stay quiet, or the other way round.
+     */
+    var timerVolume: Float
+        get() = prefs.getFloat("timer_volume", 1.0f)
+        set(v) = prefs.edit().putFloat("timer_volume", v).apply()
+
+    /** Count a timer's last seconds aloud (see [TimerCountdown]). */
+    var timerCountdownVoice: Boolean
+        get() = prefs.getBoolean("timer_countdown_voice", true)
+        set(v) = prefs.edit().putBoolean("timer_countdown_voice", v).apply()
+
     /** The system TTS voice the user picked in Setup (a Voice.name); blank = automatic. */
     var ttsVoice: String
         get() = prefs.getString("tts_voice", null) ?: ""
@@ -2700,6 +3206,31 @@ class Prefs(context: Context) {
     var ttsRate: Float
         get() = prefs.getFloat("tts_rate", 1.0f)
         set(v) = prefs.edit().putFloat("tts_rate", v).apply()
+
+    /**
+     * The speech rate for the system voice, kept separately from the
+     * built-in voice's: the two engines sound right at different speeds.
+     * Until the user picks one, it falls back to the old shared [ttsRate],
+     * so an existing choice carries over.
+     */
+    var ttsRateSystem: Float
+        get() = if (prefs.contains("tts_rate_system")) prefs.getFloat("tts_rate_system", 1.0f) else ttsRate
+        set(v) = prefs.edit().putFloat("tts_rate_system", v).apply()
+
+    /** The speech rate for the built-in (MeloTTS) voice; see [ttsRateSystem]. */
+    var ttsRateBuiltin: Float
+        get() = if (prefs.contains("tts_rate_builtin")) prefs.getFloat("tts_rate_builtin", 1.0f) else ttsRate
+        set(v) = prefs.edit().putFloat("tts_rate_builtin", v).apply()
+
+    /** The system TTS pitch the user picked in Setup (1.0 = the voice's natural pitch). System voice only: the built-in voice is rate-only. */
+    var ttsPitch: Float
+        get() = prefs.getFloat("tts_pitch", 1.0f)
+        set(v) = prefs.edit().putFloat("tts_pitch", v).apply()
+
+    /** Pause between sentences while speaking, in ms (0 = the engines' own pacing). Both engines honour it (see [SentencePause]). */
+    var ttsSentencePauseMs: Int
+        get() = prefs.getInt("tts_sentence_pause_ms", 0)
+        set(v) = prefs.edit().putInt("tts_sentence_pause_ms", v).apply()
 
     /** Which speech engine speaks replies: 自動 (default) / システム / 内蔵. */
     var ttsEngine: TtsEngineChoice
@@ -2711,10 +3242,73 @@ class Prefs(context: Context) {
         get() = BuiltinVoice.fromName(prefs.getString("tts_builtin_voice", null))
         set(v) = prefs.edit().putString("tts_builtin_voice", v.name).apply()
 
+    /** Volume boost for the built-in voice's playback (1.0 = off, up to 3.0). */
+    var ttsBuiltinBoost: Float
+        get() = prefs.getFloat("tts_builtin_boost", 1.0f)
+        set(v) = prefs.edit().putFloat("tts_builtin_boost", v).apply()
+
+    /** Level the built-in voice's sentences toward one loudness (see [LoudnessNorm]). */
+    var ttsNormalize: Boolean
+        get() = prefs.getBoolean("tts_normalize", true)
+        set(v) = prefs.edit().putBoolean("tts_normalize", v).apply()
+
+    /** A gentle high-frequency emphasis on the built-in voice (see [ClarityFilter]). */
+    var ttsClarity: Boolean
+        get() = prefs.getBoolean("tts_clarity", false)
+        set(v) = prefs.edit().putBoolean("tts_clarity", v).apply()
+
+    /** Speed-first synthesis for the built-in voice on slow devices (see [BuiltinFastMode]). */
+    var ttsFastMode: Boolean
+        get() = prefs.getBoolean("tts_fast_mode", false)
+        set(v) = prefs.edit().putBoolean("tts_fast_mode", v).apply()
+
+    /** When the weekly built-in-voice self-test last ran (epoch ms; 0 = never). */
+    var ttsSelfTestLastMs: Long
+        get() = prefs.getLong("tts_selftest_last_ms", 0L)
+        set(v) = prefs.edit().putLong("tts_selftest_last_ms", v).apply()
+
+    /** Let the automatic update check run only inside this daily window (see UpdateWindow). */
+    var updateWindowEnabled: Boolean
+        get() = prefs.getBoolean("update_window_enabled", false)
+        set(v) = prefs.edit().putBoolean("update_window_enabled", v).apply()
+
+    var updateWindowStart: String
+        get() = prefs.getString("update_window_start", null) ?: "08:00"
+        set(v) = prefs.edit().putString("update_window_start", v).apply()
+
+    var updateWindowEnd: String
+        get() = prefs.getString("update_window_end", null) ?: "22:00"
+        set(v) = prefs.edit().putString("update_window_end", v).apply()
+
+    /** Recent hands-free wakes nobody spoke after, as CSV epoch ms (see [FalseWakeWatch]). */
+    var falseWakeEvents: String
+        get() = prefs.getString("false_wake_events", null) ?: ""
+        set(v) = prefs.edit().putString("false_wake_events", v).apply()
+
+    /** When the false-wake sensitivity suggestion was last shown (epoch ms; 0 = never). */
+    var falseWakeSuggestedMs: Long
+        get() = prefs.getLong("false_wake_suggested_ms", 0L)
+        set(v) = prefs.edit().putLong("false_wake_suggested_ms", v).apply()
+
+    /** The built-in voice's reading dictionary, edited in Setup (JSON in one key). */
+    var readingDictionary: List<ReadingDictionary.Entry>
+        get() = ReadingDictionary.decode(prefs.getString("tts_dictionary", null))
+        set(v) = prefs.edit().putString("tts_dictionary", ReadingDictionary.encode(v)).apply()
+
     /** Caption text scale picked in Setup: 0.85 （小） / 1.0 （中） / 1.3 （大）. */
     var captionSize: Float
         get() = prefs.getFloat("caption_size", 1.0f)
         set(v) = prefs.edit().putFloat("caption_size", v).apply()
+
+    /** Derive the wake sensitivity from the room's noise floor instead of the manual choice (see [AutoSensitivity]). */
+    var wakeAutoSensitivity: Boolean
+        get() = prefs.getBoolean("wake_auto_sensitivity", false)
+        set(v) = prefs.edit().putBoolean("wake_auto_sensitivity", v).apply()
+
+    /** The user's own offline voice commands (see [CustomCommands]). */
+    var customCommands: List<CustomCommands.Entry>
+        get() = CustomCommands.decode(prefs.getString("custom_commands", null))
+        set(v) = prefs.edit().putString("custom_commands", CustomCommands.encode(v)).apply()
 
     /** The first-launch offer to download the wake-word model has been shown (either answer). */
     var wakeModelOffered: Boolean
@@ -2730,6 +3324,26 @@ class Prefs(context: Context) {
     var autoExportFreq: com.rusty.museecho.integrations.AutoExportFreq
         get() = com.rusty.museecho.integrations.AutoExportFreq.fromName(prefs.getString("auto_export_freq", null))
         set(v) = prefs.edit().putString("auto_export_freq", v.name).apply()
+
+    /** How many scheduled exports to keep in the folder; older ones are deleted. */
+    var autoExportKeep: Int
+        get() = prefs.getInt("auto_export_keep", 5)
+        set(v) = prefs.edit().putInt("auto_export_keep", v).apply()
+
+    /** The weekly auto-restart option (see [WeeklyRestart]). */
+    var autoRestartWeekly: Boolean
+        get() = prefs.getBoolean("auto_restart_weekly", false)
+        set(v) = prefs.edit().putBoolean("auto_restart_weekly", v).apply()
+
+    /** When the app last (auto-)restarted for the weekly restart, or when the option was switched on (epoch ms; 0 = never). */
+    var autoRestartLastMs: Long
+        get() = prefs.getLong("auto_restart_last_ms", 0L)
+        set(v) = prefs.edit().putLong("auto_restart_last_ms", v).apply()
+
+    /** Load the built-in voice at service start so the first reply isn't delayed (Setup option). */
+    var ttsPreload: Boolean
+        get() = prefs.getBoolean("tts_preload", true)
+        set(v) = prefs.edit().putBoolean("tts_preload", v).apply()
 
     /** When the scheduled export last succeeded (epoch ms; 0 = never). */
     var autoExportLastMs: Long
@@ -2763,11 +3377,12 @@ class Prefs(context: Context) {
     companion object {
         /** Every SharedPreferences key owned by [Prefs] (see [resetToDefaults]). */
         private val RESET_KEYS = listOf(
-            "ambience", "announced_alerts", "auto_brightness", "auto_export_freq",
+            "ambience", "announced_alerts", "auto_brightness", "auto_export_freq", "auto_export_keep",
             "auto_export_last_ms", "auto_export_last_try_ms", "auto_export_tree_uri",
+            "auto_restart_last_ms", "auto_restart_weekly",
             "background", "bedtime_hint",
             "blob_birthday", "blob_energy", "blob_friend", "blob_name", "blob_room", "blob_sounds",
-            "caption_size", "clock_face", "come_to_front", "daily_thing", "daily_thing_json",
+            "caption_size", "clock_face", "come_to_front", "custom_commands", "daily_thing", "daily_thing_json",
             "day_night_look", "desktop_colors", "desktop_updated_ms", "diary", "dismissed_alerts",
             "display_name", "follow_up", "frame_clock", "frame_delay_min", "frame_favs",
             "frame_hidden", "guest_until", "guest_wifi_pass", "guest_wifi_sec", "guest_wifi_ssid",
@@ -2778,9 +3393,9 @@ class Prefs(context: Context) {
             "quiet_end_weekend", "quiet_skip_until", "quiet_start", "quiet_start_weekend",
             "quiet_until", "return_to_front", "room_sense", "show_gadget_alerts",
             "show_muse_initiated", "show_server_pill", "speak_replies", "still_until", "theme",
-            "thing_history", "tts_builtin_voice", "tts_engine", "tts_rate", "tts_voice", "ui_sounds", "user_name", "voice_level",
-            "wake_model_offered", "wake_phrase", "wake_sensitivity", "wake_word", "warm_evenings",
-            "weather_accents", "weather_lat", "weather_lon", "wellness_end", "wellness_eyes",
+            "thing_history", "barge_in", "false_wake_events", "false_wake_suggested_ms", "timer_countdown_voice", "timer_volume", "tts_auto_volume", "tts_builtin_boost", "tts_builtin_voice", "tts_clarity", "tts_dictionary", "tts_engine", "tts_fast_mode", "tts_normalize", "tts_pitch", "tts_preload", "tts_rate", "tts_rate_builtin", "tts_rate_system", "tts_selftest_last_ms", "tts_sentence_pause_ms", "tts_voice", "ui_sounds", "update_window_enabled", "update_window_end", "update_window_start", "user_name", "voice_level",
+            "wake_auto_sensitivity", "wake_low_memory", "wake_model_offered", "wake_pause_until", "wake_phrase", "wake_phrase_2", "wake_sensitivity", "wake_word", "warm_evenings",
+            "weather_accents", "weather_lat", "weather_lon", "weather_prefecture", "wellness_end", "wellness_eyes",
             "wellness_start", "wellness_stretch", "wellness_water",
         )
     }

@@ -16,6 +16,8 @@ class OfflineAssistant(
     private val weather: () -> com.rusty.museecho.integrations.WeatherNow?,
     private val name: () -> String,
     private val device: Device? = null,
+    /** The user's own registered phrases (see [CustomCommands]); read fresh each turn. */
+    private val customCommands: () -> List<CustomCommands.Entry> = { emptyList() },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     /**
@@ -35,8 +37,23 @@ class OfflineAssistant(
         /** Set the speaker volume outright; returns the new percent. */
         fun setVolumePercent(percent: Int): Int
 
+        /** The speaker volume right now, 0..100 (for undo snapshots). */
+        fun volumePercent(): Int
+
         /** Move the screen brightness by [deltaPercent]; returns the new percent, or null when it can't be changed. */
         fun adjustBrightness(deltaPercent: Int): Int?
+
+        /** Set the screen brightness outright; returns the new percent, or null when it can't be changed. */
+        fun setBrightnessPercent(percent: Int): Int?
+
+        /** The screen brightness right now, 0..100, or null when it can't be read (for undo snapshots). */
+        fun brightnessPercent(): Int?
+
+        /** The HomePage id showing right now (for undo snapshots). */
+        fun currentPageId(): Int
+
+        /** Turn the screen off (black until tapped or told otherwise) or back on. */
+        fun setScreenOff(off: Boolean): Boolean
     }
 
     /** A parsed Japanese device command; [deviceCommandJa] builds these from compact text. */
@@ -46,14 +63,21 @@ class OfflineAssistant(
         val pageLabel: String = "",
         val delta: Int = 0,
         val mute: Boolean = false,
+        /** An outright level for VOLUME / BRIGHTNESS (-1 = use [delta] / [mute]). */
+        val absolute: Int = -1,
+        /** For Kind.SCREEN: true turns the screen off, false back on. */
+        val screenOff: Boolean = false,
     ) {
-        enum class Kind { PAGE, VOLUME, BRIGHTNESS }
+        enum class Kind { PAGE, VOLUME, BRIGHTNESS, SCREEN }
 
         companion object {
             fun page(id: Int, label: String) = DeviceCommand(Kind.PAGE, pageId = id, pageLabel = label)
             fun volume(delta: Int) = DeviceCommand(Kind.VOLUME, delta = delta)
+            fun volumeSet(percent: Int) = DeviceCommand(Kind.VOLUME, absolute = percent)
             fun mute() = DeviceCommand(Kind.VOLUME, mute = true)
             fun brightness(delta: Int) = DeviceCommand(Kind.BRIGHTNESS, delta = delta)
+            fun brightnessSet(percent: Int) = DeviceCommand(Kind.BRIGHTNESS, absolute = percent)
+            fun screen(off: Boolean) = DeviceCommand(Kind.SCREEN, screenOff = off)
         }
     }
     fun answer(raw: String): String {
@@ -71,6 +95,7 @@ class OfflineAssistant(
                 "${SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(Date(now()))}です。"
             Regex("""\b(what time|the time|time is it)\b""").containsMatchIn(t) ->
                 "${SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date(now()))}です。"
+            Regex("""\btomorrow\b""").containsMatchIn(t) && Regex("""\b(weather|temperature|rain)\b""").containsMatchIn(t) -> tomorrowLine()
             Regex("""\b(weather|temperature|outside|rain)\b""").containsMatchIn(t) -> weatherLine()
             else -> "今は ${name()} に届きません。オフラインではタイマーとアラームの設定、時刻と天気の確認ができます。"
         }
@@ -120,6 +145,24 @@ class OfflineAssistant(
         return "今は ${com.rusty.museecho.integrations.Weather.toC(w.tempF)} 度、${com.rusty.museecho.integrations.Weather.summaryJa(w.summary)}です。最高 ${com.rusty.museecho.integrations.Weather.toC(w.highF)} 度、最低 ${com.rusty.museecho.integrations.Weather.toC(w.lowF)} 度です。"
     }
 
+    /**
+     * Tomorrow's weather, from the same last fetch as [weatherLine]:
+     * [com.rusty.museecho.integrations.WeatherNow] carries tomorrow's
+     * summary and high/low. The fetch asks for two days, so the answer
+     * is there even while Muse is unreachable; only a fetch that never
+     * brought tomorrow (or no fetch at all) has nothing to say.
+     */
+    private fun tomorrowLine(): String {
+        val w = weather() ?: return "今は天気の情報がありません。"
+        if (w.tomorrowSummary.isBlank()) return "明日の天気の情報はまだありません。"
+        val temps = listOfNotNull(
+            w.tomorrowHighF?.let { "最高 ${com.rusty.museecho.integrations.Weather.toC(it)} 度" },
+            w.tomorrowLowF?.let { "最低 ${com.rusty.museecho.integrations.Weather.toC(it)} 度" },
+        ).joinToString("、")
+        return "明日の天気は${com.rusty.museecho.integrations.Weather.summaryJa(w.tomorrowSummary)}です" +
+            if (temps.isNotEmpty()) "。$temps です。" else "。"
+    }
+
     // -- Japanese ---------------------------------------------------------------------------
 
     /**
@@ -135,6 +178,12 @@ class OfflineAssistant(
             t.isBlank() -> "聞き取れませんでした。"
             stop && (t.contains("アラーム") || t.contains("目覚まし")) -> cancelKind("alarm")
             stop && (t.contains("タイマー") || timers.ringing.value.isNotEmpty()) -> cancelKind("timer")
+            // "Undo that" for the device commands below (timers keep the
+            // cancel branches above, which win by coming first).
+            OfflineUndo.isUndoPhrase(t) -> runUndo()
+            // The user's own registered phrases run the same device
+            // actions and win over the built-in device wording below.
+            customMatch(t) != null -> runDeviceJa(customMatch(t)!!)
             // Device commands (page / volume / brightness) come before the
             // alarm and weather branches: "天気予報を開いて" is a page, not a
             // forecast question, and "アラームの音量を上げて" is the volume.
@@ -146,26 +195,62 @@ class OfflineAssistant(
                 "${SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(Date(now()))}です。"
             t.contains("何時") ->
                 "${SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date(now()))}です。"
+            // Tomorrow before today: "明日の天気は" also contains 天気.
+            t.contains("明日") && (t.contains("天気") || t.contains("気温") || t.contains("雨")) -> tomorrowLine()
             t.contains("天気") || t.contains("気温") || t.contains("雨") -> weatherLine()
             else -> "今は ${name()} に届きません。オフラインではタイマーとアラームの設定、時刻と天気の確認、ページ移動と音量・明るさの調整ができます。"
         }
     }
 
+    /** The device command for a registered custom phrase in compact text [t], or null when none matches. */
+    private fun customMatch(t: String): DeviceCommand? =
+        CustomCommands.match(t, customCommands())?.let { CustomCommands.toDeviceCommand(it.action) }
+
+    /** The inverse of the last device command run, for 「今のなし」. */
+    @Volatile
+    private var lastUndo: DeviceCommand? = null
+
     private fun runDeviceJa(cmd: DeviceCommand): String {
         val d = device ?: return "今はその操作ができません。"
+        // Snapshot the inverse before anything changes, so undo restores
+        // the level / page that was actually there (see OfflineUndo).
+        val inverse = OfflineUndo.inverse(cmd, d.volumePercent(), d.brightnessPercent(), d.currentPageId())
+        val result = executeDeviceJa(d, cmd)
+        if (inverse != null) lastUndo = inverse
+        return result
+    }
+
+    /** 「今のなし」: run the stored inverse once; it doesn't itself become undoable. */
+    private fun runUndo(): String {
+        val d = device ?: return "今はその操作ができません。"
+        val inverse = lastUndo ?: return "戻すものがありません。"
+        lastUndo = null
+        return executeDeviceJa(d, inverse)
+    }
+
+    private fun executeDeviceJa(d: Device, cmd: DeviceCommand): String {
         return when (cmd.kind) {
             DeviceCommand.Kind.PAGE ->
                 if (d.goToPage(cmd.pageId)) "${cmd.pageLabel}を開きました。" else "${cmd.pageLabel}のページは今は表示できません。"
-            DeviceCommand.Kind.VOLUME ->
-                if (cmd.mute) {
+            DeviceCommand.Kind.VOLUME -> when {
+                cmd.mute -> {
                     d.setVolumePercent(0)
                     "音量をミュートにしました。"
-                } else {
-                    "音量を${d.adjustVolume(cmd.delta)}%にしました。"
                 }
+                cmd.absolute >= 0 -> "音量を${d.setVolumePercent(cmd.absolute)}%にしました。"
+                else -> "音量を${d.adjustVolume(cmd.delta)}%にしました。"
+            }
             DeviceCommand.Kind.BRIGHTNESS ->
-                d.adjustBrightness(cmd.delta)?.let { "画面の明るさを${it}%にしました。" }
+                (if (cmd.absolute >= 0) d.setBrightnessPercent(cmd.absolute) else d.adjustBrightness(cmd.delta))
+                    ?.let { "画面の明るさを${it}%にしました。" }
                     ?: "画面の明るさは変えられませんでした。"
+            DeviceCommand.Kind.SCREEN ->
+                if (d.setScreenOff(cmd.screenOff)) {
+                    if (cmd.screenOff) "画面を消しました。タップするか、「画面をつけて」と言うと戻ります。"
+                    else "画面をつけました。"
+                } else {
+                    "今はその操作ができません。"
+                }
         }
     }
 
@@ -281,6 +366,16 @@ class OfflineAssistant(
                 }
             }
             if (t.contains("ミュート") || t.contains("消音")) return DeviceCommand.mute()
+            // The screen itself off / on — before brightness, so "画面を
+            // 消して" isn't read as a brightness step.
+            if (t.contains("画面") || t.contains("スクリーン")) {
+                when {
+                    t.contains("消して") || t.contains("消す") || t.contains("けして") ->
+                        return DeviceCommand.screen(true)
+                    t.contains("つけて") || t.contains("点けて") || t.contains("つける") || t.contains("点ける") ->
+                        return DeviceCommand.screen(false)
+                }
+            }
             val brighter = t.contains("明るく") || (t.contains("明るさ") && (t.contains("上げ") || t.contains("あげ")))
             val darker = t.contains("暗く") || (t.contains("明るさ") && (t.contains("下げ") || t.contains("さげ")))
             if (brighter || darker) return DeviceCommand.brightness(if (brighter) 20 else -20)

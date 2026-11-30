@@ -75,6 +75,24 @@ class Timers(private val file: File, private val now: () -> Long = System::curre
         _ringing.value = emptyList()
     }
 
+    /**
+     * Snooze what's ringing: silence it now and ring again in [minutes] as
+     * a plain timer with the same label. (A repeating alarm keeps its
+     * schedule too — it was already rescheduled by [tick]; the snooze is
+     * an extra one-off.) Returns the new timers, empty when nothing rang.
+     */
+    fun snooze(minutes: Int = SNOOZE_MINUTES): List<Countdown> {
+        val current = _ringing.value
+        if (current.isEmpty()) return emptyList()
+        _ringing.value = emptyList()
+        val due = now() + minutes * 60_000L
+        val added = current.map {
+            Countdown(newId(), "timer", it.label, due, durationMs = minutes * 60_000L)
+        }
+        save(_items.value + added)
+        return added
+    }
+
     /** Moves due items to [ringing]; repeating alarms are rescheduled. Returns the ones that just rang. */
     fun tick(): List<Countdown> {
         val t = now()
@@ -119,6 +137,9 @@ class Timers(private val file: File, private val now: () -> Long = System::curre
     private fun newId() = UUID.randomUUID().toString().take(8)
 
     companion object {
+        /** The ring screen's snooze length: "5 more minutes". */
+        const val SNOOZE_MINUTES = 5
+
         private val TIME_RE = Regex("""^\s*(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m?\.?\s*$|^\s*(\d{1,2}):(\d{2})\s*$""", RegexOption.IGNORE_CASE)
 
         fun parseTime(text: String): LocalTime? {

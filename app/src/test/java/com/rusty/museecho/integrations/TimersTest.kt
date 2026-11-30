@@ -60,6 +60,47 @@ class TimersTest {
     }
 
     @Test
+    fun cancelAllRemovesTimersAndAlarms() {
+        val now = ms(LocalDateTime.of(2026, 10, 5, 8, 0))
+        val file = Files.createTempFile("timers", ".json").toFile()
+        val t = Timers(file) { now }
+        t.addTimer(5 * 60_000, "pasta")
+        t.addTimer(10 * 60_000, "eggs")
+        t.addAlarm("9:00 am", "", emptyList())
+        assertEquals(3, t.items.value.size)
+        // The home screen's 「全部消す」 goes through cancel("all").
+        assertEquals(3, t.cancel("all"))
+        assertTrue(t.items.value.isEmpty())
+        // And a second run finds nothing left to remove.
+        assertEquals(0, t.cancel("all"))
+        file.delete()
+    }
+
+    @Test
+    fun snoozeRingsAgainInFiveMinutes() {
+        var now = ms(LocalDateTime.of(2026, 10, 5, 8, 0))
+        val file = Files.createTempFile("timers", ".json").toFile()
+        val t = Timers(file) { now }
+        // Nothing ringing: nothing to snooze.
+        assertTrue(t.snooze().isEmpty())
+
+        t.addTimer(5 * 60_000, "pasta")
+        now += 5 * 60_000
+        assertEquals(listOf("pasta"), t.tick().map { it.label })
+        val added = t.snooze()
+        assertEquals(1, added.size)
+        assertEquals("pasta", added[0].label)
+        assertEquals(now + 5 * 60_000, added[0].dueAtMs)
+        assertTrue(t.ringing.value.isEmpty())
+        assertEquals(listOf("pasta"), t.items.value.map { it.label })
+
+        // Five minutes later it rings again under the same label.
+        now += 5 * 60_000
+        assertEquals(listOf("pasta"), t.tick().map { it.label })
+        file.delete()
+    }
+
+    @Test
     fun formatsDurations() {
         assertEquals("5分", Timers.formatDuration(300_000))
         assertEquals("1時間 30分", Timers.formatDuration(5_400_000))

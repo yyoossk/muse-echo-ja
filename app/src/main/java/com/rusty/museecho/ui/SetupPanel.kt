@@ -122,8 +122,6 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     val qaPrompts = remember { androidx.compose.runtime.mutableStateListOf(*Array(4) { savedActions.getOrNull(it)?.prompt.orEmpty() }) }
     var qaMessage by remember { mutableStateOf<String?>(null) }
     val uiScope = androidx.compose.runtime.rememberCoroutineScope()
-    var lat by remember { mutableStateOf("%.4f".format(prefs.weatherLat)) }
-    var lon by remember { mutableStateOf("%.4f".format(prefs.weatherLon)) }
     var weatherMessage by remember { mutableStateOf<String?>(null) }
     val bleOk = remember { actions.blePairingSupported() }
     val museName by GadgetState.museName.collectAsState()
@@ -186,6 +184,9 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 if (paired && !showPairing) {
                     Sec("muse", "Muse")
                     Body("ペアリング済み ✓  ${if (link == Link.CONNECTED) "$museName に接続しました。" else linkDetail.ifEmpty { "接続中…" }}", Palette.teal)
+                    if (confirmUnpair) {
+                        Body("トークンとペアリングが消えて、最初の設定画面に戻ります（アプリが再起動します）。設定はそのまま残ります。", Palette.amber)
+                    }
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = actions::reconnect) { Text("再接続") }
@@ -253,6 +254,18 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         Body("代替手段: Bluetooth のある Linux マシンからペアリングしてコピーすることもできます" +
                             "（プロジェクトの tools/pair-via-linux.sh）。", Palette.muted)
                     }
+                    // When pairing fails, walk the likely causes one by
+                    // one instead of leaving a bare error (see PairingGuide).
+                    var showPairGuide by remember { mutableStateOf(false) }
+                    if (com.rusty.museecho.gadget.PairingGuide.shouldShow(ble == BlePairing.FAILED, showPairGuide)) {
+                        Spacer(Modifier.height(4.dp))
+                        Body("ペアリングできないときは、上から順に確認してください。", Palette.amber)
+                        com.rusty.museecho.gadget.PairingGuide.steps.forEachIndexed { i, step ->
+                            Body("${i + 1}. $step", Palette.muted)
+                        }
+                    } else if (!paired) {
+                        TextButton(onClick = { showPairGuide = true }) { Text("ペアリングできないときの確認手順") }
+                    }
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (ble == BlePairing.ADVERTISING || ble == BlePairing.CONNECTED) {
@@ -268,6 +281,9 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                                 OutlinedButton(onClick = { confirmUnpair = true }) { Text("ペアリング解除") }
                             }
                         }
+                    }
+                    if (paired && confirmUnpair) {
+                        Body("トークンとペアリングが消えて、最初の設定画面に戻ります（アプリが再起動します）。設定はそのまま残ります。", Palette.amber)
                     }
 
                 }
@@ -400,6 +416,17 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     com.rusty.museecho.gadget.WakeWord.Sensitivity.MEDIUM -> "部屋の向こうからでも聞き取ります。フレーズ全体をはっきり言う必要があります。既定におすすめです。"
                     com.rusty.museecho.gadget.WakeWord.Sensitivity.HIGH -> "一番起きやすいです。小さな声や遠くの声、最後の単語だけでも反応します。誤作動は一番多いです。"
                 }, Palette.muted)
+                var wakeAutoSens by remember { mutableStateOf(prefs.wakeAutoSensitivity) }
+                ToggleRow("感度を自動で合わせる", "起動してしばらく経つと、部屋の静かさに合わせて感度を自動で選びます（静かな部屋では敏感に、騒がしい部屋では厳しめに）。オンの間は、上の感度の選択が自動で変わります", wakeAutoSens) {
+                    wakeAutoSens = it
+                    prefs.wakeAutoSensitivity = it
+                }
+                var wakeLowMem by remember { mutableStateOf(prefs.wakeLowMemory) }
+                ToggleRow("省メモリモード", "メモリの少ない端末（Echo Show など）向けに、聞き取りのメモリ使用を抑えます。聞き取りを止めるたびに音声モデルを手放すため、再開した直後の反応が少し遅くなります", wakeLowMem) {
+                    wakeLowMem = it
+                    prefs.wakeLowMemory = it
+                    actions.setWakeWord(actions.wakeWordEnabled(), actions.wakePhrase())
+                }
 
                 Sec("wake", "ウェイクワード")
                 ChoiceRow(
@@ -413,6 +440,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     "オフライン音声モデルがまだ Echo に入っていません。", if (wakeModel) Palette.muted else Palette.coral)
                 Body("モデル：${if (wakeModel) "あり" else "なし"}", if (wakeModel) Palette.teal else Palette.coral)
                 var modelProgress by remember { mutableStateOf<Int?>(null) }
+                var modelDetail by remember { mutableStateOf<String?>(null) }
                 var modelMessage by remember { mutableStateOf<String?>(null) }
                 var modelControl by remember { mutableStateOf<DownloadControl?>(null) }
                 if (modelProgress != null) {
@@ -420,7 +448,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         progress = { (modelProgress ?: 0) / 100f },
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     )
-                    Body("ダウンロード中… ${modelProgress}%", Palette.muted)
+                    Body("ダウンロード中… ${modelProgress}%" + (modelDetail?.let { "（$it）" } ?: ""), Palette.muted)
                     OutlinedButton(onClick = { modelControl?.cancel() }) { Text("ダウンロードを中止") }
                 } else {
                     OutlinedButton(onClick = {
@@ -433,8 +461,9 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                             // WakeModel.download always installs fresh, so the
                             // same path serves the first download and a forced
                             // re-download over a present (maybe broken) model.
-                            val problem = actions.downloadWakeModel(control) { p -> modelProgress = p }
+                            val problem = actions.downloadWakeModel(control, { p -> modelProgress = p }) { d -> modelDetail = d }
                             modelProgress = null
+                            modelDetail = null
                             modelControl = null
                             if (problem == null) {
                                 wakeModel = true
@@ -462,10 +491,93 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
                 wakeMessage?.let { Body(it, if (it.contains("✓")) Palette.teal else Palette.coral) }
 
+                var wakePhrase2 by remember { mutableStateOf(actions.wakePhrase2()) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = wakePhrase2, onValueChange = { wakePhrase2 = it.take(40) }, singleLine = true,
+                        label = { Text("フレーズ2（任意）") }, modifier = Modifier.weight(1f))
+                }
+                Body("2つ目のフレーズも登録できます。どちらを言っても反応します。空欄にすると1つだけになります。", Palette.muted)
+                if (wakePhrase2.trim().lowercase() != actions.wakePhrase2()) {
+                    TextButton(onClick = { wakeMessage = actions.setWakePhrase2(wakePhrase2) }) { Text("フレーズ2を使う") }
+                }
+
+                var pauseUntil by remember { mutableStateOf(actions.wakePauseUntil()) }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        pauseUntil = actions.wakePauseUntil()
+                        kotlinx.coroutines.delay(20_000)
+                    }
+                }
+                Body("ウェイクワードを一時停止", Palette.ink)
+                if (com.rusty.museecho.gadget.WakePause.isActive(pauseUntil, System.currentTimeMillis())) {
+                    Body("一時停止中です（${com.rusty.museecho.gadget.WakePause.remainingText(pauseUntil, System.currentTimeMillis())}で自動で再開します）。", Palette.amber)
+                    OutlinedButton(onClick = {
+                        actions.setWakePause(0)
+                        pauseUntil = 0L
+                    }) { Text("今すぐ再開") }
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.rusty.museecho.gadget.WakePause.DURATIONS_MIN.forEach { min ->
+                            OutlinedButton(onClick = {
+                                actions.setWakePause(min)
+                                pauseUntil = actions.wakePauseUntil()
+                            }) { Text(if (min < 60) "${min}分止める" else "${min / 60}時間止める") }
+                        }
+                    }
+                    Body("止めている間は呼びかけに反応しません。時間が来ると自動で再開します。", Palette.muted)
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Body("オフライン命令のカスタム登録", Palette.ink)
+                Body("ミューズに届かないときのオフライン命令に、自分の言い方を登録できます。1行に1つ「言い方=操作」で書いてください。操作は次のものから選べます： " +
+                    com.rusty.museecho.gadget.CustomCommands.ACTIONS.joinToString("、") { it.second } +
+                    "。登録した言い方は、もとの言い方より優先されます。", Palette.muted)
+                var customText by remember {
+                    mutableStateOf(com.rusty.museecho.gadget.CustomCommands.formatLines(prefs.customCommands))
+                }
+                var customMsg by remember { mutableStateOf<String?>(null) }
+                OutlinedTextField(
+                    value = customText, onValueChange = { customText = it; customMsg = null },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
+                    placeholder = { Text("例：\nでんきつけて=画面を明るくする") },
+                )
+                TextButton(onClick = {
+                    val entries = com.rusty.museecho.gadget.CustomCommands.parseLines(customText)
+                    prefs.customCommands = entries
+                    customText = com.rusty.museecho.gadget.CustomCommands.formatLines(entries)
+                    customMsg = "保存しました（${entries.size}件）"
+                }) { Text("命令を保存") }
+                customMsg?.let { Body(it, Palette.teal) }
+
                 Sec("behaviour", "動作")
                 ToggleRow("Muse の返事を読み上げる", "読み上げエンジンが必要です（例: F-Droid の RHVoice）", speak) {
                     speak = it
                     prefs.speakReplies = it
+                }
+                var bargeIn by remember { mutableStateOf(prefs.bargeIn) }
+                ToggleRow("読み上げ中の割り込み", "読み上げ中に「ストップ」や呼びかけで止めて、そのまま聞き取りを始めます", bargeIn) {
+                    bargeIn = it
+                    prefs.bargeIn = it
+                }
+                var autoVolume by remember { mutableStateOf(prefs.ttsAutoVolume) }
+                ToggleRow("周囲の騒がしさで音量を自動調整", "静かな部屋では読み上げを少し小さくし、騒がしい部屋では通常の音量にします", autoVolume) {
+                    autoVolume = it
+                    prefs.ttsAutoVolume = it
+                }
+                var timerVolume by remember { mutableStateOf(prefs.timerVolume) }
+                Body("タイマーとアラームの音量", Palette.ink)
+                ChoiceRow(
+                    options = listOf("0.25" to "25%", "0.5" to "50%", "0.75" to "75%", "1.0" to "100%（端末のアラーム音量）"),
+                    selected = timerVolume.toString(),
+                ) {
+                    timerVolume = it.toFloatOrNull() ?: 1.0f
+                    prefs.timerVolume = timerVolume
+                }
+                Body("読み上げの音量とは別に、タイマーとアラームの鳴る音だけの音量です。", Palette.muted)
+                var timerCountdown by remember { mutableStateOf(prefs.timerCountdownVoice) }
+                ToggleRow("タイマーの最後を声でカウントダウン", "タイマーが終わる3秒前から「三、二、一」と声で数えます（おやすみ時間中は数えません）", timerCountdown) {
+                    timerCountdown = it
+                    prefs.timerCountdownVoice = it
                 }
                 var ttsVoice by remember { mutableStateOf(prefs.ttsVoice) }
                 val voiceOptions = remember { actions.ttsVoices() }
@@ -482,15 +594,62 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         actions.applyTtsVoice()
                     }
                 }
-                var ttsRate by remember { mutableStateOf(prefs.ttsRate) }
-                Body("読み上げの速さ", Palette.ink)
+                var ttsRateSystem by remember { mutableStateOf(prefs.ttsRateSystem) }
+                Body("読み上げの速さ（システムの声）： ${com.rusty.museecho.gadget.SpeechRate.label(ttsRateSystem)}", Palette.ink)
+                androidx.compose.material3.Slider(
+                    value = com.rusty.museecho.gadget.SpeechRate.clamp(ttsRateSystem),
+                    onValueChange = { ttsRateSystem = it },
+                    onValueChangeFinished = { prefs.ttsRateSystem = com.rusty.museecho.gadget.SpeechRate.clamp(ttsRateSystem) },
+                    valueRange = com.rusty.museecho.gadget.SpeechRate.MIN..com.rusty.museecho.gadget.SpeechRate.MAX,
+                    steps = 29,
+                )
+                var ttsRateBuiltin by remember { mutableStateOf(prefs.ttsRateBuiltin) }
+                Body("読み上げの速さ（内蔵の声）： ${com.rusty.museecho.gadget.SpeechRate.label(ttsRateBuiltin)}", Palette.ink)
+                androidx.compose.material3.Slider(
+                    value = com.rusty.museecho.gadget.SpeechRate.clamp(ttsRateBuiltin),
+                    onValueChange = { ttsRateBuiltin = it },
+                    onValueChangeFinished = { prefs.ttsRateBuiltin = com.rusty.museecho.gadget.SpeechRate.clamp(ttsRateBuiltin) },
+                    valueRange = com.rusty.museecho.gadget.SpeechRate.MIN..com.rusty.museecho.gadget.SpeechRate.MAX,
+                    steps = 29,
+                )
+                Body("速さは声ごとに別々に保存されます。スライダーで細かく調整できます。", Palette.muted)
+                var ttsPitch by remember { mutableStateOf(prefs.ttsPitch) }
+                Body("読み上げの声の高さ", Palette.ink)
                 ChoiceRow(
-                    options = listOf("0.75" to "0.75倍", "1.0" to "1.0倍（普通）", "1.25" to "1.25倍", "1.5" to "1.5倍"),
-                    selected = ttsRate.toString(),
+                    options = listOf("0.5" to "0.5倍（低い）", "0.75" to "0.75倍", "1.0" to "1.0倍（普通）", "1.25" to "1.25倍", "1.5" to "1.5倍（高い）"),
+                    selected = ttsPitch.toString(),
                 ) {
-                    ttsRate = it.toFloatOrNull() ?: 1.0f
-                    prefs.ttsRate = ttsRate
+                    ttsPitch = it.toFloatOrNull() ?: 1.0f
+                    prefs.ttsPitch = ttsPitch
+                    actions.applyTtsVoice()
                 }
+                Body("声の高さはシステムの声だけに効きます（内蔵の声は速さだけです）。", Palette.muted)
+                Body("声の雰囲気プリセット", Palette.ink)
+                ChoiceRow(
+                    options = listOf("CUSTOM" to "カスタム") + com.rusty.museecho.gadget.VoiceMood.entries.map { it.name to it.label },
+                    selected = com.rusty.museecho.gadget.VoiceMood.match(ttsRateSystem, ttsRateBuiltin, ttsPitch)?.name ?: "CUSTOM",
+                ) { key ->
+                    com.rusty.museecho.gadget.VoiceMood.entries.firstOrNull { it.name == key }?.let { mood ->
+                        ttsRateSystem = mood.rate
+                        ttsRateBuiltin = mood.rate
+                        ttsPitch = mood.pitch
+                        prefs.ttsRateSystem = mood.rate
+                        prefs.ttsRateBuiltin = mood.rate
+                        prefs.ttsPitch = mood.pitch
+                        actions.applyTtsVoice()
+                    }
+                }
+                Body("速さと高さをまとめて変えます。あとから上のスライダーで細かく調整もできます。", Palette.muted)
+                var ttsPause by remember { mutableStateOf(prefs.ttsSentencePauseMs) }
+                Body("文の間の間", Palette.ink)
+                ChoiceRow(
+                    options = listOf("0" to "なし", "300" to "短い（0.3秒）", "600" to "普通（0.6秒）", "1000" to "長い（1秒）"),
+                    selected = ttsPause.toString(),
+                ) {
+                    ttsPause = it.toIntOrNull() ?: 0
+                    prefs.ttsSentencePauseMs = ttsPause
+                }
+                Body("返事を読み上げるとき、文と文の間に空ける間です。どちらの声にも効きます。", Palette.muted)
                 var testMsg by remember { mutableStateOf<String?>(null) }
                 OutlinedButton(onClick = { testMsg = actions.testSpeak() }) { Text("試しに読み上げる") }
                 testMsg?.let { Body(it, Palette.coral) }
@@ -527,8 +686,39 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         prefs.builtinVoice = builtinVoice
                         builtinModel = actions.builtinModelPresent()
                     }
+                    var builtinBoost by remember { mutableStateOf(prefs.ttsBuiltinBoost) }
+                    Body("内蔵音声の音量ブースト", Palette.ink)
+                    ChoiceRow(
+                        options = listOf("1.0" to "なし", "1.5" to "1.5倍", "2.0" to "2倍", "3.0" to "3倍"),
+                        selected = builtinBoost.toString(),
+                    ) {
+                        builtinBoost = it.toFloatOrNull() ?: 1.0f
+                        prefs.ttsBuiltinBoost = builtinBoost
+                    }
+                    Body("内蔵の声が小さいときに音量を底上げします。上げすぎると音が割れることがあります。", Palette.muted)
+                    var ttsNormalize by remember { mutableStateOf(prefs.ttsNormalize) }
+                    ToggleRow("内蔵音声の音量をそろえる", "文ごとに音量が上下しないよう、文の音量を平均に寄せます", ttsNormalize) {
+                        ttsNormalize = it
+                        prefs.ttsNormalize = it
+                    }
+                    var ttsClarity by remember { mutableStateOf(prefs.ttsClarity) }
+                    ToggleRow("内蔵音声をはっきりさせる", "高い音を少し強めて、声を聞き取りやすくします", ttsClarity) {
+                        ttsClarity = it
+                        prefs.ttsClarity = it
+                    }
+                    var ttsFast by remember { mutableStateOf(prefs.ttsFastMode) }
+                    ToggleRow("内蔵音声の高速モード", "速さ優先で合成します（声が少し速くなります）。遅い端末で返事が遅いときに", ttsFast) {
+                        ttsFast = it
+                        prefs.ttsFastMode = it
+                    }
+                    var ttsPreload by remember { mutableStateOf(prefs.ttsPreload) }
+                    ToggleRow("内蔵の声を先読みする", "起動時に内蔵の声を読み込んで、最初の返事を速くします（メモリを使います）", ttsPreload) {
+                        ttsPreload = it
+                        prefs.ttsPreload = it
+                    }
                     Body("内蔵モデル：${if (builtinModel) "あり" else "なし"}", if (builtinModel) Palette.teal else Palette.coral)
                     var ttsProgress by remember { mutableStateOf<Int?>(null) }
+                    var ttsDetail by remember { mutableStateOf<String?>(null) }
                     var ttsMessage by remember { mutableStateOf<String?>(null) }
                     var ttsControl by remember { mutableStateOf<DownloadControl?>(null) }
                     if (ttsProgress != null) {
@@ -536,7 +726,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                             progress = { (ttsProgress ?: 0) / 100f },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         )
-                        Body("ダウンロード中… ${ttsProgress}%", Palette.muted)
+                        Body("ダウンロード中… ${ttsProgress}%" + (ttsDetail?.let { "（$it）" } ?: ""), Palette.muted)
                         OutlinedButton(onClick = { ttsControl?.cancel() }) { Text("ダウンロードを中止") }
                     } else {
                         OutlinedButton(onClick = {
@@ -546,8 +736,9 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                             ttsControl = control
                             val replacing = builtinModel
                             uiScope.launch {
-                                val problem = actions.downloadBuiltinModel(control) { p -> ttsProgress = p }
+                                val problem = actions.downloadBuiltinModel(control, { p -> ttsProgress = p }) { d -> ttsDetail = d }
                                 ttsProgress = null
+                                ttsDetail = null
                                 ttsControl = null
                                 if (problem == null) {
                                     builtinModel = true
@@ -559,6 +750,26 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         }) { Text(if (builtinModel) "内蔵モデルを入れ直す（${builtinVoice.sizeHint}）" else "内蔵モデルをダウンロード（${builtinVoice.sizeHint}）") }
                     }
                     ttsMessage?.let { Body(it, if (it.contains("しました")) Palette.teal else Palette.coral) }
+
+                    Spacer(Modifier.height(8.dp))
+                    Body("読み方辞書（内蔵の声だけ）", Palette.ink)
+                    Body("内蔵の声が読み間違える言葉に、読み方を教えます。1行に1つ「元の言葉=読み方」で書いてください。字幕は元の言葉のまま出ます。", Palette.muted)
+                    var dictText by remember {
+                        mutableStateOf(com.rusty.museecho.gadget.ReadingDictionary.formatLines(prefs.readingDictionary))
+                    }
+                    var dictMsg by remember { mutableStateOf<String?>(null) }
+                    OutlinedTextField(
+                        value = dictText, onValueChange = { dictText = it; dictMsg = null },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
+                        placeholder = { Text("例：\n重箱=じゅうばこ") },
+                    )
+                    TextButton(onClick = {
+                        val entries = com.rusty.museecho.gadget.ReadingDictionary.parseLines(dictText)
+                        prefs.readingDictionary = entries
+                        dictText = com.rusty.museecho.gadget.ReadingDictionary.formatLines(entries)
+                        dictMsg = "保存しました（${entries.size}件）"
+                    }) { Text("辞書を保存") }
+                    dictMsg?.let { Body(it, Palette.teal) }
                 }
                 var captionSize by remember { mutableStateOf(prefs.captionSize) }
                 Body("字幕の大きさ", Palette.ink)
@@ -629,25 +840,26 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
 
                 Sec("weatherloc", "天気の場所")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = lat, onValueChange = { lat = it.take(10) }, singleLine = true,
-                        label = { Text("緯度") }, modifier = Modifier.width(130.dp))
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedTextField(value = lon, onValueChange = { lon = it.take(10) }, singleLine = true,
-                        label = { Text("経度") }, modifier = Modifier.width(130.dp))
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = {
-                        val la = lat.trim().toDoubleOrNull()
-                        val lo = lon.trim().toDoubleOrNull()
-                        weatherMessage = if (la == null || lo == null || la !in -90.0..90.0 || lo !in -180.0..180.0) {
-                            "小数で入力してください。例: 35.6812 と 139.7671"
-                        } else {
-                            actions.saveWeatherLocation(la, lo)
-                            "保存しました"
-                        }
-                    }) { Text("保存") }
+                var weatherPref by remember {
+                    mutableStateOf(
+                        prefs.weatherPrefecture.ifBlank {
+                            com.rusty.museecho.integrations.Prefectures.match(prefs.weatherLat, prefs.weatherLon)?.name ?: ""
+                        },
+                    )
                 }
-                weatherMessage?.let { Body(it, if (it == "保存しました") Palette.teal else Palette.coral) }
+                Body("天気は、選んだ都道府県の県庁所在地の予報を表示します。", Palette.muted)
+                ChoiceRow(
+                    options = com.rusty.museecho.integrations.Prefectures.ALL.map { it.name to it.name },
+                    selected = weatherPref,
+                ) { name ->
+                    com.rusty.museecho.integrations.Prefectures.byName(name)?.let { p ->
+                        weatherPref = name
+                        prefs.weatherPrefecture = name
+                        actions.saveWeatherLocation(p.lat, p.lon)
+                        weatherMessage = "保存しました（${p.name}・${p.capital}）"
+                    }
+                }
+                weatherMessage?.let { Body(it, Palette.teal) }
 
                 Sec("update", "アップデート")
                 Body("新しいビルドは Latitude の echo-hub から来ます。インストールのたびに Android が確認します。" +
@@ -671,7 +883,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 updateMessage?.let { Body(it, Palette.muted) }
 
                 Spacer(Modifier.height(8.dp))
-                Body("このアプリ自体の新しい版は GitHub で確認します（今のタグ： ${BuildConfig.BUILD_TAG}）。", Palette.muted)
+                Body("このアプリ自体の新しい版は GitHub で確認します（今のタグ： ${BuildConfig.BUILD_TAG}）。更新するときは、その前に設定のバックアップを自動で保存します。", Palette.muted)
                 var ghMessage by remember { mutableStateOf<String?>(null) }
                 var ghRelease by remember { mutableStateOf<GithubRelease?>(null) }
                 var ghBusy by remember { mutableStateOf(false) }
@@ -719,6 +931,14 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                                     ghMessage = "ダウンロード中…"
                                     uiScope.launch {
                                         try {
+                                            // Safety net first: keep the
+                                            // pre-update settings on the device.
+                                            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                com.rusty.museecho.update.PreUpdateBackup.save(context.applicationContext)
+                                            }
+                                            if (saved) {
+                                                GadgetState.log("更新の前に、設定のバックアップを保存しました")
+                                            }
                                             val apk = updater.download(rel)
                                             updater.install(apk)
                                             ghMessage = "インストールの確認画面を出しました。"
@@ -733,6 +953,40 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         },
                         dismissButton = { TextButton(onClick = { ghRelease = null }) { Text("あとで") } },
                     )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                var updWindow by remember { mutableStateOf(prefs.updateWindowEnabled) }
+                ToggleRow("更新確認の時間帯を決める", "自動の更新確認を、下の時間帯の中だけにします（手動の確認はいつでもできます）", updWindow) {
+                    updWindow = it
+                    prefs.updateWindowEnabled = it
+                }
+                if (updWindow) {
+                    var updStart by remember { mutableStateOf(prefs.updateWindowStart) }
+                    var updEnd by remember { mutableStateOf(prefs.updateWindowEnd) }
+                    var updMsg by remember { mutableStateOf<String?>(null) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(value = updStart, onValueChange = { updStart = it.take(5) }, singleLine = true,
+                            label = { Text("開始") }, modifier = Modifier.weight(1f, fill = false).widthIn(max = 100.dp))
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(value = updEnd, onValueChange = { updEnd = it.take(5) }, singleLine = true,
+                            label = { Text("終了") }, modifier = Modifier.weight(1f, fill = false).widthIn(max = 100.dp))
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = {
+                            val s = com.rusty.museecho.gadget.QuietHours.parse(updStart)
+                            val e = com.rusty.museecho.gadget.QuietHours.parse(updEnd)
+                            if (s == null || e == null) {
+                                updMsg = "時刻は「08:00」の形で入力してください"
+                            } else {
+                                prefs.updateWindowStart = "%02d:%02d".format(s.hour, s.minute)
+                                prefs.updateWindowEnd = "%02d:%02d".format(e.hour, e.minute)
+                                updStart = prefs.updateWindowStart
+                                updEnd = prefs.updateWindowEnd
+                                updMsg = "保存しました"
+                            }
+                        }) { Text("保存") }
+                    }
+                    updMsg?.let { Body(it, Palette.muted) }
                 }
 
                 Sec("backup", "バックアップ")
@@ -849,10 +1103,61 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     autoFreq = AutoExportFreq.fromName(it)
                     prefs.autoExportFreq = autoFreq
                 }
+                var autoKeep by remember { mutableStateOf(prefs.autoExportKeep) }
+                Body("残す件数", Palette.ink)
+                ChoiceRow(
+                    options = listOf("3" to "3件", "5" to "5件", "10" to "10件", "20" to "20件"),
+                    selected = autoKeep.toString(),
+                ) {
+                    autoKeep = it.toIntOrNull() ?: 5
+                    prefs.autoExportKeep = autoKeep
+                }
+                Body("自動書き出しのファイルは、新しいものをこの件数だけ残して、古いものから消します。", Palette.muted)
                 if (autoLastMs > 0L) {
                     Body("前回の自動書き出し：" +
                         SimpleDateFormat("yyyy年M月d日 H:mm", Locale.JAPANESE).format(Date(autoLastMs)), Palette.muted)
                 }
+
+                Spacer(Modifier.height(8.dp))
+                Body("モデルの控え", Palette.ink)
+                Body("ダウンロードしたモデル（ウェイクワードと内蔵音声）をフォルダに控えておくと、アプリを入れ直したときに、ダウンロードし直さずに戻せます。", Palette.muted)
+                var modelBackupMsg by remember { mutableStateOf<String?>(null) }
+                fun takeModelTreePermission(uri: android.net.Uri) {
+                    runCatching {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri,
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                    }
+                }
+                val modelBackupLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
+                ) { uri ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    takeModelTreePermission(uri)
+                    modelBackupMsg = "控えています…（モデルの大きさによっては時間がかかります）"
+                    uiScope.launch {
+                        modelBackupMsg = actions.backupModels(uri.toString())
+                            ?: "モデルをフォルダに控えました。"
+                    }
+                }
+                val modelRestoreLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
+                ) { uri ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    takeModelTreePermission(uri)
+                    modelBackupMsg = "モデルを戻しています…"
+                    uiScope.launch {
+                        modelBackupMsg = actions.restoreModels(uri.toString())
+                            ?: "モデルを控えから戻しました。"
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { modelBackupLauncher.launch(null) }) { Text("モデルをフォルダに控える") }
+                    TextButton(onClick = { modelRestoreLauncher.launch(null) }) { Text("控えからモデルを戻す") }
+                }
+                modelBackupMsg?.let { Body(it, Palette.muted) }
 
                 Spacer(Modifier.height(8.dp))
                 Body("設定だけを最初の状態に戻します。ペアリングとトークンはそのまま残ります。", Palette.muted)
@@ -877,6 +1182,15 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         },
                         dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("やめる") } },
                     )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Body("アプリを再起動します。設定とペアリングはそのままです。", Palette.muted)
+                TextButton(onClick = { actions.restartApp() }) { Text("アプリを再起動") }
+                var autoRestart by remember { mutableStateOf(prefs.autoRestartWeekly) }
+                ToggleRow("週に1回の自動再起動", "おやすみ時間中に、1週間以上動いていたら自動で再起動します", autoRestart) {
+                    autoRestart = it
+                    prefs.autoRestartWeekly = it
                 }
 
                 Sec("theme", "テーマ")
@@ -1049,7 +1363,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 // read directly so the record shows even while the service is down.
                 val errorLog = remember { ErrorLog(java.io.File(context.filesDir, "errors.json")) }
                 var errorEntries by remember { mutableStateOf(errorLog.read()) }
-                Body("アプリで起きたエラーの記録です（新しい順、最大${ErrorLog.MAX}件）。", Palette.muted)
+                Body("アプリで起きたエラーの記録です（新しい順、最大${ErrorLog.MAX}件）。赤は異常終了、オレンジは失敗、その他は注意です。", Palette.muted)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { errorEntries = errorLog.read() }) { Text("再読み込み") }
                     TextButton(onClick = {
@@ -1064,7 +1378,15 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())
                             .background(Palette.card, RoundedCornerShape(8.dp)).padding(8.dp),
                     ) {
-                        errorEntries.asReversed().forEach { Mono(it) }
+                        errorEntries.asReversed().forEach { entry ->
+                            // Colour by severity (see ErrorSeverity), so a
+                            // crash stands out from the recovery notes.
+                            Mono(entry, when (com.rusty.museecho.gadget.ErrorSeverity.of(entry)) {
+                                com.rusty.museecho.gadget.ErrorSeverity.CRASH -> Palette.coral
+                                com.rusty.museecho.gadget.ErrorSeverity.ERROR -> Palette.amber
+                                com.rusty.museecho.gadget.ErrorSeverity.WARNING -> Palette.muted
+                            })
+                        }
                     }
                 }
             }
