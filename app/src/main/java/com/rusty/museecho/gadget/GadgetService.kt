@@ -119,6 +119,17 @@ class GadgetService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // Go foreground FIRST, before the long init below: the service is
+        // started with startForegroundService(), and Android kills the
+        // process if startForeground() is not called within a few seconds.
+        // On a slow device (Echo Show 5: MT8163, 1 GB RAM) the first-run
+        // init underneath can take longer than that window, which made the
+        // app close immediately at every launch. startInForeground() only
+        // needs GadgetState defaults and the NotificationManager, so it is
+        // safe here; the later call site re-posts the notification once the
+        // rest of init has run, and onStartCommand still retries while
+        // foregroundStarted is false.
+        startInForeground()
         errors = ErrorLog(java.io.File(filesDir, "errors.json")).also { it.installCrashHandler(this) }
         // Error entries carry what the user was just doing (screen / last
         // action), so a reported failure can be placed, not just read.
