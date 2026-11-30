@@ -3,7 +3,6 @@ package com.rusty.museecho.gadget
 import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.MediaRecorder
 import java.io.File
 import kotlin.concurrent.thread
 import kotlinx.serialization.json.Json
@@ -41,6 +40,10 @@ class WakeWord(
     private val noisy: () -> Boolean = { false },
     /** Every buffer's RMS level, for the home screen's mic waveform. */
     private val onLevel: (Double) -> Unit = {},
+    /** The audio source that delivered real input last time on this device (see [MicInput]); tried first. */
+    private val preferredSource: () -> Int? = { null },
+    /** A source delivered real (non-zero) input: remember it as the preferred one. */
+    private val onWorkingSource: (Int) -> Unit = {},
 ) {
     @Volatile
     private var running = false
@@ -133,6 +136,17 @@ class WakeWord(
             AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), lowMemory)
         val chunk = ByteArray(RATE / 10 * 2) // 100 ms
         var record: AudioRecord? = null
+        // MicInput source fallback: the remembered working source goes
+        // first, the rest follow; a path that delivers only digital zeros
+        // is reopened on the next source (see DeadInputDetector).
+        val sourceOrder = MicInput.order(preferredSource())
+        var openFromIndex = 0
+        var currentIndex = 0
+        var currentSource: Int? = null
+        var sourceWorks = false
+        var deadStrikes = 0
+        var detectionOff = false
+        val detector = DeadInputDetector()
         // Volume gate: in a quiet room Vosk sees nothing at all. Recent chunks
         // are kept so the start of the phrase isn't clipped when sound begins.
         val preRoll = ArrayDeque<ByteArray>()
@@ -146,27 +160,70 @@ class WakeWord(
                     Thread.sleep(100)
                     continue
                 }
-                val r = record ?: AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes).also {
-                    if (it.state != AudioRecord.STATE_INITIALIZED) {
-                        it.release()
-                        throw IllegalStateException("マイクを開けませんでした")
-                    }
-                    it.startRecording()
+                val r = record ?: run {
+                    val opened = MicInput.openFrom(sourceOrder, openFromIndex, RATE, bufBytes, log)
+                        ?: throw IllegalStateException("マイクを開けませんでした")
+                    opened.record.startRecording()
                     rec.reset()
-                    record = it
+                    record = opened.record
+                    currentIndex = opened.index
+                    currentSource = opened.source
+                    sourceWorks = false
+                    detector.reset(System.currentTimeMillis())
+                    opened.record
                 }
                 val n = r.read(chunk, 0, chunk.size)
                 if (n < 0) {
-                    // The audio server restarted (or the mic went away): reopen it.
+                    // The audio server restarted (or the mic went away): reopen it,
+                    // starting from the source that was in use.
                     log("microphone lost ($n); reopening")
                     r.release()
                     record = null
+                    openFromIndex = currentIndex
                     Thread.sleep(1_000)
                     continue
                 }
                 if (n == 0) continue
                 val now = System.currentTimeMillis()
+                // Dead-input detection: an unbroken run of exact zeros means
+                // this source path is dead on this HAL (a working mic in a
+                // silent room still makes non-zero ADC noise). Switch to the
+                // next source instead of listening to nothing forever.
+                if (MicInput.isAllZero(chunk, n)) {
+                    if (!detectionOff && detector.onChunk(true, now)) {
+                        deadStrikes++
+                        log("マイク入力が無音（デジタルゼロ）のままです（音源： ${currentSource?.let { MicInput.sourceName(it) } ?: "不明"}）。別の音源で開き直します")
+                        runCatching { r.stop() }
+                        r.release()
+                        record = null
+                        preRoll.clear()
+                        openFromIndex = (currentIndex + 1) % sourceOrder.size
+                        if (deadStrikes > sourceOrder.size) {
+                            // Every source has been tried and stayed dead:
+                            // settle on the next one that opens rather than
+                            // cycling (and logging) forever. Real input
+                            // re-arms detection below.
+                            detectionOff = true
+                            log("どの音源でもマイク入力が得られませんでした")
+                        }
+                        continue
+                    }
+                } else {
+                    if (detectionOff) {
+                        // The path came alive after all: re-arm detection.
+                        detectionOff = false
+                        detector.reset(now)
+                    }
+                    detector.onChunk(false, now)
+                    if (!sourceWorks) {
+                        sourceWorks = true
+                        deadStrikes = 0
+                        currentSource?.let { src ->
+                            log("マイク入力を確認しました（音源： ${MicInput.sourceName(src)}）")
+                            if (preferredSource() != src) onWorkingSource(src)
+                        }
+                    }
+                }
                 val level = rms(chunk, n)
                 onLevel(level)
                 if (level > maxOf(LOUD_RMS, noiseFloor * 12)) onLoud()

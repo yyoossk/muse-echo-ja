@@ -3,7 +3,6 @@ package com.rusty.museecho.gadget
 import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.MediaRecorder
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -16,7 +15,14 @@ import kotlin.concurrent.thread
  * [onLevel] hears every buffer's level (0..1) as it is read, for the
  * home screen's mic waveform; it adds no capture of its own.
  */
-class VoiceRecorder(private val onLevel: (Float) -> Unit = {}) {
+class VoiceRecorder(
+    private val onLevel: (Float) -> Unit = {},
+    /** The audio source that delivered real input last time on this device (see [MicInput]); tried first. */
+    private val preferredSource: () -> Int? = { null },
+    /** A source delivered real (non-zero) input: remember it as the preferred one. */
+    private val onWorkingSource: (Int) -> Unit = {},
+    private val log: (String) -> Unit = {},
+) {
     @Volatile
     private var recording = false
     private var worker: Thread? = null
@@ -44,16 +50,12 @@ class VoiceRecorder(private val onLevel: (Float) -> Unit = {}) {
     fun start(endOnSilence: Boolean = false, noiseFloor: Double = 60.0, onLimit: () -> Unit): Boolean {
         val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (minBuf <= 0) return false
-        val record = try {
-            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, RATE))
-        } catch (e: Exception) {
-            return false
-        }
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
-            record.release()
-            return false
-        }
+        // The same MicInput fallback as the wake listener: on some HALs
+        // VOICE_RECOGNITION alone won't open, or opens but stays silent.
+        val opened = MicInput.open(RATE, maxOf(minBuf, RATE), preferredSource(), log) ?: return false
+        val record = opened.record
+        val source = opened.source
+        var sourceNoted = false
         synchronized(pcm) { pcm.reset() }
         spoke = !endOnSilence
         recording = true
@@ -82,6 +84,13 @@ class VoiceRecorder(private val onLevel: (Float) -> Unit = {}) {
                     }
                     level = peak / 32768f
                     onLevel(level)
+                    if (!sourceNoted && peak > 0) {
+                        // Real input on this source: remember it so the
+                        // next recording (and the wake listener) start here.
+                        sourceNoted = true
+                        log("マイク入力を確認しました（音源： ${MicInput.sourceName(source)}）")
+                        if (preferredSource() != source) onWorkingSource(source)
+                    }
                     if (endOnSilence) {
                         val now = System.currentTimeMillis()
                         var sum = 0.0

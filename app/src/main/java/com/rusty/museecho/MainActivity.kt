@@ -406,7 +406,13 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun blePairingSupported(): Boolean =
-            packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+            // The FEATURE_BLUETOOTH_LE flag alone is not proof: some ROMs
+            // (the Echo's LineageOS build) never declare it although the
+            // adapter fully supports BLE. An adapter being present is
+            // enough to try — BleSetupServer's start result then decides
+            // with the real failure (off, no advertiser, …).
+            packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) ||
+                (getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter != null)
 
         override fun setMuseName(name: String) {
             if (name.isBlank()) return

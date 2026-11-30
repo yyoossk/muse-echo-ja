@@ -68,7 +68,12 @@ class GadgetService : Service() {
         private set
     lateinit var roku: com.rusty.museecho.integrations.Roku
         private set
-    private val recorder = VoiceRecorder { level -> GadgetState.pushMicLevel(level) }
+    private val recorder = VoiceRecorder(
+        onLevel = { level -> GadgetState.pushMicLevel(level) },
+        preferredSource = { Prefs(this).micSource.takeIf { it >= 0 } },
+        onWorkingSource = { src -> Prefs(this).micSource = src },
+        log = GadgetState::log,
+    )
     private val imageHttp = okhttp3.OkHttpClient.Builder().callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build()
     lateinit var errors: ErrorLog
         private set
@@ -297,6 +302,8 @@ class GadgetService : Service() {
             onLoud = ::onLoudNoise,
             noisy = { GadgetState.tvPlaying.value || GadgetState.nowPlaying.value != null || GadgetState.laptopStatus.value?.playing == true },
             onLevel = { rms -> GadgetState.pushMicLevel(MicWaveform.normalizeRms(rms)) },
+            preferredSource = { Prefs(this@GadgetService).micSource.takeIf { it >= 0 } },
+            onWorkingSource = { src -> Prefs(this@GadgetService).micSource = src },
         )
         applyWakeWord()
         checkModelsAtStartup()
@@ -3132,6 +3139,16 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("mic_off", false)
         set(v) = prefs.edit().putBoolean("mic_off", v).apply()
 
+    /**
+     * The AudioSource value (see MicInput) that last delivered real
+     * input on THIS device; -1 = none known yet. Device-specific, so it
+     * is deliberately kept out of the settings export/import (Chores):
+     * a source that works here may be the dead one on another device.
+     */
+    var micSource: Int
+        get() = prefs.getInt("mic_source", -1)
+        set(v) = prefs.edit().putInt("mic_source", v).apply()
+
     /** The first "hey muse" after quiet hours gets the morning brief. */
     var morningBrief: Boolean
         get() = prefs.getBoolean("morning_brief", true)
@@ -3429,7 +3446,7 @@ class Prefs(context: Context) {
             "display_name", "error_cue", "follow_up", "frame_clock", "frame_delay_min", "frame_favs",
             "frame_hidden", "guest_until", "guest_wifi_pass", "guest_wifi_sec", "guest_wifi_ssid",
             "laptop_break", "laptop_known_apps", "laptop_muted_apps", "laptop_notifications",
-            "manual_brightness", "mic_off", "morning_brief", "muse_name", "night_off_min",
+            "manual_brightness", "mic_off", "mic_source", "morning_brief", "muse_name", "night_off_min",
             "night_scene", "page_order", "pages_hidden", "pairing_cue", "puff_away_sleepovers", "puff_house_build",
             "puff_sniffles", "quiet_dim", "quiet_dim_saved", "quiet_enabled", "quiet_end",
             "quiet_end_weekend", "quiet_skip_until", "quiet_start", "quiet_start_weekend",
