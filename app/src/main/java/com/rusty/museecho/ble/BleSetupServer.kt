@@ -88,30 +88,29 @@ class BleSetupServer(
         var advertiser = a.bluetoothLeAdvertiser
             ?: return StartResult.Unsupported("この Bluetooth チップは LE ペリフェラルとして発信できません")
 
-        // The Bluetooth stack often refuses the GATT server transiently
-        // (radio toggling, busy, a stale registration from a crashed run),
-        // so retry a few times before calling it unsupported.
-        var opened: BluetoothGattServer? = null
-        for (attempt in 1..GATT_OPEN_ATTEMPTS) {
-            opened = runCatching { manager.openGattServer(context, callback) }
-                .onFailure { log("GATT サーバーを開く試行 $attempt 回目で例外: ${it.message}") }
-                .getOrNull()
-            if (opened != null) break
-            log("GATT サーバーを開けませんでした（$attempt 回目）")
-            if (attempt < GATT_OPEN_ATTEMPTS) Thread.sleep(GATT_OPEN_RETRY_MS)
+        // Opening the GATT server is a cascade (BUILD_REPORT §33): the
+        // stack refuses it transiently often enough that Google's production
+        // Car code retries the public call 20 times, and some stacks only
+        // answer the hidden LE-transport registration. Phase 1 retries the
+        // public call, phase 2 cycles the radio once and retries, phase 3
+        // tries the LE-transport variant by reflection. Every attempt is
+        // logged with its phase and number, so a photo of the on-screen log
+        // shows exactly which phase and attempt opened — or that all failed.
+        var opened = openPublicWithRetries(PHASE1_ATTEMPTS, "第1段階")
+        var cycled = false
+        if (opened == null && cycleBluetooth(a)) {
+            // The adapter is known to be on here — start() returned early
+            // otherwise — and the cycle brought it back on.
+            cycled = true
+            opened = openPublicWithRetries(PHASE2_ATTEMPTS, "第2段階")
+            if (opened == null) opened = openLeTransportWithRetries()
         }
-        if (opened == null) {
-            // Plain retries weren't enough: cycle the radio once from here
-            // and make a final attempt (the adapter is known to be on —
-            // start() returned early otherwise).
-            opened = cycleBluetoothAndRetry(a)
-            if (opened != null) {
-                // The radio was cycled, so the advertiser fetched before the
-                // cycle is stale; get a fresh one.
-                advertiser = a.bluetoothLeAdvertiser ?: run {
-                    runCatching { opened?.close() }
-                    return StartResult.Unsupported("この Bluetooth チップは LE ペリフェラルとして発信できません")
-                }
+        if (opened != null && cycled) {
+            // The radio was cycled, so the advertiser fetched before the
+            // cycle is stale; get a fresh one.
+            advertiser = a.bluetoothLeAdvertiser ?: run {
+                runCatching { opened?.close() }
+                return StartResult.Unsupported("この Bluetooth チップは LE ペリフェラルとして発信できません")
             }
         }
         val gatt = opened ?: return StartResult.Unsupported(
@@ -163,42 +162,112 @@ class BleSetupServer(
     }
 
     /**
-     * Last resort when the stack keeps refusing a GATT server: cycle the
-     * radio once (off, wait for STATE_OFF, on, wait for STATE_ON) and try
-     * once more. On Android 11 an app holding BLUETOOTH_ADMIN can still do
+     * Phases 1 and 2 of the opening cascade: try the public
+     * [BluetoothManager.openGattServer] up to [attempts] times, logging
+     * every attempt with its [phase] label and number (the user reads the
+     * log off the screen, so which phase and attempt worked — or that all
+     * of them failed — has to be unambiguous). Google's production Car
+     * CompanionDeviceSupport retries the same call 20 times
+     * (GATT_SERVER_RETRY_LIMIT) because the BLE stack may still be turning
+     * on, or a server registration may fail transiently.
+     */
+    private fun openPublicWithRetries(attempts: Int, phase: String): BluetoothGattServer? {
+        for (attempt in 1..attempts) {
+            val gatt = runCatching { manager.openGattServer(context, callback) }
+                .onFailure { log("GATT サーバーを開く試行で例外（$phase $attempt/$attempts 回目）: ${it.message}") }
+                .getOrNull()
+            if (gatt != null) {
+                log("GATT サーバーを開きました（$phase $attempt/$attempts 回目）")
+                return gatt
+            }
+            log("GATT サーバーを開けませんでした（$phase $attempt/$attempts 回目）")
+            if (attempt < attempts) Thread.sleep(CASCADE_RETRY_MS)
+        }
+        return null
+    }
+
+    /**
+     * Phase 3 of the opening cascade: the framework's hidden three-arg
+     * openGattServer (marked @hide) registers with an explicit transport;
+     * AOSP's own tests call it with TRANSPORT_LE, while the public call
+     * registers with TRANSPORT_AUTO. Some stacks refuse the AUTO
+     * registration but answer the LE one. Reached by reflection only, so
+     * any failure — no such method, a hidden-API refusal, a thrown
+     * exception — is logged and simply ends the cascade. As a last
+     * variant, if the LE attempts return null, the same reflected call is
+     * tried once with the application context instead of the service one.
+     */
+    private fun openLeTransportWithRetries(): BluetoothGattServer? {
+        val method = try {
+            BluetoothManager::class.java.getMethod(
+                "openGattServer",
+                Context::class.java,
+                BluetoothGattServerCallback::class.java,
+                Int::class.javaPrimitiveType,
+            )
+        } catch (e: Exception) {
+            log("LE トランスポートで開く方法がこの端末では見つかりませんでした（${e.javaClass.simpleName}: ${e.message}）")
+            return null
+        }
+        for (attempt in 1..PHASE3_ATTEMPTS) {
+            val gatt = invokeLeOpen(method, context, "LE トランスポート", "第3段階 $attempt/$PHASE3_ATTEMPTS 回目")
+            if (gatt != null) return gatt
+            if (attempt < PHASE3_ATTEMPTS) Thread.sleep(CASCADE_RETRY_MS)
+        }
+        return invokeLeOpen(method, context.applicationContext, "アプリ全体のコンテキスト＋LE トランスポート", "第3段階 最終")
+    }
+
+    /** One reflected LE-transport open attempt; the outcome is logged under [variant] / [label]. */
+    private fun invokeLeOpen(
+        method: java.lang.reflect.Method,
+        ctx: Context,
+        variant: String,
+        label: String,
+    ): BluetoothGattServer? {
+        val gatt = runCatching {
+            method.invoke(manager, ctx, callback, BluetoothDevice.TRANSPORT_LE) as? BluetoothGattServer
+        }.onFailure {
+            val cause = (it as? java.lang.reflect.InvocationTargetException)?.targetException ?: it
+            log("$variant で GATT サーバーを開く試行で例外（$label）: ${cause.message}")
+        }.getOrNull()
+        if (gatt != null) log("$variant で GATT サーバーを開きました（$label）")
+        else log("$variant で GATT サーバーを開けませんでした（$label）")
+        return gatt
+    }
+
+    /**
+     * Phase 2's radio cycle: off, wait for STATE_OFF, on, wait for
+     * STATE_ON. On Android 11 an app holding BLUETOOTH_ADMIN can still do
      * this. Only ever called from [start] — inside a pairing attempt the
      * user started, never at app start — and only when the adapter was on
-     * to begin with. Any failure just returns null; [start] then reports
-     * Unsupported with the manual hint.
+     * to begin with. Returns true only when the adapter is back on; any
+     * failure is logged, and [start] then reports Unsupported with the
+     * manual hint.
      */
     @Suppress("DEPRECATION")
-    private fun cycleBluetoothAndRetry(a: BluetoothAdapter): BluetoothGattServer? = runCatching {
+    private fun cycleBluetooth(a: BluetoothAdapter): Boolean = runCatching {
         log("Bluetooth をいったんオフにして入れ直します")
         if (!a.disable()) {
             log("Bluetooth をオフにできませんでした")
-            return@runCatching null
+            return@runCatching false
         }
         if (!awaitAdapterState(a, BluetoothAdapter.STATE_OFF)) {
             log("Bluetooth がオフになりませんでした（今の状態: ${a.state}）。オンに戻します")
             runCatching { a.enable() }
-            return@runCatching null
+            return@runCatching false
         }
         log("Bluetooth がオフになりました。オンに戻します")
         if (!a.enable()) {
             log("Bluetooth をオンにできませんでした")
-            return@runCatching null
+            return@runCatching false
         }
         if (!awaitAdapterState(a, BluetoothAdapter.STATE_ON)) {
             log("Bluetooth がオンになりませんでした（今の状態: ${a.state}）")
-            return@runCatching null
+            return@runCatching false
         }
         log("Bluetooth がオンになりました。GATT サーバーをもう一度開きます")
-        val gatt = runCatching { manager.openGattServer(context, callback) }
-            .onFailure { log("入れ直し後の GATT サーバー試行で例外: ${it.message}") }
-            .getOrNull()
-        if (gatt == null) log("入れ直し後も GATT サーバーを開けませんでした")
-        gatt
-    }.onFailure { log("Bluetooth の入れ直しで例外: ${it.message}") }.getOrNull()
+        true
+    }.onFailure { log("Bluetooth の入れ直しで例外: ${it.message}") }.getOrDefault(false)
 
     /** Poll the adapter until it reaches [wanted] or the timeout runs out. */
     private fun awaitAdapterState(a: BluetoothAdapter, wanted: Int): Boolean {
@@ -318,8 +387,10 @@ class BleSetupServer(
         val TX_UUID: UUID = UUID.fromString("d75dc4ca-7b2b-4e9c-8f0a-1d2e3f4a5b6c")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         const val PAIRED_FLAG_COMPANY_ID = 0xFFFF
-        const val GATT_OPEN_ATTEMPTS = 3
-        const val GATT_OPEN_RETRY_MS = 600L
+        const val PHASE1_ATTEMPTS = 20
+        const val PHASE2_ATTEMPTS = 5
+        const val PHASE3_ATTEMPTS = 3
+        const val CASCADE_RETRY_MS = 750L
         const val ADAPTER_STATE_TIMEOUT_MS = 10_000L
         const val ADAPTER_STATE_POLL_MS = 250L
 
