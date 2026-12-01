@@ -1,6 +1,9 @@
 package com.rusty.museecho.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Handler
@@ -288,6 +291,36 @@ internal fun isRecoverableCameraError(code: Int): Boolean =
         code == CameraState.ERROR_OTHER_RECOVERABLE_ERROR
 
 /**
+ * The first node of a wrapper chain matching [isTarget], following
+ * [unwrap] links; null when the chain ends without a match. Pure, so
+ * the walk behind [findActivity] is unit-testable without Android.
+ */
+internal fun <T : Any> findInWrapperChain(
+    start: T,
+    unwrap: (T) -> T?,
+    isTarget: (T) -> Boolean,
+): T? {
+    var current: T? = start
+    while (current != null) {
+        if (isTarget(current)) return current
+        current = unwrap(current)
+    }
+    return null
+}
+
+/**
+ * The activity hosting this context, unwrapping any [ContextWrapper]s.
+ * A dialog's composition hands out a themed wrapper rather than the
+ * activity itself, so a plain `as? ComponentActivity` cast on
+ * LocalContext misses it and the QR camera never even starts.
+ */
+internal fun Context.findActivity(): Activity? = findInWrapperChain(
+    start = this,
+    unwrap = { context -> (context as? ContextWrapper)?.baseContext },
+    isTarget = { context -> context is Activity },
+) as? Activity
+
+/**
  * Drives the QR preview's bind attempts. Every usable camera is tried in
  * turn (back first, then front): a bind can succeed while the camera
  * itself fails to open, and that error only arrives through
@@ -455,7 +488,7 @@ private class QrCameraBinder(
 @Composable
 private fun QrCameraPreview(onScanned: (String) -> Unit, onCameraError: (String) -> Unit) {
     val context = LocalContext.current
-    val activity = context as? ComponentActivity
+    val activity = context.findActivity() as? ComponentActivity
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
     val frameSeen = remember { AtomicBoolean(false) }
     val errorSurfaced = remember { AtomicBoolean(false) }
@@ -505,7 +538,7 @@ private fun QrCameraPreview(onScanned: (String) -> Unit, onCameraError: (String)
                 scaleType = PreviewView.ScaleType.FILL_CENTER
             }
             if (activity == null) {
-                reportError("カメラを起動できませんでした")
+                reportError("画面が見つからなかったため、カメラを起動できませんでした")
                 return@AndroidView previewView
             }
             val binder = QrCameraBinder(

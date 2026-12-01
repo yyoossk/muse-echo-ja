@@ -68,4 +68,32 @@ class QrCameraAttemptTest {
         assertFalse(isRecoverableCameraError(CameraState.ERROR_CAMERA_DISABLED))
         assertFalse(isRecoverableCameraError(CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED))
     }
+
+    /** A minimal linked chain standing in for ContextWrapper layers. */
+    private class ChainNode(val name: String, val next: ChainNode?)
+
+    @Test
+    fun wrapperChainMatchesStartItself() {
+        val activity = ChainNode("activity", null)
+        val found = findInWrapperChain(activity, { it.next }, { it.name == "activity" })
+        assertEquals("activity", found?.name)
+    }
+
+    @Test
+    fun wrapperChainFindsTargetBehindWrappers() {
+        // The dialog case: themed wrappers sit between the composition's
+        // context and the activity; the walk must reach through them.
+        val activity = ChainNode("activity", null)
+        val themed = ChainNode("themed", activity)
+        val outer = ChainNode("outer", themed)
+        val found = findInWrapperChain(outer, { it.next }, { it.name == "activity" })
+        assertEquals("activity", found?.name)
+    }
+
+    @Test
+    fun wrapperChainReturnsNullWithoutTarget() {
+        val themed = ChainNode("themed", ChainNode("base", null))
+        val found = findInWrapperChain(themed, { it.next }, { it.name == "activity" })
+        assertEquals(null, found)
+    }
 }
