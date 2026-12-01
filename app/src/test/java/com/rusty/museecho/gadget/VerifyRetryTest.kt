@@ -7,7 +7,7 @@ import org.junit.Test
 class VerifyRetryTest {
     @Test
     fun verificationFailuresAreRecognised() {
-        // TtsModel's SHA-256 / size verdicts.
+        // SHA-256 / size verdicts.
         assertTrue(VerifyRetry.isVerificationFailure("ダウンロードしたファイルの検証に失敗しました（内容が一致しませんでした）"))
         assertTrue(VerifyRetry.isVerificationFailure("ダウンロードしたファイルの検証に失敗しました（大きさが一致しませんでした）"))
         // WakeModel's corrupt-zip verdicts.

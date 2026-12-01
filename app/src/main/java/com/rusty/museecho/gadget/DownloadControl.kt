@@ -7,8 +7,8 @@ import okhttp3.Call
 class DownloadCancelledException : Exception("cancelled")
 
 /**
- * The cancel handle for one in-flight model download ([WakeModel] /
- * [TtsModel]). The UI keeps the instance it started the download with and
+ * The cancel handle for one in-flight model download ([WakeModel]).
+ * The UI keeps the instance it started the download with and
  * calls [cancel]; the download attaches each OkHttp [Call] it makes, so
  * cancelling closes the socket mid-transfer instead of just hiding the
  * progress bar. The download also checks [isCancelled] between chunks and

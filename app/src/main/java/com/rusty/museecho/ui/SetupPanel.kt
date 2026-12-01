@@ -58,7 +58,6 @@ import com.rusty.museecho.gadget.DownloadControl
 import com.rusty.museecho.gadget.ErrorLog
 import com.rusty.museecho.gadget.GadgetState
 import com.rusty.museecho.gadget.Link
-import com.rusty.museecho.gadget.BuiltinVoice
 import com.rusty.museecho.gadget.Prefs
 import com.rusty.museecho.gadget.TtsEngineChoice
 import com.rusty.museecho.gadget.TtsRouting
@@ -705,7 +704,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         }
                     }
                     var ttsRateSystem by remember { mutableStateOf(prefs.ttsRateSystem) }
-                    Body("読み上げの速さ（システムの声）： ${com.rusty.museecho.gadget.SpeechRate.label(ttsRateSystem)}", Palette.ink)
+                    Body("読み上げの速さ： ${com.rusty.museecho.gadget.SpeechRate.label(ttsRateSystem)}", Palette.ink)
                     androidx.compose.material3.Slider(
                         value = com.rusty.museecho.gadget.SpeechRate.clamp(ttsRateSystem),
                         onValueChange = { ttsRateSystem = it },
@@ -713,16 +712,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         valueRange = com.rusty.museecho.gadget.SpeechRate.MIN..com.rusty.museecho.gadget.SpeechRate.MAX,
                         steps = 29,
                     )
-                    var ttsRateBuiltin by remember { mutableStateOf(prefs.ttsRateBuiltin) }
-                    Body("読み上げの速さ（内蔵の声）： ${com.rusty.museecho.gadget.SpeechRate.label(ttsRateBuiltin)}", Palette.ink)
-                    androidx.compose.material3.Slider(
-                        value = com.rusty.museecho.gadget.SpeechRate.clamp(ttsRateBuiltin),
-                        onValueChange = { ttsRateBuiltin = it },
-                        onValueChangeFinished = { prefs.ttsRateBuiltin = com.rusty.museecho.gadget.SpeechRate.clamp(ttsRateBuiltin) },
-                        valueRange = com.rusty.museecho.gadget.SpeechRate.MIN..com.rusty.museecho.gadget.SpeechRate.MAX,
-                        steps = 29,
-                    )
-                    Body("速さは声ごとに別々に保存されます。スライダーで細かく調整できます。", Palette.muted)
+                    Body("スライダーで細かく調整できます。", Palette.muted)
                     var ttsPitch by remember { mutableStateOf(prefs.ttsPitch) }
                     Body("読み上げの声の高さ", Palette.ink)
                     ChoiceRow(
@@ -733,18 +723,15 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         prefs.ttsPitch = ttsPitch
                         actions.applyTtsVoice()
                     }
-                    Body("声の高さはシステムの声だけに効きます（内蔵の声は速さだけです）。", Palette.muted)
                     Body("声の雰囲気プリセット", Palette.ink)
                     ChoiceRow(
                         options = listOf("CUSTOM" to "カスタム") + com.rusty.museecho.gadget.VoiceMood.entries.map { it.name to it.label },
-                        selected = com.rusty.museecho.gadget.VoiceMood.match(ttsRateSystem, ttsRateBuiltin, ttsPitch)?.name ?: "CUSTOM",
+                        selected = com.rusty.museecho.gadget.VoiceMood.match(ttsRateSystem, ttsPitch)?.name ?: "CUSTOM",
                     ) { key ->
                         com.rusty.museecho.gadget.VoiceMood.entries.firstOrNull { it.name == key }?.let { mood ->
                             ttsRateSystem = mood.rate
-                            ttsRateBuiltin = mood.rate
                             ttsPitch = mood.pitch
                             prefs.ttsRateSystem = mood.rate
-                            prefs.ttsRateBuiltin = mood.rate
                             prefs.ttsPitch = mood.pitch
                             actions.applyTtsVoice()
                         }
@@ -759,128 +746,28 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         ttsPause = it.toIntOrNull() ?: 0
                         prefs.ttsSentencePauseMs = ttsPause
                     }
-                    Body("返事を読み上げるとき、文と文の間に空ける間です。どちらの声にも効きます。", Palette.muted)
+                    Body("返事を読み上げるとき、文と文の間に空ける間です。", Palette.muted)
                     var testMsg by remember { mutableStateOf<String?>(null) }
                     OutlinedButton(onClick = { testMsg = actions.testSpeak() }) { Text("試しに読み上げる") }
                     testMsg?.let { Body(it, Palette.coral) }
                     var ttsEngine by remember { mutableStateOf(prefs.ttsEngine) }
                     Body("読み上げエンジン", Palette.ink)
                     ChoiceRow(
-                        options = listOf("AUTO" to "自動", "SYSTEM" to "システム", "BUILTIN" to "内蔵"),
+                        options = listOf("AUTO" to "自動", "SYSTEM" to "システム"),
                         selected = ttsEngine.name,
                     ) {
                         ttsEngine = TtsEngineChoice.fromName(it)
                         prefs.ttsEngine = ttsEngine
                     }
-                    Body("自動は、日本語のシステム音声があるときはそれを使い、無いときは内蔵の声で読み上げます。内蔵の声は、端末に日本語の音声が無くても読み上げられます。", Palette.muted)
-                    var builtinModel by remember { mutableStateOf(actions.builtinModelPresent()) }
-                    // No Japanese voice anywhere (the system engine has none and
-                    // no built-in model is downloaded): replies stay captions
-                    // only. Warn here, and keep the model UI below visible even
-                    // when the engine choice is システム, so the way out is on
-                    // this same screen. The condition is TtsRouting's, the same
-                    // facts the routing itself decides from.
-                    val noJapaneseVoice = TtsRouting.captionsOnly(actions.systemJapaneseAvailable(), builtinModel)
+                    Body("読み上げは端末の音声合成（システムの声）で行います。自動は、日本語の音声があるときだけ読み上げます。", Palette.muted)
+                    // No Japanese voice on the system engine: replies stay
+                    // captions only. Warn here so the way out is on this
+                    // same screen. The condition is TtsRouting's, the same
+                    // fact the routing itself decides from.
+                    val noJapaneseVoice = TtsRouting.captionsOnly(actions.systemJapaneseAvailable())
                     if (noJapaneseVoice) {
                         Body("この端末には日本語の読み上げ音声がありません。このままでは Muse の返事は字幕だけで、声は出ません。", Palette.coral)
-                        Body("読み上げるには、下の「内蔵モデルをダウンロード」で内蔵の声を入れるか、端末に日本語の音声合成（TTS）アプリをインストールしてください。", Palette.muted)
-                    }
-                    if (ttsEngine != TtsEngineChoice.SYSTEM || noJapaneseVoice) {
-                        var builtinVoice by remember { mutableStateOf(prefs.builtinVoice) }
-                        Body("内蔵の声", Palette.ink)
-                        ChoiceRow(
-                            options = BuiltinVoice.entries.map { it.name to it.label },
-                            selected = builtinVoice.name,
-                        ) {
-                            builtinVoice = BuiltinVoice.fromName(it)
-                            prefs.builtinVoice = builtinVoice
-                            builtinModel = actions.builtinModelPresent()
-                        }
-                        var builtinBoost by remember { mutableStateOf(prefs.ttsBuiltinBoost) }
-                        Body("内蔵音声の音量ブースト", Palette.ink)
-                        ChoiceRow(
-                            options = listOf("1.0" to "なし", "1.5" to "1.5倍", "2.0" to "2倍", "3.0" to "3倍"),
-                            selected = builtinBoost.toString(),
-                        ) {
-                            builtinBoost = it.toFloatOrNull() ?: 1.0f
-                            prefs.ttsBuiltinBoost = builtinBoost
-                        }
-                        Body("内蔵の声が小さいときに音量を底上げします。上げすぎると音が割れることがあります。", Palette.muted)
-                        var ttsNormalize by remember { mutableStateOf(prefs.ttsNormalize) }
-                        ToggleRow("内蔵音声の音量をそろえる", "文ごとに音量が上下しないよう、文の音量を平均に寄せます", ttsNormalize) {
-                            ttsNormalize = it
-                            prefs.ttsNormalize = it
-                        }
-                        var ttsClarity by remember { mutableStateOf(prefs.ttsClarity) }
-                        ToggleRow("内蔵音声をはっきりさせる", "高い音を少し強めて、声を聞き取りやすくします", ttsClarity) {
-                            ttsClarity = it
-                            prefs.ttsClarity = it
-                        }
-                        var ttsFast by remember { mutableStateOf(prefs.ttsFastMode) }
-                        ToggleRow("内蔵音声の高速モード", "速さ優先で合成します（声が少し速くなります）。遅い端末で返事が遅いときに", ttsFast) {
-                            ttsFast = it
-                            prefs.ttsFastMode = it
-                        }
-                        var ttsPreload by remember { mutableStateOf(prefs.ttsPreload) }
-                        ToggleRow("内蔵の声を先読みする", "起動時に内蔵の声を読み込んで、最初の返事を速くします（メモリを使います）", ttsPreload) {
-                            ttsPreload = it
-                            prefs.ttsPreload = it
-                        }
-                        Body("内蔵モデル：${if (builtinModel) "あり" else "なし"}", if (builtinModel) Palette.teal else Palette.coral)
-                        var ttsProgress by remember { mutableStateOf<Int?>(null) }
-                        var ttsDetail by remember { mutableStateOf<String?>(null) }
-                        var ttsMessage by remember { mutableStateOf<String?>(null) }
-                        var ttsControl by remember { mutableStateOf<DownloadControl?>(null) }
-                        if (ttsProgress != null) {
-                            LinearProgressIndicator(
-                                progress = { (ttsProgress ?: 0) / 100f },
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            )
-                            Body("ダウンロード中… ${ttsProgress}%", Palette.muted)
-                            ttsDetail?.let { Body(it, Palette.muted) }
-                            OutlinedButton(onClick = { ttsControl?.cancel() }) { Text("ダウンロードを中止") }
-                        } else {
-                            OutlinedButton(onClick = {
-                                ttsMessage = null
-                                ttsProgress = 0
-                                val control = DownloadControl()
-                                ttsControl = control
-                                val replacing = builtinModel
-                                uiScope.launch {
-                                    val problem = actions.downloadBuiltinModel(control, { p -> ttsProgress = p }) { d -> ttsDetail = d }
-                                    ttsProgress = null
-                                    ttsDetail = null
-                                    ttsControl = null
-                                    if (problem == null) {
-                                        builtinModel = true
-                                        ttsMessage = if (replacing) "内蔵モデルを入れ直しました。" else "内蔵モデルをダウンロードしました。"
-                                    } else {
-                                        ttsMessage = problem
-                                    }
-                                }
-                            }) { Text(if (builtinModel) "内蔵モデルを入れ直す（${builtinVoice.sizeHint}）" else "内蔵モデルをダウンロード（${builtinVoice.sizeHint}）") }
-                        }
-                        ttsMessage?.let { Body(it, if (it.contains("しました")) Palette.teal else Palette.coral) }
-
-                        Spacer(Modifier.height(8.dp))
-                        Body("読み方辞書（内蔵の声だけ）", Palette.ink)
-                        Body("内蔵の声が読み間違える言葉に、読み方を教えます。1行に1つ「元の言葉=読み方」で書いてください。字幕は元の言葉のまま出ます。", Palette.muted)
-                        var dictText by remember {
-                            mutableStateOf(com.rusty.museecho.gadget.ReadingDictionary.formatLines(prefs.readingDictionary))
-                        }
-                        var dictMsg by remember { mutableStateOf<String?>(null) }
-                        OutlinedTextField(
-                            value = dictText, onValueChange = { dictText = it; dictMsg = null },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
-                            placeholder = { Text("例：\n重箱=じゅうばこ") },
-                        )
-                        TextButton(onClick = {
-                            val entries = com.rusty.museecho.gadget.ReadingDictionary.parseLines(dictText)
-                            prefs.readingDictionary = entries
-                            dictText = com.rusty.museecho.gadget.ReadingDictionary.formatLines(entries)
-                            dictMsg = "保存しました（${entries.size}件）"
-                        }) { Text("辞書を保存") }
-                        dictMsg?.let { Body(it, Palette.teal) }
+                        Body("読み上げるには、端末に日本語の音声合成（TTS）アプリをインストールしてください。", Palette.muted)
                     }
                     var captionSize by remember { mutableStateOf(prefs.captionSize) }
                     Body("字幕の大きさ", Palette.ink)
@@ -1288,7 +1175,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
 
                     Spacer(Modifier.height(8.dp))
                     Body("モデルの控え", Palette.ink)
-                    Body("ダウンロードしたモデル（ウェイクワードと内蔵音声）をフォルダに控えておくと、アプリを入れ直したときに、ダウンロードし直さずに戻せます。", Palette.muted)
+                    Body("ダウンロードしたウェイクワードのモデルをフォルダに控えておくと、アプリを入れ直したときに、ダウンロードし直さずに戻せます。", Palette.muted)
                     var modelBackupMsg by remember { mutableStateOf<String?>(null) }
                     fun takeModelTreePermission(uri: android.net.Uri) {
                         runCatching {

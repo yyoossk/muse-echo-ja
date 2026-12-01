@@ -14,22 +14,23 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * A copy of the downloaded models in a folder the user picks (SAF):
- * reinstalling the app wipes both model dirs, and re-downloading is
- * 48 MB of wake model plus 158 MB of voice pack. With a backup in a
- * folder that survives the reinstall, one tap puts them back.
+ * A copy of the downloaded wake-word model in a folder the user picks
+ * (SAF): reinstalling the app wipes the model dir, and re-downloading
+ * is 48 MB. With a backup in a folder that survives the reinstall, one
+ * tap puts it back.
  *
  * Layout inside the picked folder:
  *   muse-echo-models/manifest.json   (paths + sizes, see [Entry])
  *   muse-echo-models/wake/…          (the Vosk model dir's contents)
- *   muse-echo-models/tts/<voice>/…   (the built-in voice pack's files)
  *
  * The manifest is the contract: restore trusts only what it lists,
- * checks the restored models are complete (the same required-parts
- * lists the startup check uses), and swaps directories only after the
+ * checks the restored model is complete (the same required-parts list
+ * the startup check uses), and swaps directories only after the
  * staging copy verifies — a half-copied backup never replaces a
- * working model. The path/manifest logic is pure and unit-tested; the
- * SAF plumbing around it is not.
+ * working model. Backups written by older versions may also list the
+ * removed built-in voice pack under tts/; those entries are ignored.
+ * The path/manifest logic is pure and unit-tested; the SAF plumbing
+ * around it is not.
  */
 object ModelBackup {
     const val FOLDER_NAME = "muse-echo-models"
@@ -41,18 +42,15 @@ object ModelBackup {
     private const val WAKE_PREFIX = "wake/"
     private const val TTS_PREFIX = "tts/"
 
-    /** Every file under both model dirs, as backup-relative entries. */
-    fun collectEntries(wakeDir: File, ttsVoiceDir: File): List<Entry> {
+    /** Every file under the wake-word model dir, as backup-relative entries. */
+    fun collectEntries(wakeDir: File): List<Entry> {
         val out = mutableListOf<Entry>()
-        fun walk(base: File, prefix: String) {
-            if (!base.isDirectory) return
-            base.walkTopDown().filter { it.isFile }.forEach { f ->
-                val rel = f.relativeTo(base).invariantSeparatorsPath
-                out += Entry(prefix + rel, f.length())
+        if (wakeDir.isDirectory) {
+            wakeDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                val rel = f.relativeTo(wakeDir).invariantSeparatorsPath
+                out += Entry(WAKE_PREFIX + rel, f.length())
             }
         }
-        walk(wakeDir, WAKE_PREFIX)
-        walk(ttsVoiceDir, TTS_PREFIX + ttsVoiceDir.name + "/")
         return out.sortedBy { it.path }
     }
 
@@ -76,17 +74,17 @@ object ModelBackup {
             val obj = item as? JsonObject ?: return null
             val path = (obj["path"] as? JsonPrimitive)?.content ?: return null
             val bytes = (obj["bytes"] as? JsonPrimitive)?.content?.toLongOrNull() ?: return null
-            // Nothing outside the two model areas, and no escaping them.
+            // Nothing outside the model areas, and no escaping them.
             if (!path.startsWith(WAKE_PREFIX) && !path.startsWith(TTS_PREFIX)) return null
             if (path.split('/').any { it == ".." || it.isEmpty() }) return null
             Entry(path, bytes)
-        }
+        }.filter { it.path.startsWith(WAKE_PREFIX) }
     }.getOrNull()
 
     /**
      * Which models the manifest leaves incomplete, as display names
-     * (empty = both complete). Wake parts are directories (any file
-     * under them counts); TTS parts are the pack's top-level files.
+     * (empty = complete). Wake parts are directories (any file under
+     * them counts).
      */
     fun missingModels(entries: List<Entry>): List<String> {
         val missing = mutableListOf<String>()
@@ -95,12 +93,6 @@ object ModelBackup {
             WakeModel.REQUIRED_PARTS.any { part -> wakePaths.none { it.startsWith("$WAKE_PREFIX$part/") } }
         ) {
             missing += "ウェイクワードのモデル"
-        }
-        val ttsPaths = entries.map { it.path }.filter { it.startsWith(TTS_PREFIX) }
-        if (ttsPaths.isNotEmpty() &&
-            TtsModel.REQUIRED.any { req -> ttsPaths.none { it.substringAfterLast('/') == req } }
-        ) {
-            missing += "内蔵音声のモデル"
         }
         return missing
     }
@@ -157,15 +149,14 @@ object ModelBackup {
     }
 
     /**
-     * Copy both model dirs into [treeUri] under [FOLDER_NAME]. Returns
-     * null on success, else a Japanese error message.
+     * Copy the wake-word model dir into [treeUri] under [FOLDER_NAME].
+     * Returns null on success, else a Japanese error message.
      */
     suspend fun backup(context: Context, treeUri: Uri): String? = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         try {
             val wakeDir = WakeModel.dir(appCtx)
-            val ttsDir = TtsModel.dir(appCtx, Prefs(appCtx).builtinVoice)
-            val entries = collectEntries(wakeDir, ttsDir)
+            val entries = collectEntries(wakeDir)
             if (entries.isEmpty()) {
                 return@withContext "控えるモデルがありません。先にモデルをダウンロードしてください"
             }
@@ -183,10 +174,7 @@ object ModelBackup {
                 return id
             }
             for (entry in entries) {
-                val source = when {
-                    entry.path.startsWith(WAKE_PREFIX) -> File(wakeDir, entry.path.removePrefix(WAKE_PREFIX))
-                    else -> File(ttsDir, entry.path.removePrefix(TTS_PREFIX).substringAfter('/'))
-                }
+                val source = File(wakeDir, entry.path.removePrefix(WAKE_PREFIX))
                 if (!source.isFile) continue
                 val fileUri = ensureFile(appCtx, treeUri, parentIdFor(entry.path), entry.path.substringAfterLast('/'))
                 appCtx.contentResolver.openOutputStream(fileUri, "wt")?.use { out ->
@@ -281,20 +269,6 @@ object ModelBackup {
                 if (target.exists()) target.deleteRecursively()
                 if (!stagedWake.renameTo(target)) {
                     stagedWake.copyRecursively(target, overwrite = true)
-                }
-            }
-            val stagedTts = File(staging, "tts")
-            val voiceDirName = stagedTts.listFiles()?.firstOrNull { it.isDirectory }?.name
-            if (stagedTts.isDirectory && voiceDirName != null) {
-                val stagedVoice = File(stagedTts, voiceDirName)
-                if (ModelCheck.isCorrupt(stagedVoice.list()?.toSet().orEmpty(), TtsModel.REQUIRED)) {
-                    return@withContext "戻した内蔵音声のモデルが完全ではありませんでした"
-                }
-                val target = File(File(appCtx.filesDir, "tts"), voiceDirName)
-                if (target.exists()) target.deleteRecursively()
-                target.parentFile?.mkdirs()
-                if (!stagedVoice.renameTo(target)) {
-                    stagedVoice.copyRecursively(target, overwrite = true)
                 }
             }
             GadgetState.log("モデルを控えから戻しました")

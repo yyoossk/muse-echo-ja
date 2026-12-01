@@ -4,11 +4,10 @@ import android.os.StatFs
 import java.io.File
 
 /**
- * The pre-download free-space guard: model downloads are big (the built-in
- * voice pack is ~158 MB before it is even unpacked), and running out of
- * space mid-download used to surface as a generic failure after minutes of
- * waiting. Both model downloaders ask here first and stop with a clear
- * message instead.
+ * The pre-download free-space guard: the wake-word model download is
+ * big, and running out of space mid-download used to surface as a
+ * generic failure after minutes of waiting. The downloader asks here
+ * first and stops with a clear message instead.
  */
 object StorageSpace {
     /**
@@ -17,13 +16,6 @@ object StorageSpace {
      * extracted before it replaces the installed model.
      */
     const val WAKE_MODEL_NEEDED_BYTES = 140_000_000L
-
-    /**
-     * What a built-in voice pack needs at the peak: the downloaded parts,
-     * the reassembled zip and the extracted model coexist briefly, roughly
-     * three times the zip.
-     */
-    fun ttsModelNeededBytes(voice: BuiltinVoice): Long = voice.zipBytes * 3
 
     /**
      * True when [freeBytes] can't cover what is still needed; bytes an

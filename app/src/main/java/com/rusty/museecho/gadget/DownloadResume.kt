@@ -1,8 +1,8 @@
 package com.rusty.museecho.gadget
 
 /**
- * The pure decisions behind resumable model downloads ([WakeModel] /
- * [TtsModel]): an interrupted attempt keeps its partial file, and the next
+ * The pure decisions behind resumable model downloads ([WakeModel]):
+ * an interrupted attempt keeps its partial file, and the next
  * attempt asks the server for just the rest with a Range request. A server
  * that honours Range answers 206 and the partial grows; one that ignores
  * it answers 200 with the whole body, and that part simply starts over —

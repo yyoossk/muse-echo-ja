@@ -5,10 +5,9 @@ import java.util.Locale
 /**
  * The speech-rate slider's range and labels. The Setup screen used to
  * offer four fixed steps (0.75 / 1.0 / 1.25 / 1.5); the slider keeps those
- * reachable but lets anything in between be picked. Rates are stored per
- * engine (see Prefs.ttsRateSystem / ttsRateBuiltin) — this object only
- * knows the shared range and how a value is shown. Pure logic,
- * unit-tested.
+ * reachable but lets anything in between be picked. The rate is stored
+ * as Prefs.ttsRateSystem — this object only knows the range and how a
+ * value is shown. Pure logic, unit-tested.
  */
 object SpeechRate {
     const val MIN = 0.5f

@@ -17,7 +17,7 @@ class ModelBackupTest {
     }
 
     @Test
-    fun collectEntriesCoversBothModels() {
+    fun collectEntriesCoversTheWakeModel() {
         val root = tempDir()
         val wake = File(root, "vosk-model").apply {
             write("am/model.bin")
@@ -25,17 +25,9 @@ class ModelBackupTest {
             write("conf/mfcc.conf")
             write("ivector/ivector.bin")
         }
-        val tts = File(root, "melo-ja").apply {
-            write("model.onnx")
-            write("lexicon.txt")
-            write("tokens.txt")
-        }
-        val entries = ModelBackup.collectEntries(wake, tts)
+        val entries = ModelBackup.collectEntries(wake)
         assertEquals(
             listOf(
-                "tts/melo-ja/lexicon.txt",
-                "tts/melo-ja/model.onnx",
-                "tts/melo-ja/tokens.txt",
                 "wake/am/model.bin",
                 "wake/conf/mfcc.conf",
                 "wake/graph/Gr.fst",
@@ -45,14 +37,13 @@ class ModelBackupTest {
         )
         assertTrue(entries.all { it.bytes > 0 })
         // A missing dir contributes nothing rather than failing.
-        assertTrue(ModelBackup.collectEntries(File(root, "nope"), File(root, "nada")).isEmpty())
+        assertTrue(ModelBackup.collectEntries(File(root, "nope")).isEmpty())
     }
 
     @Test
     fun manifestRoundTripsAndRejectsForeignContent() {
         val entries = listOf(
             ModelBackup.Entry("wake/am/model.bin", 12L),
-            ModelBackup.Entry("tts/melo-ja/model.onnx", 34L),
         )
         assertEquals(entries, ModelBackup.decodeManifest(ModelBackup.encodeManifest(entries)))
         assertNull(ModelBackup.decodeManifest("not json"))
@@ -62,17 +53,28 @@ class ModelBackupTest {
     }
 
     @Test
+    fun oldBackupsWithBuiltinEntriesDecodeToWakeOnly() {
+        // Backups written while the built-in voice existed also list its
+        // pack under tts/; those entries are ignored, not an error.
+        val manifest = ModelBackup.encodeManifest(listOf(
+            ModelBackup.Entry("wake/am/model.bin", 12L),
+            ModelBackup.Entry("tts/melo-ja/model.onnx", 34L),
+        ))
+        assertEquals(
+            listOf(ModelBackup.Entry("wake/am/model.bin", 12L)),
+            ModelBackup.decodeManifest(manifest),
+        )
+    }
+
+    @Test
     fun missingModelsNamesWhatIsIncomplete() {
         val complete = listOf(
             "wake/am/a", "wake/graph/a", "wake/conf/a", "wake/ivector/a",
-            "tts/melo-ja/model.onnx", "tts/melo-ja/lexicon.txt", "tts/melo-ja/tokens.txt",
         ).map { ModelBackup.Entry(it, 1L) }
         assertEquals(emptyList<String>(), ModelBackup.missingModels(complete))
         // No wake entries at all: that model simply isn't in this backup.
-        assertEquals(emptyList<String>(), ModelBackup.missingModels(complete.drop(4)))
+        assertEquals(emptyList<String>(), ModelBackup.missingModels(emptyList()))
         val brokenWake = complete.filter { !it.path.startsWith("wake/graph") }
         assertEquals(listOf("ウェイクワードのモデル"), ModelBackup.missingModels(brokenWake))
-        val brokenTts = complete.filter { it.path != "tts/melo-ja/tokens.txt" }
-        assertEquals(listOf("内蔵音声のモデル"), ModelBackup.missingModels(brokenTts))
     }
 }

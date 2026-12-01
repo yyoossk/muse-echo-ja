@@ -41,12 +41,6 @@ class StorageSpaceTest {
     }
 
     @Test
-    fun ttsEstimateIsThreeTimesTheZip() {
-        // The parts, the reassembled zip and the extracted model at once.
-        assertEquals(158_427_654L * 3, StorageSpace.ttsModelNeededBytes(BuiltinVoice.MELO))
-    }
-
-    @Test
     fun shortageMessageNamesBothAmounts() {
         val msg = StorageSpace.shortageMessage(neededBytes = 140_000_000L, freeBytes = 12_300_000L)
         assertTrue(msg, msg.contains("約140MB必要"))

@@ -54,8 +54,6 @@ class GadgetService : Service() {
     private lateinit var runner: GadgetRunner
     private lateinit var commands: EchoCommands
     private lateinit var speaker: Speaker
-    lateinit var neural: NeuralVoice
-        private set
     private lateinit var chat: ChatClient
     private var runnerJob: Job? = null
     private var pairingJob: Job? = null
@@ -153,34 +151,16 @@ class GadgetService : Service() {
         identity = store.loadOrCreateIdentity()
         val ua = "musegadget/${BuildConfig.VERSION_NAME} (Echo Show 5; Android ${Build.VERSION.RELEASE}) museecho"
         api = MuseApi(ua, log = GadgetState::log)
-        neural = NeuralVoice(
-            { TtsModel.dir(this, Prefs(this).builtinVoice) },
-            { Prefs(this).ttsRateBuiltin },
-            { Prefs(this).readingDictionary },
-            // The Setup boost, scaled by the room's noise when auto volume is on.
-            { Prefs(this).ttsBuiltinBoost * ambientSpeechFactor() },
-            { Prefs(this).ttsSentencePauseMs },
-            { Prefs(this).ttsNormalize },
-            { Prefs(this).ttsClarity },
-            { Prefs(this).ttsFastMode },
-            { loading -> GadgetState.setBuiltinPreparing(loading) },
-        )
         speaker = Speaker(
             this,
             { Prefs(this).ttsVoice.takeIf { v -> v.isNotBlank() } },
             { Prefs(this).ttsRateSystem },
             { Prefs(this).ttsPitch },
-            neural,
             { Prefs(this).ttsEngine },
             { ambientSpeechFactor() },
             { Prefs(this).ttsSentencePauseMs },
-            { TtsModel.present(this, Prefs(this).builtinVoice) },
             { reason -> GadgetState.setSpeechNotice(reason) },
         )
-        GadgetState.outputLevel = { neural.outputLevel() }
-        // Setup's preload option: warm the built-in voice now so the first
-        // reply of the day isn't the one that pays for loading the model.
-        if (Prefs(this).ttsPreload) neural.preloadAsync()
         timers = com.rusty.museecho.integrations.Timers(java.io.File(filesDir, "timers.json"))
         laptop = com.rusty.museecho.integrations.Laptop(this)
         roku = com.rusty.museecho.integrations.Roku(this)
@@ -429,7 +409,6 @@ class GadgetService : Service() {
             maybeWeeklyRestart(prefs, quiet)
             maybeAutoSensitivity(prefs)
             maybePruneErrors()
-            maybeVoiceSelfTest(prefs)
             reconcileQuietDim(prefs, quiet)
             // Scheduled settings export to the folder picked in Setup; a no-op unless due.
             com.rusty.museecho.integrations.AutoExport.runIfDue(this)
@@ -496,59 +475,20 @@ class GadgetService : Service() {
         if (dropped > 0) GadgetState.log("古いエラー記録を${dropped}件整理しました")
     }
 
-    @Volatile
-    private var voiceTestRunning = false
-
     /**
-     * The weekly built-in-voice self-test (see [VoiceSelfTest]): quietly
-     * synthesise the test sentence — never aloud — and check it is real
-     * speech. The run time is stamped before the test starts, so a broken
-     * voice is reported once a week, not on every watchdog tick. A
-     * failure lands in the log, the error record and an on-screen bubble.
-     */
-    private fun maybeVoiceSelfTest(prefs: Prefs) {
-        if (voiceTestRunning) return
-        val now = System.currentTimeMillis()
-        if (!VoiceSelfTest.isDue(TtsModel.present(this, prefs.builtinVoice), prefs.ttsSelfTestLastMs, now)) return
-        prefs.ttsSelfTestLastMs = now
-        voiceTestRunning = true
-        kotlin.concurrent.thread(name = "voice-self-test", isDaemon = true) {
-            try {
-                if (neural.selfTest()) {
-                    GadgetState.log("内蔵音声の自動テスト：正常でした")
-                } else {
-                    val msg = "内蔵音声の自動テストで異常が見つかりました。設定の「動作」から内蔵モデルを入れ直してください"
-                    errors.add(msg)
-                    GadgetState.log(msg)
-                    GadgetState.say(msg, 30)
-                }
-            } finally {
-                voiceTestRunning = false
-            }
-        }
-    }
-
-    /**
-     * A light startup check of the downloaded models: if a model folder is
-     * there but incomplete (an interrupted download, a bad copy), record it
-     * and point at the re-download in Setup — in the log, the error record
-     * and an on-screen bubble. A model that was never downloaded is normal
-     * and stays silent. The downloads verify themselves (sizes, SHA-256);
-     * this only checks that the pieces are still in place.
+     * A light startup check of the downloaded wake-word model: if its
+     * folder is there but incomplete (an interrupted download, a bad
+     * copy), record it and point at the re-download in Setup — in the
+     * log, the error record and an on-screen bubble. A model that was
+     * never downloaded is normal and stays silent. The download verifies
+     * itself (sizes, SHA-256); this only checks that the pieces are
+     * still in place.
      */
     private fun checkModelsAtStartup() {
         val wakePresent = WakeModel.dir(this).list()?.toSet().orEmpty()
         if (ModelCheck.isCorrupt(wakePresent, WakeModel.REQUIRED_PARTS)) {
             val missing = ModelCheck.missing(wakePresent, WakeModel.REQUIRED_PARTS)
             val msg = "ウェイクワードのモデルが壊れているようです（不足： ${missing.joinToString("・")}）。設定の「ウェイクワード」からモデルを入れ直してください"
-            errors.add(msg)
-            GadgetState.log(msg)
-            GadgetState.say(msg, 30)
-        }
-        val ttsPresent = TtsModel.dir(this, Prefs(this).builtinVoice).list()?.toSet().orEmpty()
-        if (ModelCheck.isCorrupt(ttsPresent, TtsModel.REQUIRED)) {
-            val missing = ModelCheck.missing(ttsPresent, TtsModel.REQUIRED)
-            val msg = "内蔵音声のモデルが壊れているようです（不足： ${missing.joinToString("・")}）。設定の「動作」から内蔵モデルを入れ直してください"
             errors.add(msg)
             GadgetState.log(msg)
             GadgetState.say(msg, 30)
@@ -2501,14 +2441,6 @@ class GadgetService : Service() {
      */
     fun testSpeak(): String? {
         if (!speaker.available) {
-            // The actionable case: no Japanese system voice and no built-in
-            // model yet — point at the download instead of a dead end.
-            val prefs = Prefs(this)
-            if (prefs.ttsEngine != TtsEngineChoice.SYSTEM && !speaker.systemJapanese &&
-                !TtsModel.present(this, prefs.builtinVoice)
-            ) {
-                return "内蔵の声のモデルがまだダウンロードされていません。設定の「動作」にある内蔵モデルからダウンロードしてください"
-            }
             return "読み上げエンジンの準備ができていません"
         }
         speaker.applyPreferredVoice()
@@ -2518,14 +2450,6 @@ class GadgetService : Service() {
 
     /** Whether the system TTS engine can speak Japanese (drives the Setup hint). */
     fun speakerJapanese(): Boolean = speaker.systemJapanese
-
-    /** A built-in voice pack was (re)downloaded: the neural engine reloads on next speak. */
-    fun onBuiltinModelDownloaded() {
-        if (::neural.isInitialized) {
-            neural.refresh()
-            if (Prefs(this).ttsPreload) neural.preloadAsync()
-        }
-    }
 
     /**
      * The wake-word model just finished downloading: prove it works before
@@ -2547,33 +2471,6 @@ class GadgetService : Service() {
                 GadgetState.say(msg, 30)
             }
             applyWakeWord()
-        }
-    }
-
-    /**
-     * The built-in voice pack just finished downloading: run the same
-     * silent synthesis check as the weekly self-test, right now, and tell
-     * the user how it went (log + bubble; a failure also goes to the error
-     * record). Shares the weekly test's running guard so the two never
-     * synthesise at once.
-     */
-    fun testBuiltinVoiceAfterDownload() {
-        if (voiceTestRunning) return
-        voiceTestRunning = true
-        kotlin.concurrent.thread(name = "voice-download-test", isDaemon = true) {
-            try {
-                if (neural.selfTest()) {
-                    GadgetState.log("内蔵音声のダウンロード直後の確認：正常でした")
-                    GadgetState.say("内蔵音声のモデルをダウンロードしました。試し読みの確認もできました", 20)
-                } else {
-                    val msg = "内蔵音声のダウンロード直後の確認で異常が見つかりました。設定の「動作」から内蔵モデルを入れ直してください"
-                    errors.add(msg)
-                    GadgetState.log(msg)
-                    GadgetState.say(msg, 30)
-                }
-            } finally {
-                voiceTestRunning = false
-            }
         }
     }
 
@@ -3334,64 +3231,28 @@ class Prefs(context: Context) {
         set(v) = prefs.edit().putFloat("tts_rate", v).apply()
 
     /**
-     * The speech rate for the system voice, kept separately from the
-     * built-in voice's: the two engines sound right at different speeds.
-     * Until the user picks one, it falls back to the old shared [ttsRate],
-     * so an existing choice carries over.
+     * The speech rate for the system voice. Until the user picks one, it
+     * falls back to the old shared [ttsRate], so an existing choice
+     * carries over.
      */
     var ttsRateSystem: Float
         get() = if (prefs.contains("tts_rate_system")) prefs.getFloat("tts_rate_system", 1.0f) else ttsRate
         set(v) = prefs.edit().putFloat("tts_rate_system", v).apply()
 
-    /** The speech rate for the built-in (MeloTTS) voice; see [ttsRateSystem]. */
-    var ttsRateBuiltin: Float
-        get() = if (prefs.contains("tts_rate_builtin")) prefs.getFloat("tts_rate_builtin", 1.0f) else ttsRate
-        set(v) = prefs.edit().putFloat("tts_rate_builtin", v).apply()
-
-    /** The system TTS pitch the user picked in Setup (1.0 = the voice's natural pitch). System voice only: the built-in voice is rate-only. */
+    /** The system TTS pitch the user picked in Setup (1.0 = the voice's natural pitch). */
     var ttsPitch: Float
         get() = prefs.getFloat("tts_pitch", 1.0f)
         set(v) = prefs.edit().putFloat("tts_pitch", v).apply()
 
-    /** Pause between sentences while speaking, in ms (0 = the engines' own pacing). Both engines honour it (see [SentencePause]). */
+    /** Pause between sentences while speaking, in ms (0 = the engine's own pacing) (see [SentencePause]). */
     var ttsSentencePauseMs: Int
         get() = prefs.getInt("tts_sentence_pause_ms", 0)
         set(v) = prefs.edit().putInt("tts_sentence_pause_ms", v).apply()
 
-    /** Which speech engine speaks replies: 自動 (default) / システム / 内蔵. */
+    /** How replies are spoken: 自動 (default, system voice when it can speak Japanese) / システム. A stored 内蔵 value falls back to 自動. */
     var ttsEngine: TtsEngineChoice
         get() = TtsEngineChoice.fromName(prefs.getString("tts_engine", null))
         set(v) = prefs.edit().putString("tts_engine", v.name).apply()
-
-    /** Which downloaded neural voice the built-in engine uses. */
-    var builtinVoice: BuiltinVoice
-        get() = BuiltinVoice.fromName(prefs.getString("tts_builtin_voice", null))
-        set(v) = prefs.edit().putString("tts_builtin_voice", v.name).apply()
-
-    /** Volume boost for the built-in voice's playback (1.0 = off, up to 3.0). */
-    var ttsBuiltinBoost: Float
-        get() = prefs.getFloat("tts_builtin_boost", 1.0f)
-        set(v) = prefs.edit().putFloat("tts_builtin_boost", v).apply()
-
-    /** Level the built-in voice's sentences toward one loudness (see [LoudnessNorm]). */
-    var ttsNormalize: Boolean
-        get() = prefs.getBoolean("tts_normalize", true)
-        set(v) = prefs.edit().putBoolean("tts_normalize", v).apply()
-
-    /** A gentle high-frequency emphasis on the built-in voice (see [ClarityFilter]). */
-    var ttsClarity: Boolean
-        get() = prefs.getBoolean("tts_clarity", false)
-        set(v) = prefs.edit().putBoolean("tts_clarity", v).apply()
-
-    /** Speed-first synthesis for the built-in voice on slow devices (see [BuiltinFastMode]). */
-    var ttsFastMode: Boolean
-        get() = prefs.getBoolean("tts_fast_mode", false)
-        set(v) = prefs.edit().putBoolean("tts_fast_mode", v).apply()
-
-    /** When the weekly built-in-voice self-test last ran (epoch ms; 0 = never). */
-    var ttsSelfTestLastMs: Long
-        get() = prefs.getLong("tts_selftest_last_ms", 0L)
-        set(v) = prefs.edit().putLong("tts_selftest_last_ms", v).apply()
 
     /** Let the automatic update check run only inside this daily window (see UpdateWindow). */
     var updateWindowEnabled: Boolean
@@ -3415,11 +3276,6 @@ class Prefs(context: Context) {
     var falseWakeSuggestedMs: Long
         get() = prefs.getLong("false_wake_suggested_ms", 0L)
         set(v) = prefs.edit().putLong("false_wake_suggested_ms", v).apply()
-
-    /** The built-in voice's reading dictionary, edited in Setup (JSON in one key). */
-    var readingDictionary: List<ReadingDictionary.Entry>
-        get() = ReadingDictionary.decode(prefs.getString("tts_dictionary", null))
-        set(v) = prefs.edit().putString("tts_dictionary", ReadingDictionary.encode(v)).apply()
 
     /** Caption text scale picked in Setup: 0.85 （小） / 1.0 （中） / 1.3 （大）. */
     var captionSize: Float
@@ -3465,11 +3321,6 @@ class Prefs(context: Context) {
     var autoRestartLastMs: Long
         get() = prefs.getLong("auto_restart_last_ms", 0L)
         set(v) = prefs.edit().putLong("auto_restart_last_ms", v).apply()
-
-    /** Load the built-in voice at service start so the first reply isn't delayed (Setup option). */
-    var ttsPreload: Boolean
-        get() = prefs.getBoolean("tts_preload", true)
-        set(v) = prefs.edit().putBoolean("tts_preload", v).apply()
 
     /** When the scheduled export last succeeded (epoch ms; 0 = never). */
     var autoExportLastMs: Long
@@ -3520,7 +3371,7 @@ class Prefs(context: Context) {
             "quiet_end_weekend", "quiet_skip_until", "quiet_start", "quiet_start_weekend",
             "quiet_until", "return_to_front", "room_sense", "show_gadget_alerts",
             "show_muse_initiated", "show_server_pill", "speak_replies", "still_until", "theme",
-            "thing_history", "thinking_cue", "barge_in", "false_wake_events", "false_wake_suggested_ms", "timer_countdown_voice", "timer_volume", "tts_auto_volume", "tts_builtin_boost", "tts_builtin_voice", "tts_clarity", "tts_dictionary", "tts_engine", "tts_fast_mode", "tts_normalize", "tts_pitch", "tts_preload", "tts_rate", "tts_rate_builtin", "tts_rate_system", "tts_selftest_last_ms", "tts_sentence_pause_ms", "tts_voice", "ui_sounds", "update_window_enabled", "update_window_end", "update_window_start", "user_name", "voice_level",
+            "thing_history", "thinking_cue", "barge_in", "false_wake_events", "false_wake_suggested_ms", "timer_countdown_voice", "timer_volume", "tts_auto_volume", "tts_engine", "tts_pitch", "tts_rate", "tts_rate_system", "tts_sentence_pause_ms", "tts_voice", "ui_sounds", "update_window_enabled", "update_window_end", "update_window_start", "user_name", "voice_level",
             "wake_auto_sensitivity", "wake_low_memory", "wake_model_offered", "wake_pause_until", "wake_phrase", "wake_phrase_2", "wake_sensitivity", "wake_word", "warm_evenings",
             "weather_accents", "weather_lat", "weather_lon", "weather_prefecture", "wellness_end", "wellness_eyes",
             "wellness_start", "wellness_stretch", "wellness_water",

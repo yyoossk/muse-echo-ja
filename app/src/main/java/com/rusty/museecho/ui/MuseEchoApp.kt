@@ -202,13 +202,8 @@ interface UiActions {
     fun applyTtsVoice()
     /** Speak the fixed sample with the saved voice and rate; null = speaking, else why not. */
     fun testSpeak(): String?
-    /** True when the selected built-in voice's model pack is downloaded. */
-    fun builtinModelPresent(): Boolean
     /** True when the system TTS engine can speak Japanese. */
     fun systemJapaneseAvailable(): Boolean
-    /** Download the selected built-in voice's model; null on success, else what went wrong. Progress is 0..100.
-     * Cancelling [control] aborts the download and returns the cancelled message. */
-    suspend fun downloadBuiltinModel(control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit = {}): String?
     /** Copy the downloaded models into the picked folder (SAF tree URI); null on success, else what went wrong. */
     suspend fun backupModels(treeUri: String): String?
     /** Restore the models from the picked folder (SAF tree URI); null on success, else what went wrong. */
@@ -426,7 +421,6 @@ fun MuseEchoApp(actions: UiActions) {
                 AlertBanner()
                 TimerChips(Modifier, actions)
                 NowPlayingChip(Modifier.padding(top = 6.dp), actions)
-                BuiltinPreparingChip(Modifier.padding(top = 6.dp))
                 LaptopNotes()
                 HomeEventChips(Modifier.padding(top = 6.dp))
             }
@@ -1278,23 +1272,6 @@ private fun NowPlayingChip(modifier: Modifier, actions: UiActions) {
         IconButton(onClick = actions::stopPlayback, modifier = Modifier.size(36.dp)) {
             Icon(Icons.Filled.Stop, "停止", tint = Palette.muted, modifier = Modifier.size(20.dp))
         }
-    }
-}
-
-/**
- * Shown while the built-in voice's model loads (the startup preload, or
- * the first reply that needs it): the load takes seconds on a slow
- * device, and without this the wait looks like a hang.
- */
-@Composable
-private fun BuiltinPreparingChip(modifier: Modifier) {
-    val preparing by GadgetState.builtinPreparing.collectAsState()
-    if (!preparing) return
-    Row(
-        modifier.glass(RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("内蔵の声を準備しています…", color = Palette.ink, fontSize = 13.sp)
     }
 }
 

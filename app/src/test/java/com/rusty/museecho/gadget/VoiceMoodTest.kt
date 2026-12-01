@@ -18,14 +18,13 @@ class VoiceMoodTest {
     @Test
     fun matchFindsEachPresetFromItsOwnValues() {
         for (mood in VoiceMood.entries) {
-            assertEquals(mood, VoiceMood.match(mood.rate, mood.rate, mood.pitch))
+            assertEquals(mood, VoiceMood.match(mood.rate, mood.pitch))
         }
     }
 
     @Test
     fun matchIsNullForHandTunedValues() {
-        assertNull(VoiceMood.match(1.1f, 1.1f, 1.0f))
-        // The two engines at different rates is a hand-tuned state too.
-        assertNull(VoiceMood.match(1.0f, 1.2f, 1.0f))
+        assertNull(VoiceMood.match(1.1f, 1.0f))
+        assertNull(VoiceMood.match(1.0f, 1.1f))
     }
 }

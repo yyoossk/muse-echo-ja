@@ -149,16 +149,6 @@ object GadgetState {
         _speechProgress.value = null
     }
 
-    /** The built-in voice's model is loading right now (the startup
-     * preload, or the first reply that needs it); shown on the home
-     * screen so the wait doesn't look like a hang. */
-    private val _builtinPreparing = MutableStateFlow(false)
-    val builtinPreparing: StateFlow<Boolean> = _builtinPreparing.asStateFlow()
-
-    fun setBuiltinPreparing(on: Boolean) {
-        _builtinPreparing.value = on
-    }
-
     /** True while quiet hours are in effect. */
     private val _quiet = MutableStateFlow(false)
     val quiet: StateFlow<Boolean> = _quiet.asStateFlow()

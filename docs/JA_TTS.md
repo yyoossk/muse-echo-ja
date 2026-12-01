@@ -1,46 +1,13 @@
-# 日本語 TTS の検討（JA_TTS）
+# 日本語 TTS について / About Japanese TTS
 
-このフォークの音声出力方針と、内蔵日本語ニューラル TTS の候補調査の記録。
+The built-in voice (MeloTTS via sherpa-onnx) was removed in December 2026 because its Japanese readings were incorrect on real hardware.
 
-## 結論（現行方針、2026-12-01 更新）
+Speech now uses the device's system TTS engine only.
 
-- **読み上げエンジンは設定で選択する（自動／システム／内蔵）。** 2026-11-29 のユーザー決定により、それまでの「システム TTS 専用」方針は置き換えられた。
-  - **自動**（既定）: 端末に日本語のシステム音声があればシステム TTS、無ければ内蔵音声（モデル DL 済みの場合）、どちらも無ければ無言（字幕のみ）。
-  - **システム**: 従来どおりシステム TTS のみ。`Speaker.kt` はロケールを ja-JP → 端末の既定ロケール → 英語の順に試す。
-  - **内蔵**: sherpa-onnx による内蔵音声のみ。LineageOS の Echo Show 5 のように日本語 TTS エンジンが無い端末でも声が出る。
-- **内蔵音声は MeloTTS 日本語。** sherpa-onnx 1.13.8 を復元し、`NeuralVoice` が MeloTTS を駆動する。モデルは APK に同梱せず、ウェイクワードモデルと同じ方式で必要時にダウンロードする（`TtsModel`）。
-  - モデルパック（現行 v2）: `tts-model-melo-ja-v2.zip`（158,427,654 バイト、SHA-256 `d72579682214b880d8fe5602ba2ca42c423fc7371a047342ca29db76b7857f13`）。
-  - 配布方法: 158MB の単一ファイルはリリース添付の上限に当たるため、45MB ごとに4分割してリリース `tts-melo-ja-v2` に置く（`tts-model-melo-ja-v2.zip.part1` 〜 `.part4`）。アプリは順にダウンロードして連結し、SHA-256 が上記の値と一致したときだけ展開する（不一致なら削除してエラー表示）。配布元 URL: `https://github.com/yyoossk/muse-echo-ja/releases/download/tts-melo-ja-v2/tts-model-melo-ja-v2.zip.part1` 〜 `.part4`
-  - 出所: MeloTTS 本体は MyShell.ai（MIT）。ONNX 変換は `qqder/vits-melo-tts-ja`（MiaoMint/MeloTTS-ONNX の ONNX 書き出しを元に、sherpa-onnx 用に lexicon を作り直したもの）。sherpa-onnx 1.13.8 で実際に合成し、Vosk 聞き取りでテスト文と日常文が正しく読めることを確認済み。
-  - **v1 パックの問題（2026-12-01 判明、実機報告が発端）**: 初代パック（`tts-melo-ja-v1`、MiaoMint の `onnx_exports/ja/` をそのまま使い、埋め込みメタデータ `jieba` を 0→1 に変更したもの）は、日本語の読みが大きく崩れていた。lexicon のトーン列が全て 0 で、このモデルの `tone_start` は 6 のため日本語として無効なトーン ID になっており、「ミューズ」のような基本的な項目も欠けていた。当時の検証記録（BUILD_REPORT §331: テスト文 4.96 秒、RTF 0.70、内容一致）は再現できず（再測定では 3.93 秒で内容が崩壊）、検証が不十分だった。v2 は格納フォルダ名も `melo-ja-v2` に変え、既存インストールが旧パックを「あり」と誤認しないようにした。v2 の導入に成功すると、旧パックのフォルダ（`melo-ja`）は自動で削除される。
-  - v2 でも残るフロントエンドの限界: 長音符「ー」はトークンに無く、lexicon に無い単語では落ちる。単漢字の読みは文脈を見ないものがある（例: 「分」は「わけ」と読む）。
-  - 速度設定（`Prefs.ttsRate`）は内蔵経路でも合成速度に反映される。字幕と発話状態の扱いはシステム経路と同じ。
-- **Piper 日本語音声は採用しなかった（検証不合格）。** 公式の日本語 Piper 音声（ja_JP-hi_fi_captain-medium、これ1つだけ）は OpenJTalk のフルコンテキストラベル由来の音素列で学習されており、sherpa-onnx の espeak-ng フロントエンド（日本語は漢字カバレッジなし）では再現できない。実際に合成すると音は出るが内容が崩壊し、Vosk 聞き取りで意味不明な文字列になった。「動かない選択肢は出さない」ため、設定の選択肢にも入れていない。
-- **サイズの代償**: sherpa-onnx のネイティブライブラリが戻ったため、APK は約44MB → 約98MB（タグ 20261130-0046 で 98,062,986 バイト）。
+On a device whose system engine has no Japanese voice, replies are shown as captions only.
 
-## 旧方針（2026-11-29 まで、置き換え済み）
+内蔵音声（sherpa-onnx による MeloTTS）は、日本語の読みが実機で正しくなかったため、2026年12月に削除しました。
 
-- 本線はシステム TTS（日本語優先）＋字幕表示とし、内蔵の日本語ニューラル音声は同梱しない、という方針だった。
-- （2026-11-29）本家から引き継いだ sherpa-onnx＋英語 Piper（lessac）は英語専用で日本語版では使わず、APK 約99MBのうち約60MBを占めていたため、`NeuralVoice` と「音声の種類」の選択 UI、速度テスト、ウェイクフレーズの合成テストを削除し、システム TTS 専用にした。下記の候補調査は当時の記録として残す。
+読み上げは、端末のシステム TTS エンジンだけで行います。
 
-## 候補と見込み（調査時点）
-
-本家の実測が基準: Piper lessac（英語）で Low が実時間 1.0 倍、Medium 0.7 倍、High 0.1 倍。
-Echo の 32-bit ARM ユーザースペースでは int8 版が通常版より約 3 倍遅かった（本家 README / NeuralVoice.kt のコメント）。
-
-| 候補 | サイズ | 見込み |
-|---|---|---|
-| Kokoro multi-lang v1_0（日本語含む、日本語音声5種） | fp32 約333MB / int8 約126MB | 高音質だが重い。Raspberry Pi 4 実測で fp32 の RTF 約7.6。Echo では実時間に間に合わない可能性が高い。v1_1 は中英のみで日本語なし |
-| MeloTTS 日本語版（VITS、sherpa-onnx 用） | 中英版で約159MB級 | RTF 約6.7（中英版、Pi 4）でこちらも重い部類 |
-| Piper 系 ja_JP 音声（natsuya 等） | Medium 級なら約60MB級 | 英語 Piper Medium が 0.7 倍で動いた実績に最も近く最有力。ただし sherpa-onnx 形式のパッケージの入手性は未確認 |
-
-## 採否の決め方
-
-1. 実機（Echo Show 5、世代確定後）にシステム TTS で日本語が出ることを確認する。
-2. 内蔵候補を再検討する場合は、計測手段（旧「速度をテスト」は内蔵音声と一緒に削除済み）を別途用意し、実時間比 1.0 倍以上（＝実時間より速い）を確認できたものだけを採用候補にする。
-3. 採用しない場合は字幕＋システム TTS のままにする（現行方針の継続）。
-
-## ライセンス注意
-
-各モデルのライセンスはモデルごとに異なる（Kokoro は Apache-2.0 系、MeloTTS は MIT 等）。
-同梱・再配布する場合は採用モデルのライセンスを必ず確認すること。
+システムのエンジンに日本語の音声が無い端末では、返事は字幕のみの表示になります。

@@ -10,12 +10,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Speech output with two engines behind one face: the system TTS engine,
- * and the built-in neural voice ([NeuralVoice], MeloTTS via sherpa-onnx)
- * for devices whose system engine has no Japanese voice at all. Which one
- * speaks is decided per utterance by [TtsRouting] from the user's engine
- * choice; with neither usable, [available] is false and callers fall back
- * to captions.
+ * Speech output on the system TTS engine. Which utterances speak at all
+ * is decided by [TtsRouting] from the user's engine choice; when the
+ * engine can't speak Japanese (or isn't up), [available] is false and
+ * callers fall back to captions. (The built-in neural voice was removed:
+ * its Japanese output was incorrect on real hardware.)
  */
 class Speaker(
     context: Context,
@@ -23,19 +22,14 @@ class Speaker(
     private val preferredVoiceName: () -> String? = { null },
     /** The user's chosen speech rate (1.0 = the engine's normal speed). */
     private val speechRate: () -> Float = { 1.0f },
-    /** The user's chosen pitch for the system voice (1.0 = natural). The
-     * built-in neural voice has no pitch control and stays rate-only. */
+    /** The user's chosen pitch for the system voice (1.0 = natural). */
     private val speechPitch: () -> Float = { 1.0f },
-    /** The built-in neural voice, if the app wires one. */
-    private val neural: NeuralVoice? = null,
-    /** The user's engine choice （自動/システム/内蔵）. */
+    /** The user's engine choice （自動/システム）. */
     private val engineChoice: () -> TtsEngineChoice = { TtsEngineChoice.SYSTEM },
     /** Playback loudness factor for the room's noise level (1.0 = as set). */
     private val speechVolume: () -> Float = { 1.0f },
     /** Pause between sentences, in ms (0 = the engine's own pacing). */
     private val sentencePauseMs: () -> Int = { 0 },
-    /** Whether the built-in voice pack is on disk (loaded or not). */
-    private val builtinPresent: () -> Boolean = { false },
     /** Told why an utterance stayed silent, so it can be shown as a caption. */
     private val onSilent: (String) -> Unit = {},
 ) {
@@ -55,14 +49,9 @@ class Speaker(
         choice = engineChoice(),
         systemReady = systemAvailable,
         systemJapanese = systemJapanese,
-        builtinReady = neural?.ready == true,
     )
 
     val available: Boolean get() = route() != TtsRoute.NONE
-
-    private val neuralWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "neural-voice").apply { isDaemon = true }
-    }
 
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val appContext = context.applicationContext
@@ -176,7 +165,7 @@ class Speaker(
      * Apply the user's chosen pitch to the system engine; a bad value
      * leaves the engine's pitch alone. Like [applySpeechRate], no
      * availability guard: [configure] calls this before [systemAvailable]
-     * flips. The neural path never calls this — MeloTTS is rate-only.
+     * flips.
      */
     fun applySpeechPitch() {
         runCatching { tts.setPitch(speechPitch().coerceIn(0.25f, 2.0f)) }
@@ -193,8 +182,6 @@ class Speaker(
             choice = engineChoice(),
             systemReady = systemAvailable,
             systemJapanese = systemJapanese,
-            builtinReady = neural?.ready == true,
-            builtinPresent = builtinPresent(),
         ) ?: return
         if (reason != lastSilentReason) {
             lastSilentReason = reason
@@ -209,11 +196,6 @@ class Speaker(
         val text = Markdown.toSpeech(rawText)
         if (text.isBlank()) return
         when (route()) {
-            TtsRoute.BUILTIN -> {
-                lastSilentReason = null
-                neural?.stop()
-                speakNeural(text)
-            }
             TtsRoute.SYSTEM -> {
                 lastSilentReason = null
                 applySpeechRate()
@@ -294,7 +276,7 @@ class Speaker(
         // gets. With no pause set this queues the same sentences the
         // engine would have paced itself.
         activePieces = segments.flatMap { seg ->
-            NeuralVoice.splitSentences(seg.text).ifEmpty { listOf(seg.text) }
+            SentenceSplit.splitSentences(seg.text).ifEmpty { listOf(seg.text) }
                 .map { seg.english to it }
         }
         systemPauseMs = SentencePause.clampMs(sentencePauseMs())
@@ -330,26 +312,6 @@ class Speaker(
         }
     }
 
-    /** The neural path: synthesis runs on its own thread; the blob's
-     * speaking state follows the audio, not the request. */
-    private fun speakNeural(text: String) {
-        val voice = neural ?: return
-        current = text
-        neuralWorker.execute {
-            var spoke = false
-            try {
-                voice.speakBlocking(text, onStart = {
-                    spoke = true
-                    GadgetState.setSpeaking(true)
-                }, onProgress = { index, total -> GadgetState.setSpeechProgress(index, total) })
-            } finally {
-                if (spoke) GadgetState.setSpeaking(false)
-                GadgetState.clearSpeechProgress()
-                if (current === text) current = ""
-            }
-        }
-    }
-
     /** Speak [text] and wait (up to 2 minutes) until it has been said. */
     suspend fun speakAndWait(rawText: String): Boolean {
         val text = Markdown.toSpeech(rawText)
@@ -357,26 +319,6 @@ class Speaker(
         if (route() == TtsRoute.NONE) {
             noteSilent()
             return false
-        }
-        if (route() == TtsRoute.BUILTIN) {
-            val voice = neural ?: return false
-            current = text
-            val done = CompletableDeferred<Boolean>()
-            neuralWorker.execute {
-                var spoke = false
-                try {
-                    voice.speakBlocking(text, onStart = {
-                        spoke = true
-                        GadgetState.setSpeaking(true)
-                    }, onProgress = { index, total -> GadgetState.setSpeechProgress(index, total) })
-                } finally {
-                    if (spoke) GadgetState.setSpeaking(false)
-                    GadgetState.clearSpeechProgress()
-                    if (current === text) current = ""
-                    done.complete(spoke)
-                }
-            }
-            return withTimeoutOrNull(300_000) { done.await() } ?: false
         }
         if (!systemAvailable) return false
         applySpeechRate()
@@ -388,7 +330,6 @@ class Speaker(
     }
 
     fun stop() {
-        neural?.stop()
         tts.stop()
         GadgetState.setSpeaking(false)
         GadgetState.clearSpeechProgress()
@@ -402,16 +343,11 @@ class Speaker(
     }
 
     /**
-     * Skip the sentence being read and carry on with the next one. The
-     * built-in voice drops the sentence mid-playback; the system engine
-     * stops and re-queues from the next sentence. Skipping the last
-     * sentence ends the reply, like [stop].
+     * Skip the sentence being read and carry on with the next one: the
+     * system engine stops and re-queues from the next sentence. Skipping
+     * the last sentence ends the reply, like [stop].
      */
     fun skipSentence() {
-        if (route() == TtsRoute.BUILTIN) {
-            neural?.skipSentence()
-            return
-        }
         val next = currentPiece + 1
         if (activePieces.isNotEmpty() && next <= activePieces.lastIndex) {
             tts.stop()
@@ -422,7 +358,6 @@ class Speaker(
     }
 
     fun shutdown() {
-        neural?.release()
         tts.shutdown()
     }
 }

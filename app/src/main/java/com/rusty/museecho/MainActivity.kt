@@ -667,49 +667,8 @@ class MainActivity : ComponentActivity() {
             return problem
         }
 
-        override fun builtinModelPresent(): Boolean =
-            com.rusty.museecho.gadget.TtsModel.present(
-                this@MainActivity,
-                com.rusty.museecho.gadget.Prefs(this@MainActivity).builtinVoice,
-            )
-
         override fun systemJapaneseAvailable(): Boolean =
             GadgetService.instance?.speakerJapanese() ?: false
-
-        override suspend fun downloadBuiltinModel(
-            control: com.rusty.museecho.gadget.DownloadControl,
-            onProgress: (Int) -> Unit,
-            onDetail: (String) -> Unit,
-        ): String? {
-            val voice = com.rusty.museecho.gadget.Prefs(this@MainActivity).builtinVoice
-            val label = "内蔵音声のモデル"
-            var lastPct = 0
-            var lastDetail: String? = null
-            val problem = com.rusty.museecho.gadget.TtsModel.download(
-                applicationContext, voice, control,
-                onProgress = { p ->
-                    lastPct = p
-                    com.rusty.museecho.gadget.DownloadNotify.progress(applicationContext, label, p, lastDetail)
-                    onProgress(p)
-                },
-                onDetail = { d ->
-                    lastDetail = d
-                    com.rusty.museecho.gadget.DownloadNotify.progress(applicationContext, label, lastPct, d)
-                    onDetail(d)
-                },
-            )
-            when {
-                problem == null -> com.rusty.museecho.gadget.DownloadNotify.finished(applicationContext, label, ok = true)
-                problem == com.rusty.museecho.gadget.DownloadControl.CANCELLED_MESSAGE ->
-                    com.rusty.museecho.gadget.DownloadNotify.clear(applicationContext)
-                else -> com.rusty.museecho.gadget.DownloadNotify.finished(applicationContext, label, ok = false)
-            }
-            if (problem == null) {
-                GadgetService.instance?.onBuiltinModelDownloaded()
-                GadgetService.instance?.testBuiltinVoiceAfterDownload()
-            }
-            return problem
-        }
 
         override fun ttsVoices(): List<Pair<String, String>> = GadgetService.instance?.speakerVoices().orEmpty()
 
@@ -736,9 +695,8 @@ class MainActivity : ComponentActivity() {
             val problem = com.rusty.museecho.gadget.ModelBackup.restore(
                 applicationContext, android.net.Uri.parse(treeUri))
             if (problem == null) {
-                // Point the listener and the voice engine at the restored models.
+                // Point the listener at the restored model.
                 GadgetService.instance?.applyWakeWord()
-                GadgetService.instance?.onBuiltinModelDownloaded()
             }
             return problem
         }
