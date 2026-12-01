@@ -3149,7 +3149,7 @@ class Prefs(context: Context) {
         set(v) = prefs.edit().putString("weather_prefecture", v).apply()
 
     var quietEnabled: Boolean
-        get() = prefs.getBoolean("quiet_enabled", true)
+        get() = prefs.getBoolean("quiet_enabled", QuietHours.DEFAULT_ENABLED)
         set(v) = prefs.edit().putBoolean("quiet_enabled", v).apply()
 
     var quietStart: String

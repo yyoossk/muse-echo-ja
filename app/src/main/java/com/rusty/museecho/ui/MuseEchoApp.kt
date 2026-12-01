@@ -478,6 +478,7 @@ fun MuseEchoApp(actions: UiActions) {
 @Composable
 private fun IdleFace(actions: UiActions) {
     val link by GadgetState.link.collectAsState()
+    val micOff by GadgetState.micOff.collectAsState()
     val name by GadgetState.museName.collectAsState()
     val now = rememberNow()
 
@@ -642,7 +643,11 @@ private fun IdleFace(actions: UiActions) {
             }
             if (trouble != null) TroubleCard(trouble, name)
             else if (chipsShowing.isEmpty() && !hasThing || link != Link.CONNECTED) Text(
-                if (link == Link.CONNECTED) "マイクをタップして $name と話そう" else "$name に接続中…",
+                when {
+                    link != Link.CONNECTED -> "$name に接続中…"
+                    micOff -> "マイクはオフです"
+                    else -> "マイクをタップして $name と話そう"
+                },
                 color = Palette.muted.copy(alpha = 0.8f), fontSize = 15.sp,
             )
             BlobCards()

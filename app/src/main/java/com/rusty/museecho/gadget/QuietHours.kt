@@ -12,6 +12,16 @@ import java.time.LocalTime
  * one, field by field.
  */
 object QuietHours {
+    /**
+     * Quiet hours are OFF unless the user turns them on. They used to default
+     * on (22:00–07:00), which silenced the wake word at night on installs
+     * whose owner never chose that — the user ordered the default removed
+     * (2026-12-01). The key is only ever written by the settings toggle, so
+     * installs that never touched it have no stored value and pick this
+     * default up as-is; a deliberately stored value is left alone.
+     */
+    const val DEFAULT_ENABLED = false
+
     fun isQuiet(prefs: Prefs, now: LocalTime = LocalTime.now(), day: DayOfWeek = LocalDate.now().dayOfWeek): Boolean =
         System.currentTimeMillis() < prefs.quietUntil ||
             (System.currentTimeMillis() >= prefs.quietSkipUntil && prefs.quietEnabled &&
