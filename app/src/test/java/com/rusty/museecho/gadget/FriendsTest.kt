@@ -7,13 +7,6 @@ import org.junit.Test
 
 class FriendsTest {
     @Test
-    fun namesFromPixel() {
-        assertEquals("Sprout" to "A shy little blob who loves moss.", FriendsBrain.parseName("NAME: sprout\nBIO: A shy little blob who loves moss."))
-        assertEquals("Nibbles", FriendsBrain.parseName("**Name:** \"Nibbles!\"\n**Bio:** Eats cookies.")!!.first)
-        assertNull(FriendsBrain.parseName("How about Sprout?"))
-    }
-
-    @Test
     fun ticTacToeGamesAreLegal() {
         val rnd = java.util.Random(7)
         repeat(200) {
@@ -80,34 +73,10 @@ class FriendsTest {
     }
 
     @Test
-    fun blobNames() {
-        assertEquals("Bean", FriendsBrain.parseBlobName("NAME: bean!"))
-        assertNull(FriendsBrain.parseBlobName("How about Bean?"))
-    }
-
-    @Test
     fun birthdays() {
         val b = FriendsBrain.randomBirthday(java.util.Random(3))
         assertTrue(Regex("\\d{2}-\\d{2}").matches(b))
         assertTrue(FriendsBrain.isBirthday(Friend("a", birthday = "10-12"), java.time.LocalDate.of(2026, 10, 12)))
-    }
-
-    @Test
-    fun storiesParse() {
-        val reply = """TITLE: Pebble's Big Climb
-CAST: Pebble, Doze
-CHAPTER: Pebble | I'm going to climb the bookshelf!
-CHAPTER: Doze | I'll be base camp. *yawn*
-CHAPTER: Pebble | Training day: ten tiny push-ups!
-CHAPTER: Puff | Pebble made it to the top! 🎉"""
-        val s = FriendsBrain.parseStory(reply, "2026-10-12")!!
-        assertEquals("Pebble's Big Climb", s.title)
-        assertEquals(listOf("Pebble", "Doze"), s.cast)
-        assertEquals(4, s.chapters.size)
-        assertEquals("Doze", s.next!!.copy().let { s.chapters[1].who })
-        assertEquals(false, s.done)
-        assertEquals(true, s.copy(at = 4).done)
-        assertNull(FriendsBrain.parseStory("TITLE: x\nCAST: a\nCHAPTER: a | b", "d"))
     }
 
     @Test
@@ -152,15 +121,7 @@ CHAPTER: Puff | Pebble made it to the top! 🎉"""
     }
 
     @Test
-    fun penpalsBooksStickers() {
-        val p = FriendsBrain.parsePenpal("**NAME:** Sora!\nPLACE: a lighthouse in Hokkaido\nBIO: Loves the sea.")!!
-        assertEquals("Sora", p.name)
-        assertEquals("a lighthouse in Hokkaido", p.place)
-        assertNull(FriendsBrain.parsePenpal("NAME: Sora"))
-        val b = FriendsBrain.parseBook("TITLE: \"The Puddle Who Wanted to Be a Lake\"\nREVIEW: Made me cry (happy tears).", "Pip", "2026-10-12")!!
-        assertEquals("The Puddle Who Wanted to Be a Lake", b.title)
-        assertEquals("Pip", b.reader)
-        assertNull(FriendsBrain.parseBook("I can't think of one", "Pip", "2026-10-12"))
+    fun stickersAndScale() {
         val ids = FriendsBrain.STICKERS.map { it.id }
         assertEquals(ids.size, ids.toSet().size)
         assertTrue(FriendsBrain.STICKERS.all { it.who == "puff" || it.who == "you" })
@@ -169,7 +130,6 @@ CHAPTER: Puff | Pebble made it to the top! 🎉"""
 
     @Test
     fun starsAndFestivals() {
-        assertEquals("The Sleepy Teapot", FriendsBrain.parseConstellation("NAME: The Sleepy Teapot\nSHAPE: a teapot having a nap", "Puff", "2026-10-12")!!.name)
         assertEquals("満月", FriendsBrain.moonPhase(java.time.LocalDate.of(2024, 10, 17)).second)
         assertEquals("新月", FriendsBrain.moonPhase(java.time.LocalDate.of(2024, 10, 2)).second)
         assertEquals("オリオン座流星群", FriendsBrain.meteorShower(java.time.LocalDate.of(2026, 10, 21)))

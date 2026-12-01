@@ -226,7 +226,7 @@ object FriendsBrain {
 
     /** Everything a visit can be. */
     val ACTIVITIES = listOf("chat", "tag", "nap", "tictactoe", "rps", "catch", "dance", "movie", "tea", "sleepover",
-        "hideseek", "story", "party", "comfort", "gift", "redecorate", "birthday", "trickortreat", "snowball", "sad", "treasure", "bookclub", "danceclub", "gardenclub", "groupphoto", "cheerrusty", "puffbirthday", "stargazing", "welcome",
+        "hideseek", "story", "party", "comfort", "gift", "redecorate", "birthday", "trickortreat", "snowball", "sad", "bookclub", "danceclub", "gardenclub", "groupphoto", "cheerrusty", "puffbirthday", "stargazing", "welcome",
         "boardgame", "firstsnow")
 
     fun pair(a: String, b: String) = if (a < b) "$a|$b" else "$b|$a"
@@ -248,30 +248,6 @@ object FriendsBrain {
     }
 
     private fun rndOf(s: String) = s.length % 2
-
-    fun letterPrompt(f: Friend, others: List<Friend>, recent: List<String>, blobName: String = "Blob", lastReply: String? = null): String =
-        "Write a short letter (3 to 5 sentences, cute and in character) from ${f.name}, a ${f.p.label} little blob " +
-            "(${f.p.blurb}; ${f.bio}), to its friend $blobName, the blob who lives on my Echo Show. " +
-            (if (others.isNotEmpty()) "Its other friends are ${others.joinToString { it.name }}. " else "") +
-            (if (recent.isNotEmpty()) "Things that happened lately: ${recent.joinToString("; ")}. " else "") +
-            (lastReply?.let { "$blobName's last letter to ${f.name} said: \"$it\" so answer it. " } ?: "") +
-            "Write the letter in Japanese. Start with \"$blobName へ、\" and sign it from ${f.name}. Reply with only the letter: no commands, and don't change anything on any device."
-
-    fun replyPrompt(blobName: String, f: Friend, letter: String): String =
-        "You are $blobName, the little blob that lives on my Echo Show (your on-screen face). Your friend ${f.name} " +
-            "(a ${f.p.label} blob; ${f.bio}) sent you this letter:\n\"$letter\"\n" +
-            "Write a short, warm reply in Japanese (3 to 4 sentences, cute, in your own voice) answering what it said. " +
-            "Start with \"${f.name} へ、\" and sign it from $blobName. Reply with only the letter: no commands, and don't change anything on any device."
-
-    fun blobNamePrompt(friends: List<Friend>): String =
-        "The little animated blob on my Echo Show (your on-screen face, the one with the room and the friends" +
-            (if (friends.isNotEmpty()) " ${friends.joinToString { it.name }}" else "") +
-            ") needs a name of its own. Pick a short, cute one-word name that's different from its friends' names and from your own. " +
-            "Reply in exactly this format and nothing else (no commands, don't change any device):\nNAME: the name"
-
-    fun parseBlobName(reply: String): String? =
-        Regex("""(?im)^\W*name\W*:\s*(.+)$""").find(reply)?.groupValues?.get(1)?.trim()?.trim('*', '"', ' ', '.', '!')
-            ?.split(Regex("\\s+"))?.firstOrNull()?.takeIf { it.length in 2..16 }?.replaceFirstChar { it.uppercase() }
 
     /** A birthday for a new friend: any day of the year ("MM-dd"). */
     fun randomBirthday(rnd: java.util.Random): String {
@@ -305,24 +281,6 @@ object FriendsBrain {
         else -> Where.HOME
     }
 
-    fun storyPrompt(blobName: String, friends: List<Friend>, past: List<String>): String =
-        "Start a little story that will play out over 4 or 5 days for $blobName (the blob on my Echo Show) and its friends " +
-            friends.joinToString { "${it.name} (${it.p.label}: ${it.bio})" } + ". Something small and cute with a goal, e.g. a climb, a show, " +
-            "a lost thing, a building project, a surprise. " + (if (past.isNotEmpty()) "Earlier stories (don't repeat): ${past.joinToString()}. " else "") +
-            "Write the TITLE and chapter lines in Japanese. Pick 1 to 3 of the friends as the cast. One chapter a day; each chapter is ONE short line (under 60 characters) said by a cast member " +
-            "(or by $blobName), moving the story on; the last chapter wraps it up happily. Reply in exactly this format and nothing else " +
-            "(no commands, don't change any device):\nTITLE: the title\nCAST: names, comma separated\nCHAPTER: who | the line\n(4 or 5 CHAPTER lines)"
-
-    fun parseStory(reply: String, date: String): Storyline? {
-        val title = Regex("""(?im)^\W*title\W*:\s*(.+)$""").find(reply)?.groupValues?.get(1)?.trim()?.trim('*', '"') ?: return null
-        val cast = Regex("""(?im)^\W*cast\W*:\s*(.+)$""").find(reply)?.groupValues?.get(1)?.split(",")?.map { it.trim().trim('*') }
-            ?.filter { it.isNotEmpty() }.orEmpty()
-        val beats = Regex("""(?im)^\W*chapter(?:\s*\d)?\W*:\s*(.+)$""").findAll(reply).mapNotNull { m ->
-            val parts = m.groupValues[1].split("|", limit = 2).map { it.trim().trim('*', '"') }
-            if (parts.size == 2 && parts[1].isNotEmpty()) StoryBeat(parts[0], parts[1].take(120)) else null
-        }.take(6).toList()
-        return if (beats.size >= 3 && cast.isNotEmpty()) Storyline(title.take(60), cast.take(3), beats, 0, date) else null
-    }
     /** Why a friend might turn up sad (Puff cheers it up). */
     fun sadReason(f: Friend, rnd: java.util.Random): String = when (f.p) {
         Personality.SHY -> listOf("お気に入りの小石をなくした… 🥺", "リボンを笑われた… 😢")
@@ -374,56 +332,7 @@ object FriendsBrain {
         Personality.TINY -> Club.GARDEN
     }
 
-    /** Room items a treasure can hide behind, with their spot (x from the blob's centre, height above the floor, in room units). */
-    val HIDING_SPOTS = mapOf(
-        Decor.PLANT to (-118f to 22f), Decor.LAMP to (120f to 60f), Decor.BOOKSHELF to (-143f to 45f), Decor.RUG to (0f to 2f),
-        Decor.WINDOW to (-98f to 182f), Decor.RECORD_PLAYER to (-83f to 10f), Decor.CUSHION to (-130f to 4f),
-        Decor.LAVA_LAMP to (78f to 20f), Decor.UMBRELLA_STAND to (96f to 20f), Decor.RARE_PLANT to (-142f to 25f),
-        Decor.TEAPOT to (-143f to 88f), Decor.WALL_CLOCK to (30f to 232f),
-    )
-
-    fun riddlePrompt(item: String, hider: String): String =
-        "$hider (a little blob) hid a treasure in the room of my Echo Show's blob, behind or under its $item. " +
-            "Write a short, cute riddle in Japanese (one or two lines, under 60 characters) whose answer is the $item, without saying the word. " +
-            "Reply with only the riddle: no commands, and don't change anything on any device."
-
-    fun askPrompt(blobName: String, facts: List<String>): String =
-        "The owner just asked $blobName (the little blob on my Echo Show, your on-screen face) how it's doing. Answer in Japanese, in $blobName's own voice: " +
-            "2 or 3 short, warm sentences, first person, based on these real things:\n" + facts.joinToString("\n") { "- $it" } +
-            "\nReply with only the answer: no commands, and don't change anything on any device."
-
     const val PENPAL_ID = "penpal"
-
-    fun penpalPrompt(blobName: String): String =
-        "Invent a pen pal for $blobName (the little blob on my Echo Show): another little blob who lives somewhere far away and very " +
-            "different (a real place, e.g. a snowy village in Iceland, a rainforest in Brazil, a lighthouse in Japan). " +
-            "Write PLACE and BIO in Japanese. Reply in exactly this format and nothing else (no commands, don't change any device):\nNAME: one word\nPLACE: where it lives\nBIO: two sentences about it"
-
-    fun parsePenpal(reply: String): PenPal? {
-        fun f(k: String) = Regex("""(?im)^\W*$k\W*:\s*(.+)$""").find(reply)?.groupValues?.get(1)?.trim()?.trim('*', '"')?.trim()
-        val name = f("name")?.split(Regex("\\s+"))?.firstOrNull()?.trim('.', ',', '!')?.takeIf { it.length in 2..16 } ?: return null
-        val place = f("place")?.takeIf { it.isNotBlank() } ?: return null
-        return PenPal(name.replaceFirstChar { it.uppercase() }, place.take(60), f("bio").orEmpty().take(300))
-    }
-
-    fun penpalLetterPrompt(p: PenPal, blobName: String, lastReply: String?, birthday: Boolean = false): String =
-        (if (birthday) "It's $blobName's birthday, and ${p.name} is posting it a parcel with a little present from ${p.place}: say what's in it. " else "") +
-        "Write a short letter (3 to 5 sentences, cute) from ${p.name}, a little blob who lives in ${p.place} (${p.bio}), to its pen pal " +
-            "$blobName, the blob on my Echo Show. Describe a little moment from its life there (the season, the food, the weather, what it did). " +
-            (lastReply?.let { "$blobName's last letter said: \"$it\" so answer it. " } ?: "") +
-            "Write the letter in Japanese. Start with \"$blobName へ、\" and sign it from ${p.name}. Reply with only the letter: no commands, and don't change anything on any device."
-
-    fun bookPrompt(reader: String, others: List<String>): String =
-        "$reader (a little blob) just read a tiny book. Invent a cute book title a blob would read (" +
-            (if (others.isNotEmpty()) "not one of: ${others.joinToString()}; " else "") +
-            "e.g. \"The Puddle Who Wanted to Be a Lake\") and a one-line review in $reader's voice, both in Japanese. Reply in exactly this format " +
-            "and nothing else (no commands, don't change any device):\nTITLE: the title\nREVIEW: one line"
-
-    fun parseBook(reply: String, reader: String, date: String): Book? {
-        fun f(k: String) = Regex("""(?im)^\W*$k\W*:\s*(.+)$""").find(reply)?.groupValues?.get(1)?.trim()?.trim('*', '"')?.trim()
-        val title = f("title")?.takeIf { it.isNotBlank() } ?: return null
-        return Book(title.take(70), f("review").orEmpty().take(160), reader, date)
-    }
 
     /** The sticker book: id, emoji, title, and who earns it ("puff" or "you"). */
     data class Sticker(val id: String, val emoji: String, val title: String, val who: String)
@@ -466,11 +375,6 @@ object FriendsBrain {
 
     // -- Letters to Rusty, anniversaries, the pet show, cards, the weather calendar ---------------
 
-    fun letterToRustyPrompt(blobName: String, facts: List<String>): String =
-        "Write a short, warm letter in Japanese (4 to 6 sentences) from $blobName, the little blob on my Echo Show, to me (the owner) about its week. " +
-            "Things that happened this week: ${facts.joinToString("; ")}. Start with \"あなたへ、\" and sign it from $blobName. " +
-            "Reply with only the letter: no commands, and don't change anything on any device."
-
     /** Today's friendship milestone with someone met at [metMs], if any ("1 month", "6 months", "1 year"…). */
     fun anniversary(metMs: Long, today: java.time.LocalDate): String? {
         if (metMs <= 0) return null
@@ -487,10 +391,6 @@ object FriendsBrain {
     }
 
     val PET_SHOW_CATEGORIES = listOf("Shiniest shell", "Fastest snail", "Fluffiest", "Best trick", "Sleepiest", "Best dressed", "Most splashy")
-
-    fun cardPrompt(holiday: String, blobName: String, friends: List<String>): String =
-        "$blobName and its friends ${friends.joinToString()} (little blobs on my Echo Show) made me (the owner) a card for $holiday. " +
-            "Write what's inside it in Japanese: 2 or 3 short, sweet sentences. Reply with only the card's message: no commands, and don't change any device."
 
     /** A doodle for the day's weather. */
     fun weatherDoodle(summary: String?, tempF: Int?): String {
@@ -526,17 +426,6 @@ object FriendsBrain {
         Personality.SPARKLY -> "✨" to "ラメの瓶"
         Personality.TINY -> "🎩" to "とってもとっても小さな帽子"
     }
-    fun constellationPrompt(by: String, blobName: String, taken: List<String>): String =
-        "$blobName and $by (little blobs) are stargazing and make up a new constellation. Write NAME and SHAPE in Japanese. " +
-            (if (taken.isNotEmpty()) "Not one of: ${taken.joinToString()}. " else "") +
-            "Reply in exactly this format and nothing else (no commands, don't change any device):\nNAME: a cute name\nSHAPE: what it looks like, one short line"
-
-    fun parseConstellation(reply: String, by: String, date: String): Constellation? {
-        fun f(k: String) = Regex("""(?im)^\W*$k\W*:\s*(.+)$""").find(reply)?.groupValues?.get(1)?.trim()?.trim('*', '"')?.trim()
-        val name = f("name")?.takeIf { it.isNotBlank() } ?: return null
-        return Constellation(name.take(40), f("shape").orEmpty().take(120), by, date)
-    }
-
     /** The moon's age in days (0 = new, ~14.8 = full) on [date], and a word and emoji for it. */
     fun moonAge(date: java.time.LocalDate): Double {
         val ref = java.time.LocalDate.of(2000, 1, 6) // a new moon
@@ -626,20 +515,6 @@ object FriendsBrain {
     /** Colours friends get (one each, in turn). */
     val COLORS = listOf(0xFFFF9EC7, 0xFF7FE0A8, 0xFFFFC266, 0xFF9AB8FF, 0xFFFF8A65, 0xFFC79BFF)
 
-    fun namePrompt(f: Friend, others: List<Friend>): String = buildString {
-        append("The little blob on my Echo Show has a new friend who visits it: another blob, ")
-        append("${f.p.label} (${f.p.blurb}), coloured ${colorName(f.color)}. ")
-        if (others.isNotEmpty()) append("Its other friends are already called ${others.joinToString { it.name }}, so pick something different. ")
-        append("Give it a short, cute name (one word) and a two-sentence bio in Japanese about who it is and what it likes. ")
-        append("Reply in exactly this format and nothing else (no commands, don't change any device):\nNAME: the name\nBIO: the bio")
-    }
-
-    fun parseName(reply: String): Pair<String, String>? {
-        fun field(k: String) = Regex("""(?im)^\W*$k\W*:\s*(.+)$""").find(reply)?.groupValues?.get(1)?.trim()?.trim('*', '"', ' ')
-        val name = field("name")?.split(Regex("\\s+"))?.firstOrNull()?.trim('.', ',', '!')?.takeIf { it.length in 2..16 } ?: return null
-        val bio = field("bio")?.takeIf { it.isNotEmpty() } ?: return null
-        return name.replaceFirstChar { it.uppercase() } to bio.take(300)
-    }
     fun colorName(c: Long) = when (c) {
         0xFFFF9EC7 -> "pink"
         0xFF7FE0A8 -> "mint green"
@@ -649,14 +524,6 @@ object FriendsBrain {
         0xFFC79BFF -> "lavender"
         else -> "pastel"
     }
-
-    fun friendDiaryPrompt(f: Friend, did: List<String>, blobName: String = "the blob", alsoToday: List<String> = emptyList()): String =
-        "Write a short diary entry (2 to 4 sentences, first person, cute and in character) for ${f.name}, a ${f.p.label} " +
-            "little blob (${f.p.blurb}; ${f.bio}) who visited its friend $blobName on my Echo Show today. Write the diary in Japanese. " +
-            "Today they did: ${did.joinToString { activityLabel(it) }}. " +
-            (f.memories.lastOrNull()?.let { "Something memorable: $it. " } ?: "") +
-            (if (alsoToday.isNotEmpty()) "Also today: ${alsoToday.joinToString("; ")}. " else "") +
-            "Reply with only the diary text: no title, no commands, and don't change anything on any device."
 
     /** A tic-tac-toe game played out: the moves in order (cell 0..8, X first) and the winner ('X', 'O' or null for a draw). */
     fun ticTacToe(rnd: java.util.Random): Pair<List<Int>, Char?> {

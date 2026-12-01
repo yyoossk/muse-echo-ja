@@ -114,7 +114,6 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     var quietEndWknd by remember { mutableStateOf(prefs.quietEndWeekend) }
     var quietDimOn by remember { mutableStateOf(prefs.quietDim) }
     var quietMessage by remember { mutableStateOf<String?>(null) }
-    var brief by remember { mutableStateOf(prefs.morningBrief) }
     var wakeSens by remember { mutableStateOf(actions.wakeSensitivity()) }
     var frameDelay by remember { mutableStateOf(actions.frameDelayMin()) }
     var nightOff by remember { mutableStateOf(prefs.nightOffMin) }
@@ -864,11 +863,6 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         gadgetAlerts = it
                         prefs.showGadgetAlerts = it
                     }
-
-                    ToggleRow("朝のブリーフィング", "おやすみ時間が終わって最初の \"${actions.wakePhrase()}\" で、天気・今日の予定・サーバー状態を伝えます（太陽アイコンのタップでも）", brief) {
-                        brief = it
-                        prefs.morningBrief = it
-                    }
                 }
 
                 Section("weatherloc", "天気の場所") {
@@ -1300,16 +1294,8 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     }
                     if (currentName.isBlank()) Body("空のままだと、${GadgetState.museName.value} がそのうち名前を決めます。", Palette.muted)
                     var roomSense by remember { mutableStateOf(prefs.roomSense) }
-                    var diaryOn by remember { mutableStateOf(prefs.diary) }
-                    var thingOn by remember { mutableStateOf(prefs.dailyThing) }
                     ToggleRow("部屋の明るさ感知", "夜に電気が消えると Echo が眠ります。朝に電気がつくと ${GadgetState.blobCalled()} が起きます。", roomSense) {
                         roomSense = it; prefs.roomSense = it
-                    }
-                    ToggleRow("${GadgetState.BlobCalled()}の日記", "毎晩 ${GadgetState.museName.value} が ${GadgetState.blobCalled()} の一日を書きます", diaryOn) {
-                        diaryOn = it; prefs.diary = it; GadgetState.setDiaryOn(it)
-                    }
-                    ToggleRow("今日のひとこと", "毎朝、小さな看板に言葉・豆知識・歴史のひとつ", thingOn) {
-                        thingOn = it; prefs.dailyThing = it; if (!it) GadgetState.setDailyThing(null)
                     }
                     var roomOn by remember { mutableStateOf(prefs.blobRoom) }
                     var friendOn by remember { mutableStateOf(prefs.blobFriend) }

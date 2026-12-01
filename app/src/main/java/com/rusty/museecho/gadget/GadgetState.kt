@@ -604,29 +604,6 @@ object GadgetState {
         _desktopWallpaper.value = f?.takeIf { it.isFile }?.let { it to it.lastModified() }
     }
 
-    /** The blob's diary (newest last). */
-    private val _diary = MutableStateFlow<List<DiaryEntry>>(emptyList())
-    val diary: StateFlow<List<DiaryEntry>> = _diary.asStateFlow()
-
-    fun setDiary(list: List<DiaryEntry>) {
-        _diary.value = list
-    }
-
-    private val _diaryOn = MutableStateFlow(true)
-    val diaryOn: StateFlow<Boolean> = _diaryOn.asStateFlow()
-
-    fun setDiaryOn(on: Boolean) {
-        _diaryOn.value = on
-    }
-
-    /** Today's thing of the day (null: none yet, or switched off). */
-    private val _dailyThing = MutableStateFlow<DailyThing?>(null)
-    val dailyThing: StateFlow<DailyThing?> = _dailyThing.asStateFlow()
-
-    fun setDailyThing(t: DailyThing?) {
-        _dailyThing.value = t
-    }
-
     /** What's in the blob's room so far (Decor names). Empty: room switched off or nothing yet. */
     private val _room = MutableStateFlow<Set<String>>(emptySet())
     val room: StateFlow<Set<String>> = _room.asStateFlow()
@@ -853,14 +830,6 @@ object GadgetState {
         _visitorPrompt.value = name
     }
 
-    /** This week on the Latitude, as Pixel wrote it (text, when). */
-    private val _weekRecap = MutableStateFlow<Pair<String, Long>?>(null)
-    val weekRecap: StateFlow<Pair<String, Long>?> = _weekRecap.asStateFlow()
-
-    fun setWeekRecap(r: Pair<String, Long>?) {
-        _weekRecap.value = r
-    }
-
     /** Warm evening tint over the screen, 0 (off) to 1 (full). */
     private val _warmth = MutableStateFlow(0f)
     val warmth: StateFlow<Float> = _warmth.asStateFlow()
@@ -1046,19 +1015,8 @@ object GadgetState {
         _log.value = emptyList()
     }
 
-    // -- Fun things: the mail truck, trivia night ----------------------
+    // -- Fun things: the mail truck ------------------------------------
 
     /** When the mail truck last pulled up with a letter from Rusty (it drives across for a few seconds). */
     @Volatile var mailTruckAt = 0L
-
-    /** Trivia night: Pixel's questions and how it's going (null: not playing). */
-    data class TriviaQ(val q: String, val options: List<String>, val answer: Int)
-    data class TriviaGame(val theme: String, val questions: List<TriviaQ> = emptyList(), val at: Int = 0, val score: Int = 0,
-        /** The option tapped for the current question (shown for a moment before the next), or -1. */
-        val picked: Int = -1, val loading: Boolean = true, val failed: Boolean = false, val lastTouchMs: Long = System.currentTimeMillis()) {
-        val done get() = !loading && questions.isNotEmpty() && at >= questions.size
-    }
-    private val _trivia = MutableStateFlow<TriviaGame?>(null)
-    val trivia: StateFlow<TriviaGame?> = _trivia.asStateFlow()
-    fun setTrivia(g: TriviaGame?) { _trivia.value = g }
 }

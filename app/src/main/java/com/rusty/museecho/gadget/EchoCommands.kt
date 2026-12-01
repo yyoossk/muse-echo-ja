@@ -143,16 +143,9 @@ class EchoCommands(
                 "who they're closest to among the others, and recent letters.")
         spec("blob.world",
             "What's going on in the blob's world right now (check this before answering questions about it): letters " +
-                "Rusty posted that are on their way, today's outfit and the closet, trivia streaks and recent scores, and recent fortunes.")
+                "Rusty posted that are on their way, today's outfit and the closet, and recent fortunes.")
         spec("blob.fortune", "Crack open a fortune cookie on the Echo Show: the blob holds it up and reads the fortune " +
             "(for \"fortune\", \"give me a fortune cookie\"). Returns the fortune.")
-        spec("trivia.start", "Start trivia night on the Echo Show: you're asked (in the background) for 5 questions, which " +
-            "Rusty answers by tapping; the blob cheers or groans at each.",
-            optional = mapOf("theme" to param("string", "A theme (\"animals\", \"space\", \"90s music\"...). Default: anything.")))
-        spec("blob.letter",
-            "Have one of the blob's friends send it a letter now (you'll be asked to write it, in the friend's voice). " +
-                "The blob holds it up and reads it out; it's kept in the Blob page's mailbox.",
-            optional = mapOf("name" to param("string", "Which friend. Default: the closest one.")))
         spec("blob.feelings",
             "Tell the blob (Puff) how Rusty is doing, so it responds: when Rusty mentions a rough day, Puff holds a little heart " +
                 "and a friend comes over to cheer him up; good news gets confetti; a big day coming up (a test, an event) gets " +
@@ -218,14 +211,6 @@ class EchoCommands(
                         }))
                     })
                 }
-                "blob.letter" -> {
-                    val fl = GadgetService.instance?.life?.friends ?: return@withTimeout commandError("not ready yet")
-                    val f = fl.friendByName(params.string("name")) ?: fl.store.data.friends.filter { it.name.isNotBlank() }.maxByOrNull { it.closeness }
-                        ?: return@withTimeout commandError("no named friends yet")
-                    // Written in the background (it asks you), so this returns straight away.
-                    GadgetService.instance?.scopeLaunch { fl.writeLetter(f) }
-                    commandOk(buildJsonObject { put("status", "${f.shownName} is writing a letter") })
-                }
                 "blob.world" -> {
                     val d = GadgetState.friends.value
                     val today = java.time.LocalDate.now().toString()
@@ -233,21 +218,12 @@ class EchoCommands(
                         put("letters_from_rusty_in_the_post", d.mail.count { !it.delivered })
                         put("outfit_today", d.outfit.takeIf { it.startsWith(today) }?.substringAfter('|')?.let { FunLife.costumeLabel(it) } ?: "none")
                         put("closet", kotlinx.serialization.json.JsonArray(d.wardrobe.map { kotlinx.serialization.json.JsonPrimitive(FunLife.costumeLabel(it)) }))
-                        put("trivia", buildJsonObject {
-                            put("games", d.trivia.played); put("best_score", d.trivia.bestScore)
-                            put("streak", d.trivia.streak); put("best_streak", d.trivia.bestStreak)
-                            put("recent", kotlinx.serialization.json.JsonArray(d.trivia.rounds.takeLast(5).map { kotlinx.serialization.json.JsonPrimitive("${it.date} ${it.theme}: ${it.score}/5") }))
-                        })
                         put("recent_fortunes", kotlinx.serialization.json.JsonArray(d.fortunes.takeLast(5).map { kotlinx.serialization.json.JsonPrimitive(it.text) }))
                     })
                 }
                 "blob.fortune" -> {
                     val text = GadgetService.instance?.life?.fun_?.fortune() ?: return@withTimeout commandError("not ready yet")
                     commandOk(buildJsonObject { put("fortune", text) })
-                }
-                "trivia.start" -> {
-                    val r = GadgetService.instance?.life?.fun_?.startTrivia(params.string("theme").orEmpty()) ?: return@withTimeout commandError("not ready yet")
-                    commandOk(buildJsonObject { put("status", r) })
                 }
                 "blob.feelings" -> {
                     val fl = GadgetService.instance?.life?.friends ?: return@withTimeout commandError("not ready yet")

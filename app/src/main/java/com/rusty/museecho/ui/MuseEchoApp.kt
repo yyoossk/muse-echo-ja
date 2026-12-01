@@ -152,7 +152,6 @@ interface UiActions {
     fun showImage(bitmap: android.graphics.Bitmap)
     fun refreshQuiet()
     fun setMicOff(off: Boolean)
-    fun morningBrief()
     /** Read today's schedule aloud from the on-device agenda (works offline). */
     fun speakTodaySchedule()
     fun findPhone()
@@ -357,8 +356,6 @@ fun MuseEchoApp(actions: UiActions) {
                     is Screen.Reader -> ReaderScreen(s, actions)
                 }
             }
-            // Trivia night, over whatever's showing.
-            TriviaOverlay()
             // The status chips stop short of the icons on the right (their width varies), and the laptop
             // chip shrinks with an ellipsis rather than running into them.
             var iconsWidth by remember { mutableStateOf(0) }
@@ -375,9 +372,6 @@ fun MuseEchoApp(actions: UiActions) {
                 IconButton(onClick = { actions.setMicOff(!micOff) }) {
                     Icon(if (micOff) Icons.Filled.MicOff else Icons.Filled.Mic, if (micOff) "マイクをオンにする" else "マイクをオフにする",
                         tint = if (micOff) Palette.coral else Palette.muted)
-                }
-                IconButton(onClick = actions::morningBrief) {
-                    Icon(Icons.Filled.WbSunny, "朝のブリーフィング", tint = Palette.muted)
                 }
                 // Guest Wi-Fi: a QR code visitors can scan to join.
                 val guestWifi by GadgetState.guestWifi.collectAsState()
@@ -498,7 +492,6 @@ private fun IdleFace(actions: UiActions) {
     var blobHalf by remember { mutableStateOf(0f) }
     val quickShowing = quickActionsShowing(actions)
     val chipsShowing by GadgetState.blobCards.collectAsState()
-    val thingNow by GadgetState.dailyThing.collectAsState()
     Box(Modifier.fillMaxSize()) {
     // Its room, behind it here as well as on the Blob page.
     BlobRoom(blobCenter, blobHalf, Modifier.fillMaxSize())
@@ -630,7 +623,6 @@ private fun IdleFace(actions: UiActions) {
             }
             Spacer(Modifier.height(10.dp))
             // The how-to line fills the space only when there are no chips there.
-            val hasThing = thingNow?.date == java.time.LocalDate.now().toString()
             val internetUp by GadgetState.internet.collectAsState()
             // Brief reconnects don't count: only after 20 seconds without Pixel.
             var linkDownLong by remember { mutableStateOf(false) }
@@ -642,7 +634,7 @@ private fun IdleFace(actions: UiActions) {
                 else -> null
             }
             if (trouble != null) TroubleCard(trouble, name)
-            else if (chipsShowing.isEmpty() && !hasThing || link != Link.CONNECTED) Text(
+            else if (chipsShowing.isEmpty() || link != Link.CONNECTED) Text(
                 when {
                     link != Link.CONNECTED -> "$name に接続中…"
                     micOff -> "マイクはオフです"
@@ -656,7 +648,6 @@ private fun IdleFace(actions: UiActions) {
     }
     // Visiting friends show up here too.
     FriendLayer(blobCenter, blobHalf, actions)
-    TreasureTapLayer(blobCenter, blobHalf)
     BookshelfTapTarget(blobCenter, blobHalf)
     WindowTapTarget(blobCenter, blobHalf)
     SouvenirBadge(blobCenter, blobHalf)
@@ -1064,16 +1055,6 @@ private fun HomelabPage(actions: UiActions) {
                 Text("  $label", color = Palette.muted, fontSize = 15.sp)
             }
             if (failed && h == null) Text("Latitude に届きません", color = Palette.coral, fontSize = 15.sp)
-            // Pixel's weekly report (Sunday evenings).
-            val recap by GadgetState.weekRecap.collectAsState()
-            recap?.let { (text, at) ->
-                Spacer(Modifier.weight(1f))
-                val day = java.text.SimpleDateFormat("M月d日", Locale.JAPANESE).format(Date(at))
-                Text("📰 今週（$day）", color = Palette.ink, fontSize = 14.sp,
-                    modifier = Modifier.glass(RoundedCornerShape(50))
-                        .clickable { GadgetState.show(Screen.Text("📰 今週のまとめ", text)) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp))
-            }
         }
         val h = lab
         if (h == null) {
@@ -1924,12 +1905,8 @@ private fun BlobCards() {
     val reply by GadgetState.reply.collectAsState()
     val talk by GadgetState.talk.collectAsState()
     val captions = heard.isNotEmpty() || reply.isNotEmpty() || talk != Talk.IDLE
-    val thing by GadgetState.dailyThing.collectAsState()
-    val hasThing = thing?.date == java.time.LocalDate.now().toString()
-    val friendsData by GadgetState.friends.collectAsState()
-    val hunt = friendsData.treasure?.let { !it.found && it.date == java.time.LocalDate.now().toString() } == true
     AnimatedVisibility(
-        (cards.isNotEmpty() || hasThing || hunt) && !captions,
+        cards.isNotEmpty() && !captions,
         enter = fadeIn(tween(300)) + androidx.compose.animation.expandVertically(tween(300)),
         exit = fadeOut(tween(200)) + androidx.compose.animation.shrinkVertically(tween(250)),
     ) {
@@ -1938,9 +1915,6 @@ private fun BlobCards() {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Today's word / fact rides along with the chips rather than taking a line of its own.
-            DailyThingSign()
-            TreasureSign()
             cards.forEach { (text, color) ->
                 androidx.compose.runtime.key(text) {
                     Text(text, color = Palette.night, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,

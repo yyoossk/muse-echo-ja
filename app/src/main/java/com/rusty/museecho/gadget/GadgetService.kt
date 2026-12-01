@@ -104,13 +104,9 @@ class GadgetService : Service() {
     lateinit var hub: com.rusty.museecho.integrations.Hub
         private set
 
-    /** Set when quiet hours end; the next "hey muse" gets the morning brief. */
-    @Volatile
-    private var briefPending = false
     private val startedAt = System.currentTimeMillis()
     private var disconnectedSince = 0L
     private lateinit var wakeWord: WakeWord
-    private lateinit var diary: Diary
     lateinit var life: BlobLife
     private var chime: android.media.Ringtone? = null
 
@@ -192,17 +188,10 @@ class GadgetService : Service() {
         quickSets = com.rusty.museecho.integrations.QuickActionTimes(java.io.File(filesDir, "quick_action_sets.json"))
         routines = com.rusty.museecho.integrations.Routines(java.io.File(filesDir, "routines.json"))
         DayLog.init(java.io.File(filesDir, "daylog.json"))
-        diary = Diary(java.io.File(filesDir, "diary.json"))
-        GadgetState.setDiary(diary.load())
-        GadgetState.setDiaryOn(Prefs(this).diary)
         GadgetState.setPages(Prefs(this).pageOrder, Prefs(this).pagesHidden)
         GadgetState.setBlobName(Prefs(this).blobName)
         GadgetState.setStillUntil(Prefs(this).stillUntil)
         GadgetState.setRoomTheme(getSharedPreferences("museecho", MODE_PRIVATE).getString("room_theme", "") ?: "")
-        Prefs(this).dailyThingJson?.let { j ->
-            runCatching { kotlinx.serialization.json.Json.decodeFromString(DailyThing.serializer(), j) }.getOrNull()
-                ?.takeIf { Prefs(this).dailyThing }?.let(GadgetState::setDailyThing)
-        }
         Prefs(this).desktopColorsJson?.let { j ->
             runCatching {
                 (kotlinx.serialization.json.Json.parseToJsonElement(j) as kotlinx.serialization.json.JsonObject)
@@ -244,11 +233,8 @@ class GadgetService : Service() {
         scope.launch { runRoutines() }
         scope.launch { wellnessNudges() }
         scope.launch { watchPresence() }
-        scope.launch { writeDiary() }
-        scope.launch { fetchDailyThing() }
-        scope.launch { fillAgenda() }
         scope.launch { watchDesktop() }
-        life = BlobLife(this, scope, hub, ::isQuietNow, ::quietAsk, { diary.load().size }, { frame.photos().size }).also { it.start() }
+        life = BlobLife(this, scope, hub, ::isQuietNow, { frame.photos().size }).also { it.start() }
         scope.launch { postJournal() }
         chores = Chores(this, scope, hub, timers, frame, agenda, laptop, ::applySettings,
             say = { text -> if (Prefs(this).speakReplies) speaker.speak(text) },
@@ -259,7 +245,6 @@ class GadgetService : Service() {
             it.quickActionsNow = { quickActions.value.value }
             it.quickSetsNow = { quickSets.value.value }
             it.routinesNow = { routines.value.value.items }
-            it.askNow = ::askNow
             it.start()
         }
         // The blob's little sounds: its reactions, and taps from the screen.
@@ -440,7 +425,6 @@ class GadgetService : Service() {
             if (quiet != GadgetState.quiet.value) {
                 GadgetState.setQuiet(quiet)
                 GadgetState.log(if (quiet) "おやすみ時間を開始しました" else "おやすみ時間を終了しました")
-                if (!quiet) briefPending = true
                 applyWakeWord()
             } else if (prefs.wakeWordEnabled && !quiet && !wakeWord.listening && micAllowed() &&
                 !WakePause.isActive(prefs.wakePauseUntil, System.currentTimeMillis()) &&
@@ -642,11 +626,6 @@ class GadgetService : Service() {
         GadgetState.react(if (listening == true) Reaction.HOP else Reaction.SHAKE)
         GadgetState.say(said, 20)
         return said
-    }
-
-    /** Ask Muse for the morning brief, as a turn on the Echo. */
-    fun morningBrief() {
-        talk(BRIEF_PROMPT, null, label = "Morning brief")
     }
 
     /**
@@ -1008,8 +987,6 @@ class GadgetService : Service() {
     fun talk(text: String?, wav: ByteArray?, label: String? = null) {
         GadgetState.noteAction("音声で質問")
         turnJob?.cancel()
-        // Background asks (diary, thing of the day) give way to anything real.
-        quietJob?.cancel()
         if (label == null) {
             DayLog.talked()
             GadgetState.lastHuman = System.currentTimeMillis()
@@ -1030,7 +1007,6 @@ class GadgetService : Service() {
             GadgetState.setReply("")
             GadgetState.setReplyImages(emptyList())
             GadgetState.setTurnActive(true)
-            val turnStart = System.currentTimeMillis()
             try {
                 var heardText = if (label != null) label else text.orEmpty()
                 val reply = chat.turn(text, wav) { heard, partial ->
@@ -1043,7 +1019,6 @@ class GadgetService : Service() {
                 }
                 if (reply != null) {
                     history.add(com.rusty.museecho.integrations.Exchange(System.currentTimeMillis(), heardText, reply.text, label))
-                    if (label == null && changesCalendar(heardText)) refreshAgendaAfter(turnStart)
                     deliver(reply, source = label, wakeScreen = false)
                 } else {
                     GadgetState.setTalk(Talk.REPLIED)
@@ -1064,23 +1039,6 @@ class GadgetService : Service() {
                 GadgetState.setTurnActive(false)
             }
         }
-    }
-
-    /** "Put the dentist on Tuesday at 3", "move my meeting to Friday", "cancel practice on my calendar"... */
-    private fun changesCalendar(heard: String): Boolean {
-        val l = heard.lowercase()
-        val verb = Regex("\\b(add|put|schedule|book|move|cancel|delete|remove|change|reschedule)\\b").containsMatchIn(l)
-        val day = Regex("\\b(calendar|today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|" +
-            "january|february|march|april|may|june|july|august|september|october|november|december)\\b").containsMatchIn(l)
-        return verb && day && ("calendar" in l || Regex("\\b(add|put|schedule|book)\\b.*\\b(on|at|for)\\b").containsMatchIn(l))
-    }
-
-    /** After a calendar change by voice, the agenda page catches up (unless Pixel already updated it). */
-    private fun refreshAgendaAfter(since: Long) = scope.launch {
-        delay(25_000)
-        if (agenda.value.value.updatedMs >= since) return@launch
-        GadgetState.log("音声でカレンダーが変わりました。予定を更新します")
-        quietAskImpl(AGENDA_PROMPT, waitForCalm = false)
     }
 
     /**
@@ -1111,7 +1069,6 @@ class GadgetService : Service() {
         if (!prefs.speakReplies || quiet || reply.text.isBlank()) return
         val spoken = Markdown.toSpeech(reply.text)
         if (spoken.isBlank()) return
-        if (source == "Morning brief") presentBrief(spoken)
         // Hold the mic for the follow-up rather than letting the wake word take it.
         if (speaker.speakAndWait(spoken) && prefs.followUp && GadgetState.talk.value == Talk.REPLIED &&
             !QuietHours.isQuiet(prefs) && GadgetState.link.value == Link.CONNECTED
@@ -1141,7 +1098,7 @@ class GadgetService : Service() {
         val prefs = Prefs(this)
         val source = when (reply.origin) {
             // Replies to an Echo turn are handled by talk(); anything else tagged for the Echo shows here.
-            ChatFeed.Origin.THIS_DEVICE -> if (turnJob?.isActive == true || quietAsking) return else GadgetState.museName.value
+            ChatFeed.Origin.THIS_DEVICE -> if (turnJob?.isActive == true) return else GadgetState.museName.value
             ChatFeed.Origin.OTHER_GADGET -> if (!prefs.showGadgetAlerts) return else alertLabel(reply.prompt)
             // Guest mode: Muse's own messages (often personal reminders) wait in the history instead.
             ChatFeed.Origin.MUSE_INITIATED -> if (!prefs.showMuseInitiated) return else if (GadgetState.guestMode()) {
@@ -1378,38 +1335,6 @@ class GadgetService : Service() {
         }
     }
 
-    /**
-     * While the morning brief is spoken, the blob holds up a prop for each part
-     * (weather, calendar, reminders, server). Speech progress isn't reported, so
-     * it estimates where the voice is from the time since it started.
-     */
-    private fun presentBrief(spoken: String) = scope.launch {
-        val t = spoken.lowercase()
-        val wet = listOf("rain", "storm", "shower", "drizzle", "flood").any { it in t }
-        val parts = listOf(
-            listOf("weather", "degrees", "°", "rain", "storm", "sunny", "cloud", "forecast") to (if (wet) HeldItem.UMBRELLA else HeldItem.SUN),
-            listOf("calendar", "today you", "on your schedule", "event", "appointment", "meeting") to HeldItem.CALENDAR,
-            listOf("remind", "don't forget", "reminder") to HeldItem.NOTE,
-            listOf("latitude", "server") to HeldItem.SERVER,
-        ).mapNotNull { (words, item) -> words.mapNotNull { w -> t.indexOf(w).takeIf { it >= 0 } }.minOrNull()?.let { it to item } }
-            .sortedBy { it.first }
-        if (parts.isEmpty()) return@launch
-        // Wait for the voice to start.
-        val waitUntil = System.currentTimeMillis() + 20_000
-        while (!GadgetState.speaking.value && System.currentTimeMillis() < waitUntil) delay(100)
-        if (!GadgetState.speaking.value) return@launch
-        val start = System.currentTimeMillis()
-        try {
-            while (GadgetState.speaking.value) {
-                val charsSpoken = (System.currentTimeMillis() - start) / 1000f * BRIEF_CHARS_PER_SECOND
-                GadgetState.setPresenting(parts.lastOrNull { it.first <= charsSpoken + 10 }?.second ?: parts.first().second)
-                delay(200)
-            }
-        } finally {
-            GadgetState.setPresenting(null)
-        }
-    }
-
     /** National Weather Service alerts: shown while active, and new ones announced once (overnight only the dangerous ones). */
     private suspend fun watchAlerts() {
         val prefs0 = Prefs(this)
@@ -1562,8 +1487,6 @@ class GadgetService : Service() {
         bool("warm_evenings")?.let { v -> p.warmEvenings = v; if (!v) GadgetState.setWarmth(0f); done += "warm_evenings" }
         bool("bedtime_hint")?.let { v -> p.bedtimeHint = v; done += "bedtime_hint" }
         bool("room_sense")?.let { v -> p.roomSense = v; done += "room_sense" }
-        bool("diary")?.let { v -> p.diary = v; GadgetState.setDiaryOn(v); done += "diary" }
-        bool("daily_thing")?.let { v -> p.dailyThing = v; if (!v) GadgetState.setDailyThing(null); done += "daily_thing" }
         bool("wellness_water")?.let { v -> p.wellnessWater = v; done += "wellness_water" }
         bool("wellness_stretch")?.let { v -> p.wellnessStretch = v; done += "wellness_stretch" }
         bool("wellness_eyes")?.let { v -> p.wellnessEyes = v; done += "wellness_eyes" }
@@ -1803,10 +1726,7 @@ class GadgetService : Service() {
     /** Run [block] on the service's own scope (outlives a command's timeout). */
     fun scopeLaunch(block: suspend () -> Unit) = scope.launch { block() }
 
-    /** Ask Pixel something in the background right away (no waiting for a calm moment), e.g. trivia questions. */
-    suspend fun askQuietlyNow(prompt: String): String? = quietAskImpl(prompt, waitForCalm = false)
-
-    /** Bring the Echo app to the front (trivia started from the phone). */
+    /** Bring the Echo app to the front (a friend visit started from the phone). */
     fun showApp() = bringToFront(force = true)
 
     fun goodnight() = scope.launch {
@@ -1887,186 +1807,6 @@ class GadgetService : Service() {
         }
     }
 
-    // -- Background asks (diary, thing of the day) ---------------------------------------
-
-    @Volatile
-    private var quietAsking = false
-    private var quietJob: kotlinx.coroutines.Job? = null
-
-    /**
-     * Ask Pixel something without showing or saying anything. Waits for a calm moment (no one
-     * has touched or talked to the Echo for a few minutes) and gives way to anything real:
-     * talking cancels it. Null if there was no answer.
-     */
-    private suspend fun quietAsk(prompt: String): String? = quietAskImpl(prompt, waitForCalm = true)
-
-    private suspend fun quietAskImpl(prompt: String, waitForCalm: Boolean): String? {
-        val calm = kotlinx.coroutines.withTimeoutOrNull(20 * 60_000L) {
-            while (!(GadgetState.link.value == Link.CONNECTED && chat.feedOpen && turnJob?.isActive != true && quietJob?.isActive != true &&
-                    (GadgetState.talk.value == Talk.IDLE || GadgetState.talk.value == Talk.REPLIED) && !GadgetState.speaking.value &&
-                    (!waitForCalm || System.currentTimeMillis() - GadgetState.lastHuman > 3 * 60_000L))
-            ) delay(if (waitForCalm) 15_000 else 2_000)
-            true
-        } ?: return null
-        if (!calm) return null
-        val job = scope.async {
-            quietAsking = true
-            try {
-                chat.turn(prompt, null) { _, _ -> }?.text
-            } finally {
-                // Let a late second part of the reply arrive without popping up as a message.
-                scope.launch { delay(30_000); if (quietJob?.isActive != true) quietAsking = false }
-            }
-        }
-        quietJob = job
-        return try {
-            job.await()?.trim()?.takeIf { it.isNotEmpty() }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            if (!job.isCancelled) throw e
-            GadgetState.log("バックグラウンドの質問を中断しました")
-            null
-        } catch (e: Exception) {
-            GadgetState.log("バックグラウンドの質問に失敗： ${e.message}")
-            null
-        }
-    }
-
-    /** After 9pm, Pixel writes the blob's diary entry for the day (a few tries if it's busy). */
-    private suspend fun writeDiary() {
-        var tries = 0
-        var triedFor = ""
-        while (true) {
-            delay(5 * 60_000L)
-            val now = java.time.LocalDateTime.now()
-            val today = now.toLocalDate().toString()
-            if (!Prefs(this).diary || now.hour < 21 || GadgetState.diary.value.any { it.date == today }) continue
-            if (triedFor != today) { triedFor = today; tries = 0 }
-            if (tries >= 3) continue
-            tries++
-            diaryNow(waitForCalm = true)
-        }
-    }
-
-    /** Write (or rewrite) today's diary entry now. */
-    suspend fun diaryNow(waitForCalm: Boolean): Boolean {
-        val today = java.time.LocalDate.now().toString()
-        val w = GadgetState.weather.value?.let { "${it.summary}, high ${it.highF}° low ${it.lowF}°" }
-        val text = quietAskImpl(DayWriting.diaryPrompt(DayLog.today(), w, GadgetState.blobName.value), waitForCalm) ?: return false
-        if (java.time.LocalDate.now().toString() != today) return false
-        GadgetState.setDiary(diary.add(DiaryEntry(today, text.take(1500), System.currentTimeMillis())))
-        GadgetState.log("日記を書きました")
-        scope.launch { postJournalOnce() }
-        return true
-    }
-
-    /**
-     * Each morning once quiet hours are over, and again at noon and 5 pm: Pixel quietly fills in the
-     * agenda page from the calendars, so it's there without the morning brief and catches events added
-     * during the day.
-     */
-    private suspend fun fillAgenda() {
-        var tries = 0
-        var triedFor = ""
-        delay(90_000)
-        while (true) {
-            val now = java.time.LocalDateTime.now()
-            val slot = AGENDA_HOURS.lastOrNull { now.hour >= it }
-            if (slot != null && !isQuietNow()) {
-                val slotStart = now.toLocalDate().atTime(slot, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                val key = "${now.toLocalDate()} $slot"
-                if (agenda.value.value.updatedMs < slotStart) {
-                    if (triedFor != key) { triedFor = key; tries = 0 }
-                    if (tries < 4) {
-                        tries++
-                        GadgetState.log("今日の予定を埋めています")
-                        quietAskImpl(AGENDA_PROMPT, waitForCalm = false)
-                    }
-                }
-            }
-            delay(10 * 60_000L)
-        }
-    }
-
-    /** Each morning: a word, fact or bit of history for the little sign on the clock page. */
-    private suspend fun fetchDailyThing() {
-        var tries = 0
-        var triedFor = ""
-        delay(60_000)
-        while (true) {
-            val p = Prefs(this)
-            val today = java.time.LocalDate.now().toString()
-            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-            if (!p.dailyThing) GadgetState.setDailyThing(null)
-            else if (GadgetState.dailyThing.value?.date != today && hour >= 6 && !isQuietNow()) {
-                if (triedFor != today) { triedFor = today; tries = 0 }
-                if (tries < 4) {
-                    tries++
-                    thingNow(waitForCalm = true)
-                }
-            }
-            delay(5 * 60_000L)
-        }
-    }
-
-    /** A new thing of the day now (replacing today's). */
-    suspend fun thingNow(waitForCalm: Boolean): Boolean {
-        val today = java.time.LocalDate.now().toString()
-        val t = quietAskImpl(DayWriting.THING_PROMPT, waitForCalm)?.let { DayWriting.parseThing(it, today) } ?: return false
-        val p = Prefs(this)
-        p.dailyThingJson = kotlinx.serialization.json.Json.encodeToString(DailyThing.serializer(), t)
-        val ser = kotlinx.serialization.builtins.ListSerializer(DailyThing.serializer())
-        val past = runCatching { kotlinx.serialization.json.Json.decodeFromString(ser, p.thingHistoryJson ?: "[]") }.getOrDefault(emptyList())
-        p.thingHistoryJson = kotlinx.serialization.json.Json.encodeToString(ser, (past + t).takeLast(30))
-        GadgetState.setDailyThing(t)
-        GadgetState.log("今日のお題： ${t.title}")
-        // Shown off for a few minutes when it arrives.
-        if (!GadgetState.asleep.value) {
-            GadgetState.react(Reaction.HOP)
-            GadgetState.hold(HeldItem.NOTE, "${DayWriting.thingIcon(t.kind)} ${t.title}", 5)
-        }
-        scope.launch { postJournalOnce() }
-        return true
-    }
-
-    /** "How are you, Puff?": Pixel answers in Puff's voice from what's really been going on; Puff says it in its bubble. */
-    fun askPuff() {
-        scope.launch {
-            val name = GadgetState.blobCalled()
-            GadgetState.react(Reaction.LEAN_IN)
-            GadgetState.say("うーん、考え中… 💭", 20)
-            val d = life.friends.store.data
-            val day = DayLog.today()
-            val facts = buildList {
-                GadgetState.weather.value?.let { add("weather: ${it.summary}, ${it.tempF}°F") }
-                addAll(day.events.takeLast(8))
-                if (day.talks > 0) add("the owner talked to it ${day.talks} times today")
-                d.story?.takeIf { !it.done && it.at > 0 }?.let { add("the friends' adventure \"${it.title}\": ${it.chapters[it.at - 1].line}") }
-                d.letters.lastOrNull()?.let { l -> add("latest letter: " + if (l.fromBlob) "it wrote to a friend" else "from ${d.friends.firstOrNull { it.id == l.friendId }?.name ?: "a friend"}") }
-                d.treasure?.takeIf { !it.found }?.let { add("there's a treasure hunt on that nobody has solved yet") }
-                GadgetState.mood.value?.let { add("mood right now: ${it.mood.name.lowercase()}") }
-            }.ifEmpty { listOf("a quiet day at home") }
-            val answer = quietAskImpl(FriendsBrain.askPrompt(name, facts), waitForCalm = false)
-            if (answer == null) {
-                GadgetState.say("元気だよ！ちょっと眠いけど。😊", 8)
-                return@launch
-            }
-            GadgetState.react(Reaction.HOP)
-            for (part in answer.split(Regex("(?<=[.!?。！？])\\s*")).filter { it.isNotBlank() }.take(6)) {
-                GadgetState.say(part, 6)
-                delay(5_500)
-            }
-            DayLog.event("あなたが様子を聞いた", "talk")
-        }
-    }
-
-    /** From the settings page: the diary or a new thing of the day, now. */
-    fun askNow(what: String) {
-        scope.launch {
-            val ok = if (what == "diary") diaryNow(waitForCalm = false) else thingNow(waitForCalm = false)
-            GadgetState.log("ノートPCからの $what の依頼： ${if (ok) "完了" else "応答なし"}")
-        }
-    }
-
     // -- The settings page's journal -------------------------------------------------------
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -2096,14 +1836,9 @@ class GadgetService : Service() {
     suspend fun postJournalOnce() {
         lastJournalMs = System.currentTimeMillis()
         val json = kotlinx.serialization.json.Json
-        val things = Prefs(this).thingHistoryJson ?: "[]"
         hub.postJournal(kotlinx.serialization.json.buildJsonObject {
-            put("diary", json.parseToJsonElement(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(DiaryEntry.serializer()),
-                GadgetState.diary.value.takeLast(30))))
-            put("things", json.parseToJsonElement(things))
             put("day", json.parseToJsonElement(json.encodeToString(DayFacts.serializer(), DayLog.today())))
             put("room", kotlinx.serialization.json.JsonArray(GadgetState.room.value.map { kotlinx.serialization.json.JsonPrimitive(it) }))
-            GadgetState.weekRecap.value?.let { (text, at) -> put("week_recap", text); put("week_recap_ms", at) }
             put("friends", json.parseToJsonElement(json.encodeToString(FriendsData.serializer(), GadgetState.friends.value.copy(today = emptyMap()))))
             put("street", life.friends.streetInfo())
             // The agenda page, with when to leave for events that have an address (for the phone's agenda and alerts).
@@ -2195,14 +1930,14 @@ class GadgetService : Service() {
     private fun onPresence(home: Boolean, prevSince: Double?) {
         if (home) {
             val away = prevSince?.let { System.currentTimeMillis() - (it * 1000).toLong() }
-            DayLog.event("you came home" + (away?.let { " after ${DayWriting.awayFor(it)} out" } ?: ""), "home")
+            DayLog.event("you came home" + (away?.let { " after ${DayLog.awayFor(it)} out" } ?: ""), "home")
             GadgetState.setMood(Mood.NEUTRAL, 0)
             // Short trips (and not knowing how long) don't get the fuss.
             if (away == null || away < 20 * 60_000L) return
-            GadgetState.log("スマホが帰宅しました（外出 ${DayWriting.awayFor(away)}）")
+            GadgetState.log("スマホが帰宅しました（外出 ${DayLog.awayFor(away)}）")
             GadgetState.react(Reaction.HOP)
             GadgetState.setMood(Mood.HAPPY, 120)
-            GadgetState.say("おかえり！🏠 ${DayWriting.awayFor(away)}出かけていました。", 90)
+            GadgetState.say("おかえり！🏠 ${DayLog.awayFor(away)}出かけていました。", 90)
         } else {
             GadgetState.log("スマホが出かけました")
             DayLog.event("you went out", "left")
@@ -2407,12 +2142,6 @@ class GadgetService : Service() {
         }
         GadgetState.log("ウェイクワードを聞き取りました")
         bringToFront(force = true)
-        if (briefPending && Prefs(this).morningBrief && GadgetState.link.value == Link.CONNECTED) {
-            briefPending = false
-            wakeWord.resume()
-            morningBrief()
-            return
-        }
         val beep = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 60)
         beep.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 150)
         scope.launch {
@@ -2743,7 +2472,6 @@ class GadgetService : Service() {
         const val QUIET_DIM_FRACTION = 0.15f
         const val DESKTOP_WALLPAPER = "desktop_wallpaper.jpg"
         /** Rough speaking rate of the voices, for pacing the brief's props. */
-        const val BRIEF_CHARS_PER_SECOND = 14f
         const val DARK_LUX = 5f
         // Rusty's room with the lights on reads only 12-13 lux at the Echo; dark is under 5.
         const val LIGHT_LUX = 9f
@@ -2760,25 +2488,6 @@ class GadgetService : Service() {
         const val AUTO_SENS_WARMUP_MS = 3 * 60_000L
         /** …and re-checks the room at most this often after that. */
         const val AUTO_SENS_INTERVAL_MS = 3600_000L
-        /** When the agenda is refreshed from the calendars (hours). */
-        val AGENDA_HOURS = listOf(5, 12, 17)
-        const val AGENDA_PROMPT = "Quietly, with no reply needed beyond \"done\": on the Echo Show, call agenda.set with " +
-            "Japanese event titles, and " +
-            "today's events from ALL my Google calendars (school, church, family and the rest, not just the primary one) " +
-            "plus the next 3 days as upcoming. Give events a location (street address) when they have one. Call it even " +
-            "if today is empty, so the Echo knows it's up to date."
-        const val BRIEF_PROMPT = "Good morning! Reply in Japanese only. Give me my morning brief in Japanese, short (about 200 characters) and written to be spoken aloud " +
-            "(no lists or markdown): today's weather here, what's on my calendars today, anything I asked you to remind " +
-            "me about, and whether anything is wrong on the Latitude server. Check ALL my Google calendars (school, " +
-            "church, family and the rest, not just the primary one, which is usually empty). Also, on the Echo Show: " +
-            "call agenda.set with today's events from all of them plus the next 3 days as upcoming, and reminders.set " +
-            "with anything I should be reminded of today (with times when they have one), all texts in Japanese. If something big is coming " +
-            "up (a trip, a birthday, a holiday) and isn't on its countdowns yet, add it with countdown.add. Give events " +
-            "a location (street address) when they have one, so the Echo can say when to leave. Finally, pick today's " +
-            "look for the blob with blob.style (hours 14): a colour and/or accessory that suits the weather or what's " +
-            "on today (e.g. umbrella weather, a church day, a birthday). And send schoolwork due in the next two weeks from " +
-            "my school calendar with assignments.set."
-
         @Volatile
         var instance: GadgetService? = null
             private set
@@ -3051,22 +2760,6 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("room_sense", true)
         set(v) = prefs.edit().putBoolean("room_sense", v).apply()
 
-    var diary: Boolean
-        get() = prefs.getBoolean("diary", true)
-        set(v) = prefs.edit().putBoolean("diary", v).apply()
-
-    var dailyThing: Boolean
-        get() = prefs.getBoolean("daily_thing", true)
-        set(v) = prefs.edit().putBoolean("daily_thing", v).apply()
-
-    var thingHistoryJson: String?
-        get() = prefs.getString("thing_history", null)
-        set(v) = prefs.edit().putString("thing_history", v).apply()
-
-    var dailyThingJson: String?
-        get() = prefs.getString("daily_thing_json", null)
-        set(v) = prefs.edit().putString("daily_thing_json", v).apply()
-
     var desktopColorsJson: String?
         get() = prefs.getString("desktop_colors", null)
         set(v) = prefs.edit().putString("desktop_colors", v).apply()
@@ -3128,11 +2821,6 @@ class Prefs(context: Context) {
     var micSource: Int
         get() = prefs.getInt("mic_source", -1)
         set(v) = prefs.edit().putInt("mic_source", v).apply()
-
-    /** The first "hey muse" after quiet hours gets the morning brief. */
-    var morningBrief: Boolean
-        get() = prefs.getBoolean("morning_brief", true)
-        set(v) = prefs.edit().putBoolean("morning_brief", v).apply()
 
     /** Weather location; defaults to Jacksonville, FL (Sofa's setting). */
     var weatherLat: Double

@@ -57,13 +57,12 @@ import kotlinx.coroutines.withContext
 
 /**
  * Everything about the blob in one place: the blob itself in its room (where its friend visits),
- * and tabs for its diary and photo album.
+ * and tabs for its album, friends, mail and more.
  */
 @Composable
 internal fun BlobPage(actions: UiActions) {
-    val diaryOn by GadgetState.diaryOn.collectAsState()
     val guest = rememberGuest()
-    var tab by remember { mutableStateOf(if (diaryOn && !guest) "diary" else "album") }
+    var tab by remember { mutableStateOf("album") }
     Row(Modifier.fillMaxSize()) {
         // Its room, with the blob in the middle (a full-size copy of the one on the clock).
         var center by remember { mutableStateOf(Offset.Unspecified) }
@@ -84,7 +83,6 @@ internal fun BlobPage(actions: UiActions) {
             }
             FriendLayer(center, half, actions)
             ShowLayer(center, half)
-            TreasureTapLayer(center, half)
             BookshelfTapTarget(center, half)
             WindowTapTarget(center, half)
         }
@@ -93,7 +91,7 @@ internal fun BlobPage(actions: UiActions) {
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 Text(blobName.ifBlank { "ブロブ" }, color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(14.dp))
-                if (diaryOn && !guest) Tab("📔 日記", tab == "diary") { tab = "diary" }
+                Tab("📅 天気", tab == "weather") { tab = "weather" }
                 Spacer(Modifier.width(6.dp))
                 Tab("📸 アルバム", tab == "album") { tab = "album" }
                 Spacer(Modifier.width(6.dp))
@@ -107,15 +105,10 @@ internal fun BlobPage(actions: UiActions) {
                 Tab("👗", tab == "wardrobe") { tab = "wardrobe" }
                 Spacer(Modifier.width(6.dp))
                 Tab("🏅", tab == "stickers") { tab = "stickers" }
-                Spacer(Modifier.width(10.dp))
-                // Not a tab: Puff answers in its bubble.
-                Text("💬 元気？", color = Palette.night, fontSize = 14.sp,
-                    modifier = Modifier.background(Palette.teal, RoundedCornerShape(50)).clickable { GadgetService.instance?.askPuff() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp))
             }
             Spacer(Modifier.height(8.dp))
             when {
-                tab == "diary" && diaryOn && !guest -> DiaryAndWeather(Modifier.fillMaxSize())
+                tab == "weather" -> WeatherCalendar(Modifier.fillMaxSize())
                 tab == "friends" -> FriendsContent(actions, Modifier.fillMaxSize())
                 tab == "mail" -> MailContent(Modifier.fillMaxSize())
                 tab == "play" -> PlayContent(Modifier.fillMaxSize())
@@ -459,20 +452,6 @@ private fun PlayContent(modifier: Modifier) {
                     color = Palette.ink, fontSize = 16.sp, modifier = Modifier.padding(top = 10.dp))
             }
         }
-    }
-}
-
-/** The Diary tab: the evening diary, or the weather calendar. */
-@Composable
-private fun DiaryAndWeather(modifier: Modifier) {
-    var calendar by remember { mutableStateOf(false) }
-    Column(modifier) {
-        Row(Modifier.padding(bottom = 4.dp)) {
-            Tab("📔 日記", !calendar) { calendar = false }
-            Spacer(Modifier.width(6.dp))
-            Tab("📅 天気", calendar) { calendar = true }
-        }
-        if (calendar) WeatherCalendar(Modifier.fillMaxSize()) else DiaryContent(Modifier.fillMaxSize())
     }
 }
 

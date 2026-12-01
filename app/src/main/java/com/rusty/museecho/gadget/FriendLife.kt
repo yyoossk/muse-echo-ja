@@ -9,16 +9,16 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
 
 /**
- * The blob's friends: who they are (named by Pixel), when they visit and what they get up to,
- * their diaries, postcards and gifts. Each visit is a little script that moves the friends and
- * fills in [GadgetState.friendScene] for the Blob page to draw.
+ * The blob's friends: who they are, when they visit and what they get up to, their postcards
+ * and gifts. Each visit is a little script that moves the friends and fills in
+ * [GadgetState.friendScene] for the Blob page to draw. Everything is local: friends are never
+ * named, written to or storied by asking Muse.
  */
 class FriendLife(
     private val context: Context,
     private val scope: CoroutineScope,
     private val life: BlobLife,
     private val isQuiet: () -> Boolean,
-    private val quietAsk: suspend (String) -> String?,
 ) {
     val store = FriendsStore(java.io.File(context.filesDir, "friends.json"))
     private val prefs = context.getSharedPreferences("museecho", Context.MODE_PRIVATE)
@@ -35,12 +35,8 @@ class FriendLife(
         if (store.data.friends.any { it.birthday.isBlank() }) store.update { d ->
             d.copy(friends = d.friends.map { if (it.birthday.isBlank()) it.copy(birthday = FriendsBrain.randomBirthday(rnd)) else it })
         }
-        scope.launch { replyLoop() }
-        scope.launch { storyLoop() }
         scope.launch { morningLoop() }
-        scope.launch { treasureLoop() }
         scope.launch { tripLoop() }
-        scope.launch { penpalLoop() }
         scope.launch { snifflesLoop() }
         scope.launch { buildingLoop() }
         scope.launch { dailyLoop() }
@@ -49,13 +45,10 @@ class FriendLife(
             ?.let { GadgetState.setSouvenir(GadgetState.Souvenir(it[0], it[1], it[2], it[3])) }
         scope.launch { stickerLoop() }
         scope.launch { gardenLoop() }
-        scope.launch { namingLoop() }
         scope.launch { visitLoop() }
         scope.launch { longingLoop() }
-        scope.launch { diaryLoop() }
         scope.launch { watchEvents() }
         scope.launch { hangoutLoop() }
-        scope.launch { letterLoop() }
     }
 
     private fun on() = Prefs(context).blobFriend
@@ -93,36 +86,6 @@ class FriendLife(
         repeat(n) { newFriend() }
         prefs.edit().putInt("friends_bonus", prefs.getInt("friends_bonus", 0) + n).apply()
         return n
-    }
-
-    /** Pixel names each friend and writes a little bio (one at a time, so the names all differ). */
-    private suspend fun namingLoop() {
-        delay(2 * 60_000L)
-        while (true) {
-            // The blob itself gets a name first.
-            if (Prefs(context).blobName.isBlank()) {
-                quietAsk(FriendsBrain.blobNamePrompt(store.data.friends.filter { it.name.isNotBlank() }))?.let(FriendsBrain::parseBlobName)
-                    ?.takeIf { n -> store.data.friends.none { it.name.equals(n, ignoreCase = true) } && !n.equals(GadgetState.museName.value, ignoreCase = true) }
-                    ?.let { n ->
-                        Prefs(context).blobName = n
-                        GadgetState.setBlobName(n)
-                        GadgetState.log("ブロブの名前は $n です")
-                        if (!isQuiet()) GadgetState.say("ぼくの名前は $n！😊", 15)
-                    }
-            }
-            val f = store.data.friends.firstOrNull { it.name.isBlank() }
-            if (f != null) {
-                val named = quietAsk(FriendsBrain.namePrompt(f, store.data.friends.filter { it.name.isNotBlank() }))
-                    ?.let(FriendsBrain::parseName)
-                    ?.takeIf { n -> store.data.friends.none { it.name.equals(n.first, ignoreCase = true) } }
-                if (named != null) {
-                    store.edit(f.id) { it.copy(name = named.first, bio = named.second) }
-                    GadgetState.log("友だちに名前がつきました： ${named.first}")
-                }
-            }
-            // Quickly while there are names to give, then just a look now and then.
-            delay(if (store.data.friends.any { it.name.isBlank() }) 60_000L else 10 * 60_000L)
-        }
     }
 
     private fun pickFriend(exclude: String? = null): Friend? {
@@ -179,7 +142,6 @@ class FriendLife(
                 HeldItem.WATERING_CAN to listOf("庭に水やり中 🌱", "育て、小さな植物たち！🌿", "よし。水やり完了！💧")
             }
             rnd.nextInt(5) == 0 -> {
-                scope.launch { delay(40_000); addBook(GadgetState.BlobCalled()) }
                 HeldItem.NOTE to listOf("本を読んでる 📖", "（ページをめくる）", "いいお話だな！✨")
             }
             else -> SOLO.random()
@@ -476,7 +438,6 @@ class FriendLife(
                     say(second, "ほんとだよ！😆", 2_500)
                     told(h)
                 }
-                playChapter(listOfNotNull(f, second))
                 scope.launch { delay(6_000); life.friendSnapshot("${names(ids)} と ${FriendsBrain.activityLabel(act)}") }
                 detail = when (act) {
                     "chat" -> chat(f, second)
@@ -499,7 +460,6 @@ class FriendLife(
                     "trickortreat" -> trickOrTreat(f, second, v)
                     "snowball" -> snowball(f)
                     "sad" -> cheerUp(f)
-                    "treasure" -> hideTreasure(f)
                     "bookclub" -> bookClub(f, second, v)
                     "danceclub" -> danceClub(f, second, v)
                     "gardenclub" -> gardenClub(f, second, v)
@@ -887,147 +847,10 @@ class FriendLife(
 
     // -- Letters ------------------------------------------------------------------------------------
 
-    /** Every couple of days a friend writes the blob a letter (Pixel writes it, in the friend's voice). */
-    private suspend fun letterLoop() {
-        delay(10 * 60_000L)
-        while (true) {
-            delay(30 * 60_000L)
-            if (!on() || isQuiet() || life.hour() !in 9..20) continue
-            // Someone Puff cheered up writes to say thanks (a couple of hours later).
-            store.data.owesThanks?.let { id -> store.friend(id) }?.takeIf {
-                System.currentTimeMillis() - it.lastVisitMs > 2 * 3_600_000L
-            }?.let { f ->
-                store.update { it.copy(owesThanks = null) }
-                writeLetter(f)
-                continue
-            }
-            if (System.currentTimeMillis() - prefs.getLong("letter_last", 0L) < 36 * 3_600_000L || rnd.nextFloat() > 0.3f) continue
-            val f = store.data.friends.filter { it.name.isNotBlank() }.maxByOrNull { it.closeness + rnd.nextInt(30) } ?: continue
-            writeLetter(f)
-        }
-    }
-
-    /** A letter from [f] now. */
-    suspend fun writeLetter(f: Friend): Boolean {
-        val d = store.data
-        val recent = (f.memories.takeLast(2) + d.happenings.filter { f.id in it.ids }.takeLast(2).map { it.text } +
-            listOfNotNull(f.played.maxByOrNull { it.value }?.key?.let { "they love playing ${FriendsBrain.activityLabel(it)} together" }) +
-            listOfNotNull(storyContext()))
-        val lastReply = d.letters.lastOrNull { it.fromBlob && it.friendId == f.id }?.text
-        val text = quietAsk(FriendsBrain.letterPrompt(f, d.friends.filter { it.id != f.id && it.name.isNotBlank() }, recent,
-            GadgetState.blobName.value.ifBlank { "Blob" }, lastReply)) ?: return false
-        prefs.edit().putLong("letter_last", System.currentTimeMillis()).apply()
-        store.update { it.copy(letters = (it.letters + Letter(f.id, java.time.LocalDate.now().toString(), text.take(1200), System.currentTimeMillis())).takeLast(60)) }
-        GadgetState.log("${f.name} から手紙が届きました")
-        DayLog.event("${f.name} から手紙が届いた", "friend")
-        if (!isQuiet() && !GadgetState.asleep.value) {
-            GadgetState.react(Reaction.HOP)
-            GadgetState.hold(HeldItem.LETTER, "✉️ ${f.name} からの手紙", 60)
-            // It reads the letter out, a sentence at a time, in its bubble.
-            scope.launch {
-                delay(2_000)
-                for (part in text.split(Regex("(?<=[.!?])\\s+")).filter { it.isNotBlank() }.take(8)) {
-                    if (GadgetState.talk.value != Talk.IDLE && GadgetState.talk.value != Talk.REPLIED) break
-                    GadgetState.say(part, 5)
-                    delay(5_200)
-                }
-            }
-        }
-        return true
-    }
-
-    /** About an hour after a letter arrives, the blob writes back (Pixel writes it in the blob's voice). */
-    private suspend fun replyLoop() {
-        while (true) {
-            delay(20 * 60_000L)
-            if (isQuiet()) continue
-            val d = store.data
-            val due = d.letters.lastOrNull { l ->
-                !l.fromBlob && System.currentTimeMillis() - l.atMs > 60 * 60_000L &&
-                    d.letters.none { it.fromBlob && it.friendId == l.friendId && it.atMs > l.atMs }
-            } ?: continue
-            replyTo(due)
-        }
-    }
-
-    suspend fun replyTo(l: Letter): Boolean {
-        val f = store.friend(l.friendId) ?: store.data.penpal?.takeIf { l.friendId == FriendsBrain.PENPAL_ID }?.let { p ->
-            Friend(FriendsBrain.PENPAL_ID, p.name, "${p.bio} It lives in ${p.place}.")
-        } ?: return false
-        val name = GadgetState.blobName.value.ifBlank { "Blob" }
-        val text = quietAsk(FriendsBrain.replyPrompt(name, f, l.text)) ?: return false
-        store.update { it.copy(letters = (it.letters + Letter(f.id, java.time.LocalDate.now().toString(), text.take(1200),
-            System.currentTimeMillis(), read = true, fromBlob = true)).takeLast(80)) }
-        GadgetState.log("${f.name} に返事を書きました")
-        DayLog.event("${f.name} に返事を書いた", "friend")
-        if (!isQuiet() && !GadgetState.asleep.value) {
-            GadgetState.react(Reaction.HOP)
-            GadgetState.hold(HeldItem.LETTER, "📮 ${f.name} 宛て", 10)
-            GadgetState.say("${f.name} に返事を出すよ！📮", 10)
-        }
-        return true
-    }
-
     fun markLetterRead(atMs: Long) {
         store.update { d -> d.copy(letters = d.letters.map { if (it.atMs == atMs) it.copy(read = true) else it }) }
     }
 
-    // -- Stories --------------------------------------------------------------------------------
-
-    /** A new story a day or so after the last one ends (Pixel writes it). */
-    private suspend fun storyLoop() {
-        delay(5 * 60_000L)
-        while (true) {
-            val d = store.data
-            val named = d.friends.filter { it.name.isNotBlank() }
-            val lastEnded = prefs.getLong("story_ended", 0L)
-            if ((d.story == null || d.story.done) && named.isNotEmpty() && System.currentTimeMillis() - lastEnded > 20 * 3_600_000L && !isQuiet()) {
-                val story = quietAsk(FriendsBrain.storyPrompt(GadgetState.blobCalled(), named, d.pastStories))
-                    ?.let { FriendsBrain.parseStory(it, java.time.LocalDate.now().toString()) }
-                if (story != null) {
-                    // The cast as friend ids where they match (the blob itself can be in it too).
-                    val ids = story.cast.mapNotNull { n -> named.firstOrNull { it.name.equals(n, ignoreCase = true) }?.id }
-                    store.update { it.copy(story = story.copy(cast = ids.ifEmpty { listOf(named.first().id) })) }
-                    GadgetState.log("新しいお話： ${story.title}")
-                    DayLog.event("新しい冒険が始まった: 「${story.title}」", "story")
-                }
-            }
-            delay(30 * 60_000L)
-        }
-    }
-
-    /** "Current story" for letters. */
-    private fun storyContext(): String? = store.data.story?.takeIf { !it.done && it.at > 0 }?.let { s ->
-        "the friends' current adventure \"${s.title}\", so far: " + s.chapters.take(s.at).joinToString(" / ") { it.line }
-    }
-
-    /** The next chapter of the story, once a day, in the first visit that can tell it. */
-    private suspend fun playChapter(present: List<Friend>) {
-        val s = store.data.story ?: return
-        val beat = s.next ?: return
-        val today = java.time.LocalDate.now().toString()
-        if (s.lastPlayed == today) return
-        val speaker = present.firstOrNull { it.name.equals(beat.who, ignoreCase = true) }
-        when {
-            speaker != null -> say(speaker, beat.line, 5_000)
-            beat.who.equals(GadgetState.blobName.value, ignoreCase = true) || beat.who.equals("blob", true) -> blob(beat.line, 5_000)
-            else -> blob("${beat.who}: 「${beat.line}」", 5_000)
-        }
-        val next = s.copy(at = s.at + 1, lastPlayed = today)
-        store.update { it.copy(story = next) }
-        DayLog.event("物語「${s.title}」（${s.at + 1}/${s.chapters.size}）: ${beat.line}", "story")
-        if (next.done) {
-            GadgetState.react(Reaction.CELEBRATE)
-            blob("おしまい！🎉 すごい冒険だった。", 3_000)
-            for (id in s.cast) store.friend(id)?.let { remember(it, "our adventure \"${s.title}\"") }
-            store.update { it.copy(pastStories = (it.pastStories + s.title).takeLast(20)) }
-            prefs.edit().putLong("story_ended", System.currentTimeMillis()).apply()
-        } else blob(listOf("おお！😮", "うそ！", "それでそれで？！👀", "続きが待ちきれない！✨").random(), 2_500)
-    }
-
-    // -- The garden ---------------------------------------------------------------------
-
-    /** The garden grows by the day, faster after rain. */
     private suspend fun gardenLoop() {
         if (prefs.getLong("garden_planted", 0L) == 0L) prefs.edit().putLong("garden_planted", System.currentTimeMillis()).apply()
         while (true) {
@@ -1219,7 +1042,6 @@ class FriendLife(
         GadgetState.scene { it.copy(sadId = null) }
         say(f, "ありがとう、${GadgetState.blobName.value.ifBlank { "友だち" }}。元気出た。💛", 3_500)
         remember(f, "when ${GadgetState.blobCalled()} cheered me up (${reason.replace(Regex("[^\\p{L}\\p{N} ,'!?]+$"), "").trimEnd('…', ' ')})")
-        store.update { it.copy(owesThanks = f.id) }
         return "落ち込んでいた ${f.shownName} を励ました"
     }
 
@@ -1378,64 +1200,7 @@ class FriendLife(
         ).random()
     }
 
-    // -- The pen pal --------------------------------------------------------------------------------
-
-    /** A pen pal far away (Pixel invents it), who writes every few days; Puff writes back like to anyone. */
-    private suspend fun penpalLoop() {
-        delay(8 * 60_000L)
-        while (true) {
-            if (store.data.penpal == null && !isQuiet()) {
-                quietAsk(FriendsBrain.penpalPrompt(GadgetState.blobCalled()))?.let(FriendsBrain::parsePenpal)?.let { p ->
-                    store.update { it.copy(penpal = p) }
-                    GadgetState.log("文通相手： ${p.name}（${p.place}）")
-                    DayLog.event("ペンフレンドができた: ${p.name}（${p.place}）", "letter")
-                }
-            }
-            val p = store.data.penpal
-            val gap = (4 + ((p?.name?.length ?: 0) % 3)) * 86_400_000L
-            if (p != null && !isQuiet() && life.hour() in 10..19 && System.currentTimeMillis() - prefs.getLong("penpal_last", 0L) > gap) penpalLetterNow()
-            delay(60 * 60_000L)
-        }
-    }
-
-    suspend fun penpalLetterNow(birthday: Boolean = false): Boolean {
-        val p = store.data.penpal ?: return false
-        val lastReply = store.data.letters.lastOrNull { it.fromBlob && it.friendId == FriendsBrain.PENPAL_ID }?.text
-        val text = quietAsk(FriendsBrain.penpalLetterPrompt(p, GadgetState.blobCalled(), lastReply, birthday)) ?: return false
-        prefs.edit().putLong("penpal_last", System.currentTimeMillis()).apply()
-        store.update { d ->
-            d.copy(letters = (d.letters + Letter(FriendsBrain.PENPAL_ID, java.time.LocalDate.now().toString(), text.take(1200), System.currentTimeMillis())).takeLast(80),
-                postcards = (d.postcards + Postcard(FriendsBrain.PENPAL_ID, "${p.place} から挨拶！🌍", java.time.LocalDate.now().toString())).takeLast(12))
-        }
-        life.unlock(Decor.POSTCARDS, "（${p.place} から）", quietly = true)
-        DayLog.event("ペンフレンド ${p.name}（${p.place}）から手紙が届いた", "letter")
-        if (!isQuiet()) {
-            GadgetState.react(Reaction.HOP)
-            if (birthday) {
-                GadgetState.hold(HeldItem.PACKAGE, "📦 ${p.name} からの小包（${p.place}）", 60)
-                GadgetState.say("${p.place} のペンフレンドから誕生日の小包！📦", 12)
-            } else {
-                GadgetState.hold(HeldItem.LETTER, "🌍 ${p.name} からの手紙（${p.place}）", 60)
-                GadgetState.say("${p.place} のペンフレンドから手紙！🌍", 12)
-            }
-        }
-        return true
-    }
-
-    // -- Books ---------------------------------------------------------------------------------------
-
-    /** A new book on Puff's shelf, read by [reader] (Pixel makes up the title and the review). */
-    suspend fun addBook(reader: String) {
-        val b = quietAsk(FriendsBrain.bookPrompt(reader, store.data.books.map { it.title }.takeLast(15)))
-            ?.let { FriendsBrain.parseBook(it, reader, java.time.LocalDate.now().toString()) } ?: return
-        store.update { it.copy(books = (it.books + b).takeLast(40)) }
-        DayLog.event("$reader が「${b.title}」を読んだ", "book")
-        GadgetState.log("本： ${b.title}")
-    }
-
-    // -- Relatives and weather adventures -------------------------------------------------------------
-
-    // -- Puff's birthday and stargazing ----------------------------------------
+    // -- Birthdays and stargazing ---------------------------------------------------------------------
 
     private suspend fun puffBirthday(f: Friend, v: FriendVisit): String {
         val today = java.time.LocalDate.now()
@@ -1463,23 +1228,11 @@ class FriendLife(
         }
         DayLog.event("サプライズ誕生日パーティーを開いてもらった。プレゼント: ${presents.joinToString()}", "birthday")
         scope.launch { delay(4_000); life.groupSnapshot("${GadgetState.BlobCalled()}'s birthday · ${today.year}") }
-        // The pen pal's parcel arrives later in the day.
-        if (store.data.penpal != null) scope.launch { delay(20 * 60_000L); penpalLetterNow(birthday = true) }
         untilEnd(v)
         GadgetState.setStyle(keep)
         GadgetState.scene { it.copy(party = false) }
         addOutfit("PARTY_HAT")
         return "a surprise party for ${GadgetState.blobCalled()}'s birthday"
-    }
-
-    /** Pixel's answer to [prompt] if it comes within [ms] (else null; a late answer is just dropped). */
-    private suspend fun <T> askWithin(prompt: String, ms: Long, parse: (String) -> T?): T? {
-        var got: T? = null
-        var done = false
-        scope.launch { got = quietAsk(prompt)?.let(parse); done = true }
-        val until = System.currentTimeMillis() + ms
-        while (!done && System.currentTimeMillis() < until) delay(1_000)
-        return got
     }
 
     private suspend fun stargazing(f: Friend, second: Friend?, v: FriendVisit): String {
@@ -1490,19 +1243,9 @@ class FriendLife(
         say(f, "星がいっぱい！✨", 3_000)
         blob("今夜の月は $phase だね！$moon", 3_500)
         shower?.let { say(f, "今夜は $it！流れ星にお願いして！🌠", 4_000) }
-        val by = listOfNotNull(GadgetState.BlobCalled(), f.shownName, second?.shownName).joinToString(" と ")
-        val c = askWithin(FriendsBrain.constellationPrompt(f.shownName, GadgetState.blobCalled(), store.data.constellations.map { it.name }.takeLast(20)), 45_000) {
-            FriendsBrain.parseConstellation(it, by, today.toString())
-        }
-        if (c != null) {
-            store.update { it.copy(constellations = (it.constellations + c).takeLast(40)) }
-            say(f, "あの星、${c.shape.trimEnd('。')} みたい！🔭", 3_800)
-            blob("${c.name} って名前にしよう！⭐", 3_500)
-            DayLog.event("${f.shownName} と星座に「${c.name}」と名付けた", "stars")
-        }
         untilEnd(v)
         GadgetState.scene { it.copy(stargaze = false) }
-        return "星空観察（$phase${shower?.let { "、$it" } ?: ""}${c?.let { "、「${it.name}」と命名" } ?: ""}）"
+        return "星空観察（$phase${shower?.let { "、$it" } ?: ""}）"
     }
 
     // -- Sniffles ------------------------------------------------------------------------------------
@@ -1750,35 +1493,8 @@ class FriendLife(
         FriendsBrain.holiday(today)?.let { hol ->
             if (d.cards.none { it.date == today.toString() }) addCard(hol, today.toString(), "$hol おめでとう！みんなから愛を込めて 💛")
         }
-        // Sunday evening: Puff writes Rusty a letter about its week.
-        if (today.dayOfWeek == java.time.DayOfWeek.SUNDAY && h in 18..21 && prefs.getString("rusty_letter_day", "") != today.toString() && !isQuiet()) {
-            prefs.edit().putString("rusty_letter_day", today.toString()).apply()
-            writeToRusty()
-        }
     }
 
-    suspend fun writeToRusty(): Boolean {
-        val today = java.time.LocalDate.now()
-        val weekAgo = today.minusDays(7).toString()
-        val d = store.data
-        val facts = buildList {
-            GadgetState.diary.value.filter { it.date >= weekAgo }.takeLast(7).forEach { add(it.text.take(140)) }
-            d.books.filter { it.date >= weekAgo }.forEach { add("read \"${it.title}\"") }
-            d.stickers.filterValues { it >= weekAgo }.keys.mapNotNull { id -> FriendsBrain.STICKERS.firstOrNull { it.id == id }?.title }.forEach { add("earned the sticker $it") }
-        }.ifEmpty { listOf("a quiet, cozy week at home") }
-        val text = quietAsk(FriendsBrain.letterToRustyPrompt(GadgetState.BlobCalled(), facts)) ?: return false
-        store.update { it.copy(letters = (it.letters + Letter("rusty", today.toString(), text.take(1500), System.currentTimeMillis(), read = false, fromBlob = true)).takeLast(80)) }
-        DayLog.event("あなたに1週間の手紙を書いた", "letter")
-        if (!isQuiet()) {
-            GadgetState.hold(HeldItem.LETTER, "💌 あなたへの手紙", 120)
-            GadgetState.say("あなたに手紙を書いたよ！✉️ のメールボックスにあるよ 💌", 12)
-        }
-        return true
-    }
-
-    // -- For the phone app --------------------------------------------------------------------------
-
-    /** One line about what Puff's up to, for the phone's widget. */
     fun doingLine(): String {
         val d = store.data
         GadgetState.trip.value?.let { t ->
@@ -1866,7 +1582,6 @@ class FriendLife(
             "gifts_5" -> prefs.getInt("gifts_sent", 0) >= 5
             "garden_bloom" -> GadgetState.garden.value >= 3
             "books_5" -> d.books.size >= 5
-            "diary_7" -> GadgetState.diary.value.size >= 7
             else -> false
         }
         val new = FriendsBrain.STICKERS.filter { it.id !in have && earned(it.id) }
@@ -1891,7 +1606,6 @@ class FriendLife(
         second?.let { say(it, "夢中で置けなかった！📖", 3_000) }
         blob(listOf("結末に驚いた！😮", "ドラゴンが出るところが好き。🐉", "2回読んだ！✨").random(), 3_000)
         say(f, "来週も同じ時間に？🤓", 2_500)
-        scope.launch { delay(60_000); addBook(f.shownName) }
         untilEnd(v)
         GadgetState.scene { it.copy(book = false) }
         return "book club"
@@ -1918,86 +1632,6 @@ class FriendLife(
         blob("ありがとう、ガーデンクラブ！🌸", 3_000)
         untilEnd(v)
         return "garden club (they helped the window box grow)"
-    }
-
-    // -- Treasure hunts ------------------------------------------------------------------------------
-
-    private var pendingRiddle: Treasure? = null
-
-    /** Every couple of days a friend hides something in Puff's room and leaves a riddle; Rusty finds it by tapping. */
-    private suspend fun treasureLoop() {
-        delay(6 * 60_000L)
-        while (true) {
-            val today = java.time.LocalDate.now().toString()
-            val t = store.data.treasure
-            // Not found by evening: Puff finds it itself.
-            if (t != null && !t.found && t.date == today && life.hour() >= 21) finishTreasure(byPuff = true)
-            else if (t != null && !t.found && t.date != today) store.update { it.copy(treasure = null) }
-            val due = (t == null || t.found || t.date != today) &&
-                System.currentTimeMillis() - prefs.getLong("treasure_last", 0L) > 2 * 86_400_000L
-            if (due && on() && !isQuiet() && life.hour() in 10..18 && rnd.nextFloat() < 0.3f) treasureNow()
-            delay(30 * 60_000L)
-        }
-    }
-
-    /** Start a hunt now: a friend writes a riddle (with Pixel) and comes over to hide the treasure. */
-    suspend fun treasureNow(): Boolean {
-        val today = java.time.LocalDate.now().toString()
-        val f = store.data.friends.filter { it.name.isNotBlank() }.randomOrNull() ?: return false
-        val spot = FriendsBrain.HIDING_SPOTS.keys.filter { life.has(it) }.randomOrNull() ?: return false
-        val item = spot.label.removePrefix("a ").removePrefix("an ")
-        val riddle = quietAsk(FriendsBrain.riddlePrompt(item, f.name))?.takeIf { it.isNotBlank() } ?: return false
-        prefs.edit().putLong("treasure_last", System.currentTimeMillis()).apply()
-        pendingRiddle = Treasure(spot.name, riddle.take(200), f.id, today)
-        if (visit("treasure", null, f.name) == "already visiting") {
-            // Someone's already over: the hider leaves it as a note instead.
-            pendingRiddle?.let { tr -> store.update { d -> d.copy(treasure = tr) } }
-            pendingRiddle = null
-            GadgetState.hold(HeldItem.NOTE, "🗺️ ${f.name} からの宝探し", 30)
-        }
-        return true
-    }
-
-    private suspend fun hideTreasure(f: Friend): String {
-        val t = pendingRiddle ?: return chat(f, null)
-        pendingRiddle = null
-        say(f, "しーっ… あなたの部屋に何か隠したよ！🤫", 3_000)
-        store.update { it.copy(treasure = t) }
-        say(f, t.riddle, 6_000)
-        blob("宝探し！見つけられる、あなた？🗺️", 3_500)
-        return "${f.shownName} が宝物を隠した"
-    }
-
-    /** Rusty tapped [item] (a Decor name) in Puff's room during a hunt. */
-    fun guess(item: String) {
-        val t = store.data.treasure?.takeIf { !it.found } ?: return
-        if (item == t.item) {
-            prefs.edit().putInt("treasure_found", prefs.getInt("treasure_found", 0) + 1).apply()
-            scope.launch { finishTreasure(byPuff = false) }
-            return
-        }
-        store.update { it.copy(treasure = t.copy(wrong = t.wrong + 1)) }
-        val hint = if (t.wrong + 1 >= 2) " ヒント: 「${Decor.valueOf(t.item).label.first()}」で始まるもの。" else ""
-        GadgetState.react(Reaction.SHAKE)
-        GadgetState.say("そこじゃない！🤔$hint", 6)
-    }
-
-    private suspend fun finishTreasure(byPuff: Boolean) {
-        val t = store.data.treasure ?: return
-        store.update { it.copy(treasure = t.copy(found = true)) }
-        val where = Decor.valueOf(t.item).label.removePrefix("a ").removePrefix("an ")
-        val hider = store.friend(t.friendId)
-        // The prize: a new outfit if there's one to get, else something for the room, else a shiny star.
-        val outfit = listOf("CROWN", "SCARF", "SUNGLASSES", "PARTY_HAT", "FLOWER", "BOW").firstOrNull { it !in store.data.wardrobe }
-        val prize = when {
-            outfit != null -> { addOutfit(outfit); com.rusty.museecho.ui.outfitLabelJa(outfit) }
-            FriendsBrain.MARKET.any { !life.has(it) } -> FriendsBrain.MARKET.first { !life.has(it) }.let { life.unlock(it, " from a treasure hunt", quietly = true); it.label }
-            else -> { GadgetState.hold(HeldItem.STAR, "", 30); "キラキラの星" }
-        }
-        GadgetState.react(Reaction.CELEBRATE)
-        GadgetState.say(if (byPuff) "宝物を見つけた、$where の下！$prize だ！✨" else "見つけた！$where の下: $prize！🎉", 12)
-        DayLog.event((if (byPuff) "ブロブが" else "あなたが") + " ${hider?.name ?: "友だち"} の宝物を $where の下で見つけた（$prize）", "treasure")
-        hider?.let { remember(it, "$where の下に隠した宝物") }
     }
 
     private suspend fun trickOrTreat(f: Friend, second: Friend?, v: FriendVisit): String {
@@ -2042,25 +1676,4 @@ class FriendLife(
         GadgetState.setRoomShift(m)
     }
 
-    // -- Diaries ----------------------------------------------------------------------------------
-
-    /** After 9:30 pm, each friend who came over today writes its own diary entry. */
-    private suspend fun diaryLoop() {
-        while (true) {
-            delay(10 * 60_000L)
-            val now = java.time.LocalDateTime.now()
-            if (now.hour < 21 || (now.hour == 21 && now.minute < 30)) continue
-            val today = now.toLocalDate().toString()
-            val d = store.data
-            val due = d.today.filterKeys { it.startsWith("$today|") }.mapNotNull { (k, acts) ->
-                val id = k.substringAfter('|')
-                store.friend(id)?.takeIf { f -> f.name.isNotBlank() && d.diary.none { it.friendId == id && it.date == today } }?.let { it to acts }
-            }
-            val (f, acts) = due.firstOrNull() ?: continue
-            val also = d.happenings.filter { it.date == today && f.id in it.ids }.map { it.text }
-            val text = quietAsk(FriendsBrain.friendDiaryPrompt(f, acts.distinct(), alsoToday = also)) ?: continue
-            store.update { it.copy(diary = (it.diary + FriendDiaryEntry(f.id, today, text.take(1200), System.currentTimeMillis())).takeLast(200)) }
-            GadgetState.log("${f.name} の日記を書きました")
-        }
-    }
 }

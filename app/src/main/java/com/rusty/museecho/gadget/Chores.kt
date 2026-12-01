@@ -277,7 +277,6 @@ class Chores(
                     // The fun things from the phone app.
                     "fortune" -> { toFront(); GadgetService.instance?.life?.fun_?.fortune(); postState() }
                     "rustyletter" -> (item["text"] as? JsonPrimitive)?.contentOrNull?.let { GadgetService.instance?.life?.fun_?.letterFromRusty(it) }
-                    "trivia" -> GadgetService.instance?.life?.fun_?.startTrivia((item["theme"] as? JsonPrimitive)?.contentOrNull.orEmpty())
                     "outfit" -> (item["name"] as? JsonPrimitive)?.contentOrNull?.let { n ->
                         val fl = GadgetService.instance?.life?.friends
                         if (fl != null && (n == "NONE" || n in fl.store.data.wardrobe)) { toFront(); fl.wearToday(n.takeIf { it != "NONE" }) }
@@ -311,7 +310,6 @@ class Chores(
                         ErrorLog.scheduleRelaunch(context)
                         android.os.Process.killProcess(android.os.Process.myPid())
                     }
-                    "ask" -> (item["what"] as? JsonPrimitive)?.contentOrNull?.let { askNow(it) }
                     "announce" -> {
                         val text = (item["text"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
                         GadgetState.log("ウォッチからのお知らせ")
@@ -621,8 +619,6 @@ class Chores(
             put("laptop_break", p.laptopBreak)
             put("warm_evenings", p.warmEvenings)
             put("bedtime_hint", p.bedtimeHint)
-            put("diary", p.diary)
-            put("daily_thing", p.dailyThing)
             put("wellness_water", p.wellnessWater)
             put("wellness_stretch", p.wellnessStretch)
             put("wellness_eyes", p.wellnessEyes)
@@ -696,14 +692,13 @@ class Chores(
                 put("color", buildJsonArray { BlobStyles.COLORS.keys.forEach { add(JsonPrimitive(it)) } })
                 put("weather", list("RAIN", "HEAVY_RAIN", "THUNDERSTORMS", "SNOW", "CLEAR", "FOG"))
                 put("holiday", list("FIREWORKS", "DECEMBER_SNOW", "VALENTINE_HEARTS", "HALLOWEEN_BATS"))
-                put("friend", buildJsonArray { (FriendsBrain.ACTIVITIES.filter { it != "treasure" } + listOf("treasure", "trip", "letter", "reply", "hangout", "penpal", "book", "stickers", "sniffles", "build", "fair", "parade", "souvenir", "rustyletter", "overnight", "card")).forEach { add(JsonPrimitive(it.uppercase())) } })
+                put("friend", buildJsonArray { (FriendsBrain.ACTIVITIES + listOf("trip", "hangout", "stickers", "sniffles", "build", "fair", "parade", "souvenir", "overnight", "card")).forEach { add(JsonPrimitive(it.uppercase())) } })
                 put("state", list("THINKING", "SLEEP", "TUCKED_IN", "MUSIC", "HOURGLASS", "ALERT_GLOW", "BUSY_GEAR", "MUTED", "BUBBLE", "FRIEND"))
             })
             put("version", BuildConfig.VERSION_NAME)
         })
     }
 
-    var askNow: (String) -> Unit = {}
     var quickActionsNow: () -> List<com.rusty.museecho.integrations.QuickAction> = { emptyList() }
     var routinesNow: () -> List<com.rusty.museecho.integrations.Routine> = { emptyList() }
     var quickSetsNow: () -> com.rusty.museecho.integrations.QuickActionSets = { com.rusty.museecho.integrations.QuickActionSets() }
@@ -733,19 +728,12 @@ class Chores(
             }
             // A real (short) visit doing that: friends can't pop in for just 5 seconds.
             "friend" -> when (value.uppercase()) {
-                // A letter from the closest friend now, and two friends hanging out (the next chat brings it up).
-                "LETTER" -> GadgetService.instance?.life?.friends?.let { fl ->
-                    fl.store.data.friends.filter { it.name.isNotBlank() }.maxByOrNull { it.closeness }?.let { f -> scope.launch { fl.writeLetter(f) } }
-                }
+                // Two friends hanging out together (the next chat brings it up).
                 "HANGOUT" -> GadgetService.instance?.life?.friends?.hangoutNow()?.let { GadgetState.log("友だち同士で遊びました： $it") }
-                "TREASURE" -> GadgetService.instance?.life?.friends?.let { fl -> scope.launch { fl.treasureNow() } }
                 "TRIP" -> GadgetService.instance?.life?.friends?.let { fl -> fl.store.data.friends.filter { it.name.isNotBlank() }.randomOrNull()?.let { fl.trip(it, 1) } }
-                "PENPAL" -> GadgetService.instance?.life?.friends?.let { fl -> scope.launch { fl.penpalLetterNow() } }
-                "BOOK" -> GadgetService.instance?.life?.friends?.let { fl -> scope.launch { fl.addBook(GadgetState.BlobCalled()) } }
                 "STICKERS" -> GadgetService.instance?.life?.friends?.checkStickers()
                 "SNIFFLES" -> GadgetService.instance?.life?.friends?.startSniffles(soonMin = 2)
                 "BUILD" -> GadgetService.instance?.life?.friends?.buildNow()
-                "RUSTYLETTER" -> GadgetService.instance?.life?.friends?.let { fl -> scope.launch { fl.writeToRusty() } }
                 "OVERNIGHT" -> GadgetService.instance?.life?.friends?.let { fl ->
                     fl.store.data.friends.filter { it.name.isNotBlank() }.randomOrNull()?.let { fl.sleepOverAt(it, testMs = 3 * 60_000L) }
                 }
@@ -758,9 +746,6 @@ class Chores(
                 "SOUVENIR" -> FriendsBrain.SOUVENIRS.random().let { (e, what) ->
                     GadgetState.setSouvenir(GadgetState.Souvenir(e, what, GadgetService.instance?.life?.friends?.store?.data?.friends?.firstOrNull { it.name.isNotBlank() }?.shownName ?: "友だち",
                         java.time.LocalDate.now().toString()))
-                }
-                "REPLY" -> GadgetService.instance?.life?.friends?.let { fl ->
-                    fl.store.data.letters.lastOrNull { !it.fromBlob }?.let { l -> scope.launch { fl.replyTo(l) } }
                 }
                 else -> GadgetService.instance?.life?.visit(value.lowercase(), if (value.uppercase() == "SLEEPOVER") 2 else 1)
             }
