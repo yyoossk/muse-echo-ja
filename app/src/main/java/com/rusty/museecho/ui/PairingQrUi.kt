@@ -3,6 +3,10 @@ package com.rusty.museecho.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Size
 import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,6 +18,8 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraState
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.Observer
 import androidx.compose.foundation.Image
@@ -56,8 +62,10 @@ import com.rusty.museecho.gadget.GadgetService
 import com.rusty.museecho.gadget.PairingQr
 import com.rusty.museecho.gadget.PairingQrSender
 import com.rusty.museecho.gadget.PairingQrServer
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -251,42 +259,244 @@ fun PairingQrSendDialog(onDismiss: () -> Unit) {
     )
 }
 
+/** Which physical camera a QR-preview bind attempt targets. */
+internal enum class QrCameraFacing { BACK, FRONT }
+
+/** Bind-attempt order: the back camera first, the front one as fallback. */
+internal fun qrCameraCandidates(hasBack: Boolean, hasFront: Boolean): List<QrCameraFacing> =
+    listOfNotNull(
+        if (hasBack) QrCameraFacing.BACK else null,
+        if (hasFront) QrCameraFacing.FRONT else null,
+    )
+
+/** Readable name for a [CameraState] error code, shown in the failure message. */
+internal fun cameraErrorKindName(code: Int): String = when (code) {
+    CameraState.ERROR_STREAM_CONFIG -> "STREAM_CONFIG"
+    CameraState.ERROR_CAMERA_IN_USE -> "CAMERA_IN_USE"
+    CameraState.ERROR_MAX_CAMERAS_IN_USE -> "MAX_CAMERAS_IN_USE"
+    CameraState.ERROR_OTHER_RECOVERABLE_ERROR -> "OTHER_RECOVERABLE_ERROR"
+    CameraState.ERROR_CAMERA_DISABLED -> "CAMERA_DISABLED"
+    CameraState.ERROR_CAMERA_FATAL_ERROR -> "CAMERA_FATAL_ERROR"
+    CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> "DO_NOT_DISTURB_MODE_ENABLED"
+    else -> "UNKNOWN($code)"
+}
+
+/** Errors worth one retry on the same camera before falling back. */
+internal fun isRecoverableCameraError(code: Int): Boolean =
+    code == CameraState.ERROR_CAMERA_IN_USE ||
+        code == CameraState.ERROR_MAX_CAMERAS_IN_USE ||
+        code == CameraState.ERROR_OTHER_RECOVERABLE_ERROR
+
+/**
+ * Drives the QR preview's bind attempts. Every usable camera is tried in
+ * turn (back first, then front): a bind can succeed while the camera
+ * itself fails to open, and that error only arrives through
+ * [CameraState], so an open failure moves on to the next candidate
+ * instead of giving up. Recoverable errors (camera in use, too many
+ * cameras, other recoverable) first earn the same camera one retry
+ * after a short delay. Only when every candidate is exhausted is the
+ * failure reported, with the last error's kind named so it can be read
+ * off the screen. Preview and analysis request a 1280x720 stream with a
+ * closest-match fallback, so a quirky tablet HAL that would reject the
+ * default stream config still gets a supported size.
+ */
+private class QrCameraBinder(
+    private val activity: ComponentActivity,
+    private val previewView: PreviewView,
+    private val analyzerExecutor: Executor,
+    private val onScanned: (String) -> Unit,
+    private val onFrame: () -> Unit,
+    private val reportError: (String) -> Unit,
+) {
+    private val handler = Handler(Looper.getMainLooper())
+    private var provider: ProcessCameraProvider? = null
+    private var candidates: List<CameraSelector> = emptyList()
+    private var attemptIndex = 0
+    private var retriedCurrent = false
+    private var currentCamera: Camera? = null
+    private var currentObserver: Observer<CameraState>? = null
+    private var lastCameraErrorCode: Int? = null
+    private var lastBindFailure: String? = null
+    private var disposed = false
+
+    /** Elapsed-realtime of the latest successful bind; 0 = none yet. */
+    val lastBindAtMs = AtomicLong(0)
+
+    fun start(cameraProvider: ProcessCameraProvider) {
+        provider = cameraProvider
+        val facings = qrCameraCandidates(
+            hasBack = runCatching {
+                cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+            }.getOrDefault(false),
+            hasFront = runCatching {
+                cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+            }.getOrDefault(false),
+        )
+        candidates = facings.map { facing ->
+            when (facing) {
+                QrCameraFacing.BACK -> CameraSelector.DEFAULT_BACK_CAMERA
+                QrCameraFacing.FRONT -> CameraSelector.DEFAULT_FRONT_CAMERA
+            }
+        }
+        if (candidates.isEmpty()) {
+            reportError(
+                "使えるカメラが見つかりませんでした。この端末のカメラをアプリから使えない状態です。",
+            )
+            return
+        }
+        attemptIndex = 0
+        retriedCurrent = false
+        bindCurrent()
+    }
+
+    private fun bindCurrent() {
+        if (disposed) return
+        val cameraProvider = provider ?: return
+        val selector = candidates[attemptIndex]
+        try {
+            val resolutionSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(1280, 720),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                    ),
+                )
+                .build()
+            val preview = Preview.Builder()
+                .setResolutionSelector(resolutionSelector)
+                .build()
+            preview.surfaceProvider = previewView.surfaceProvider
+            val analysis = ImageAnalysis.Builder()
+                .setResolutionSelector(resolutionSelector)
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+            analysis.setAnalyzer(analyzerExecutor, QrCodeAnalyzer(onScanned, onFrame))
+            cameraProvider.unbindAll()
+            val camera = cameraProvider.bindToLifecycle(activity, selector, preview, analysis)
+            currentCamera = camera
+            lastBindAtMs.set(SystemClock.elapsedRealtime())
+            var handled = false
+            val observer = Observer<CameraState> { state ->
+                val error = state.error ?: return@Observer
+                if (handled || disposed) return@Observer
+                handled = true
+                onOpenError(error.code)
+            }
+            currentObserver = observer
+            camera.cameraInfo.cameraState.observe(activity, observer)
+        } catch (e: Exception) {
+            lastCameraErrorCode = null
+            lastBindFailure = e.message ?: "不明なエラー"
+            advance()
+        }
+    }
+
+    private fun onOpenError(code: Int) {
+        lastCameraErrorCode = code
+        lastBindFailure = null
+        if (isRecoverableCameraError(code) && !retriedCurrent) {
+            retriedCurrent = true
+            teardownCurrent()
+            handler.postDelayed({ bindCurrent() }, RETRY_DELAY_MS)
+        } else {
+            advance()
+        }
+    }
+
+    private fun advance() {
+        teardownCurrent()
+        attemptIndex++
+        retriedCurrent = false
+        if (attemptIndex < candidates.size) {
+            bindCurrent()
+        } else {
+            val code = lastCameraErrorCode
+            if (code != null) {
+                reportError(
+                    "カメラを開けませんでした。ほかのアプリがカメラを使っている場合は閉じてから、もう一度開いてください。" +
+                        "（エラーの種類： ${cameraErrorKindName(code)}）",
+                )
+            } else {
+                reportError("カメラを起動できませんでした： ${lastBindFailure ?: "不明なエラー"}")
+            }
+        }
+    }
+
+    private fun teardownCurrent() {
+        val camera = currentCamera
+        val observer = currentObserver
+        if (camera != null && observer != null) {
+            camera.cameraInfo.cameraState.removeObserver(observer)
+        }
+        currentCamera = null
+        currentObserver = null
+        runCatching { provider?.unbindAll() }
+    }
+
+    fun dispose() {
+        disposed = true
+        handler.removeCallbacksAndMessages(null)
+        teardownCurrent()
+    }
+
+    companion object {
+        private const val RETRY_DELAY_MS = 800L
+    }
+}
+
 /**
  * CameraX preview + analysis bound to the activity, unbound when the
- * dialog goes away. The camera is picked back-first with a front-camera
- * fallback (some tablets only expose a usable front camera), and every
- * failure reaches [onCameraError] so the dialog never sits black and
- * silent: no usable camera, a provider/bind failure, a camera that
- * binds but fails to open (that error only surfaces through
- * [CameraState]), or a bound camera whose frames never arrive.
+ * dialog goes away. Binding is delegated to [QrCameraBinder], which
+ * tries every usable camera in turn; every failure reaches
+ * [onCameraError] so the dialog never sits black and silent: no usable
+ * camera, a provider failure, every camera failing to open, or a bound
+ * camera whose frames never arrive (the watchdog below).
  */
 @Composable
 private fun QrCameraPreview(onScanned: (String) -> Unit, onCameraError: (String) -> Unit) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
-    var provider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-    var boundCamera by remember { mutableStateOf<Camera?>(null) }
-    var stateObserver by remember { mutableStateOf<Observer<CameraState>?>(null) }
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
     val frameSeen = remember { AtomicBoolean(false) }
+    val errorSurfaced = remember { AtomicBoolean(false) }
+    val binderHolder = remember { arrayOfNulls<QrCameraBinder>(1) }
+    // First failure wins: once the dialog shows an error, later attempt
+    // or watchdog reports must not replace it.
+    val reportError = remember {
+        { message: String ->
+            if (errorSurfaced.compareAndSet(false, true)) onCameraError(message)
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
-            val cam = boundCamera
-            val obs = stateObserver
-            if (cam != null && obs != null) cam.cameraInfo.cameraState.removeObserver(obs)
-            provider?.unbindAll()
+            binderHolder[0]?.dispose()
             analyzerExecutor.shutdown()
         }
     }
-    // A camera that bound but never delivers a frame (failed open,
-    // stuck HAL, a provider future that never completes) must not
-    // leave the dialog black and silent either.
+    // A camera that bound but never delivers a frame (stuck HAL) must
+    // not leave the dialog black and silent either. The six-second
+    // clock runs from the latest bind, so it stays quiet while the
+    // binder is still cycling through candidates or waiting out a
+    // retry; the long deadline covers a provider future that never
+    // completes at all.
     LaunchedEffect(Unit) {
-        delay(6_000)
-        if (!frameSeen.get()) {
-            onCameraError(
-                "カメラの映像が来ていません。ほかのアプリがカメラを使っている場合は閉じてから、もう一度開いてください。",
-            )
+        val startMs = SystemClock.elapsedRealtime()
+        while (!frameSeen.get() && !errorSurfaced.get()) {
+            delay(500)
+            if (frameSeen.get() || errorSurfaced.get()) break
+            val boundMs = binderHolder[0]?.lastBindAtMs?.get() ?: 0L
+            val now = SystemClock.elapsedRealtime()
+            val stuck = if (boundMs > 0L) {
+                now - boundMs >= NO_FRAME_AFTER_BIND_MS
+            } else {
+                now - startMs >= NO_BIND_DEADLINE_MS
+            }
+            if (stuck) {
+                reportError(
+                    "カメラの映像が来ていません。ほかのアプリがカメラを使っている場合は閉じてから、もう一度開いてください。",
+                )
+                break
+            }
         }
     }
     AndroidView(
@@ -295,51 +505,24 @@ private fun QrCameraPreview(onScanned: (String) -> Unit, onCameraError: (String)
                 scaleType = PreviewView.ScaleType.FILL_CENTER
             }
             if (activity == null) {
-                onCameraError("カメラを起動できませんでした")
+                reportError("カメラを起動できませんでした")
                 return@AndroidView previewView
             }
+            val binder = QrCameraBinder(
+                activity = activity,
+                previewView = previewView,
+                analyzerExecutor = analyzerExecutor,
+                onScanned = onScanned,
+                onFrame = { frameSeen.set(true) },
+                reportError = reportError,
+            )
+            binderHolder[0] = binder
             val future = ProcessCameraProvider.getInstance(ctx)
             future.addListener({
                 try {
-                    val cameraProvider = future.get()
-                    provider = cameraProvider
-                    val selector = listOf(
-                        CameraSelector.DEFAULT_BACK_CAMERA,
-                        CameraSelector.DEFAULT_FRONT_CAMERA,
-                    ).firstOrNull { sel ->
-                        runCatching { cameraProvider.hasCamera(sel) }.getOrDefault(false)
-                    }
-                    if (selector == null) {
-                        onCameraError(
-                            "使えるカメラが見つかりませんでした。この端末のカメラをアプリから使えない状態です。",
-                        )
-                    } else {
-                        val preview = Preview.Builder().build()
-                        preview.surfaceProvider = previewView.surfaceProvider
-                        val analysis = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .build()
-                        analysis.setAnalyzer(
-                            analyzerExecutor,
-                            QrCodeAnalyzer(onScanned) { frameSeen.set(true) },
-                        )
-                        cameraProvider.unbindAll()
-                        val camera = cameraProvider.bindToLifecycle(activity, selector, preview, analysis)
-                        boundCamera = camera
-                        // A bind can succeed while the camera itself
-                        // fails to open; that error only arrives here.
-                        val observer = Observer<CameraState> { state ->
-                            if (state.error != null) {
-                                onCameraError(
-                                    "カメラを開けませんでした。ほかのアプリがカメラを使っている場合は閉じてから、もう一度開いてください。",
-                                )
-                            }
-                        }
-                        stateObserver = observer
-                        camera.cameraInfo.cameraState.observe(activity, observer)
-                    }
+                    binder.start(future.get())
                 } catch (e: Exception) {
-                    onCameraError("カメラを起動できませんでした： ${e.message ?: "不明なエラー"}")
+                    reportError("カメラを起動できませんでした： ${e.message ?: "不明なエラー"}")
                 }
             }, ContextCompat.getMainExecutor(ctx))
             previewView
@@ -347,6 +530,9 @@ private fun QrCameraPreview(onScanned: (String) -> Unit, onCameraError: (String)
         modifier = Modifier.fillMaxSize(),
     )
 }
+
+private const val NO_FRAME_AFTER_BIND_MS = 6_000L
+private const val NO_BIND_DEADLINE_MS = 20_000L
 
 /** ZXing decoding over the camera's luminance plane, one result per decoded frame. */
 private class QrCodeAnalyzer(
