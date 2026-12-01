@@ -100,6 +100,8 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     var confirmUnpair by remember { mutableStateOf(false) }
     var pairingExportMsg by remember { mutableStateOf<String?>(null) }
     var pairingExported by remember { mutableStateOf<List<String>?>(null) }
+    var showQrReceive by remember { mutableStateOf(false) }
+    var showQrSend by remember { mutableStateOf(false) }
     var showPairing by remember { mutableStateOf(false) }
     var followUp by remember { mutableStateOf(prefs.followUp) }
     var museMsgs by remember { mutableStateOf(prefs.showMuseInitiated) }
@@ -225,6 +227,14 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 pairingExportLauncher.launch(null)
             }
         }) { Text("ペアリング情報を書き出す") }
+        TextButton(onClick = {
+            if (actions.pairingStateFiles().isEmpty()) {
+                pairingExported = null
+                pairingExportMsg = "まだ送るペアリング情報がありません。先にこの端末でペアリングしてください。"
+            } else {
+                showQrSend = true
+            }
+        }) { Text("QRコードで送る") }
         pairingExportMsg?.let { Body(it, Palette.muted) }
         pairingExported?.let { names ->
             Body("ペアリング情報を書き出しました（${names.joinToString("、")}）。", Palette.teal)
@@ -383,6 +393,8 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                             Body("トークンとペアリングが消えて、最初の設定画面に戻ります（アプリが再起動します）。設定はそのまま残ります。", Palette.amber)
                         }
                         PairingExportRow()
+                        TextButton(onClick = { showQrReceive = true }) { Text("QRコードでペアリング情報を受け取る") }
+                        Body("ペアリング済みのスマホでこの画面のQRコードを読み取ると、ペアリング情報をこの端末に送れます（同じWi-Fiにつないでください）。", Palette.muted)
                     }
 
                 }
@@ -1481,6 +1493,8 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 log.asReversed().forEach { Mono(it) }
             }
         }
+        if (showQrReceive) PairingQrReceiveDialog(onDismiss = { showQrReceive = false })
+        if (showQrSend) PairingQrSendDialog(onDismiss = { showQrSend = false })
     }
 }
 

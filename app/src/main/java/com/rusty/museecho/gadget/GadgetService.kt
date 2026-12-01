@@ -349,6 +349,7 @@ class GadgetService : Service() {
             ACTION_PAIR -> startPairing()
             ACTION_STOP_PAIR -> stopPairing("ペアリングをキャンセルしました")
             ACTION_RECONNECT -> runner.poke()
+            ACTION_IMPORT_PAIRING -> importReceivedPairing()
         }
         return START_STICKY
     }
@@ -386,6 +387,30 @@ class GadgetService : Service() {
                 file.delete()
                 GadgetState.log("$name を読み込みました")
             }.onFailure { GadgetState.log("$name を読み込めませんでした： ${it.message}") }
+        }
+    }
+
+    /**
+     * A pairing transfer (QR receive) has dropped the three files into the
+     * external files dir: import them like the startup path does. The
+     * runner re-reads the pairing record on its own, but the identity (and
+     * the chat session built on it) was captured at onCreate — when the
+     * imported identity differs, restart the process the way [unpair]
+     * does, so the app comes up on the imported identity, paired.
+     */
+    private fun importReceivedPairing() {
+        importDroppedFiles()
+        if (store.loadPairing() == null) return
+        if (store.loadOrCreateIdentity().mac.equals(identity.mac, ignoreCase = true)) {
+            runner.poke()
+            return
+        }
+        GadgetState.log("受け取ったペアリング情報で再起動します")
+        scope.launch {
+            delay(1_000)
+            getSharedPreferences("museecho", MODE_PRIVATE).edit().putLong("last_crash_relaunch", 0).commit()
+            ErrorLog.scheduleRelaunch(this@GadgetService)
+            android.os.Process.killProcess(android.os.Process.myPid())
         }
     }
 
@@ -2725,6 +2750,7 @@ class GadgetService : Service() {
         const val ACTION_PAIR = "com.rusty.museecho.PAIR"
         const val ACTION_STOP_PAIR = "com.rusty.museecho.STOP_PAIR"
         const val ACTION_RECONNECT = "com.rusty.museecho.RECONNECT"
+        const val ACTION_IMPORT_PAIRING = "com.rusty.museecho.IMPORT_PAIRING"
         private const val CHANNEL = "muse"
         private const val NOTIFICATION_ID = 1
         const val PAIRING_WINDOW_MS = 10 * 60_000L

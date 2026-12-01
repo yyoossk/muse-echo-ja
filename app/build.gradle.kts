@@ -132,8 +132,14 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     // WebSocket to the Muse VM, the device API, and image downloads.
     implementation(libs.okhttp)
-    // QR codes (the guest Wi-Fi code).
+    // QR codes (the guest Wi-Fi code, and the pairing-info transfer:
+    // ZXing encodes the receiving code and decodes the scanned one).
     implementation(libs.zxing.core)
+    // Camera for the pairing QR scanner (sender side).
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     // X25519 for the Noise handshake: Android 11's provider has no XDH, so the
     // whole protocol uses BouncyCastle's lightweight API (no JCA provider
     // registration, so it never shadows Android's own "BC").
