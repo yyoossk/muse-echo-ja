@@ -12,7 +12,10 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraState
 import androidx.camera.view.PreviewView
+import androidx.lifecycle.Observer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -199,7 +202,7 @@ fun PairingQrSendDialog(onDismiss: () -> Unit) {
                     sent -> Text("ペアリング情報を送りました。")
                     denied && !hasPermission -> Text(
                         "カメラの許可がないため、QRコードを読み取れません。" +
-                            "アプリの設定からカメラを許可してください。",
+                            "端末の設定で、このアプリの「カメラ」を許可してから、もう一度開いてください。",
                     )
                     !hasPermission -> Text("カメラの許可を確認しています…")
                     cameraError != null -> Text(cameraError!!)
@@ -248,17 +251,42 @@ fun PairingQrSendDialog(onDismiss: () -> Unit) {
     )
 }
 
-/** CameraX preview + analysis bound to the activity, unbound when the dialog goes away. */
+/**
+ * CameraX preview + analysis bound to the activity, unbound when the
+ * dialog goes away. The camera is picked back-first with a front-camera
+ * fallback (some tablets only expose a usable front camera), and every
+ * failure reaches [onCameraError] so the dialog never sits black and
+ * silent: no usable camera, a provider/bind failure, a camera that
+ * binds but fails to open (that error only surfaces through
+ * [CameraState]), or a bound camera whose frames never arrive.
+ */
 @Composable
 private fun QrCameraPreview(onScanned: (String) -> Unit, onCameraError: (String) -> Unit) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     var provider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var stateObserver by remember { mutableStateOf<Observer<CameraState>?>(null) }
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
+    val frameSeen = remember { AtomicBoolean(false) }
     DisposableEffect(Unit) {
         onDispose {
+            val cam = boundCamera
+            val obs = stateObserver
+            if (cam != null && obs != null) cam.cameraInfo.cameraState.removeObserver(obs)
             provider?.unbindAll()
             analyzerExecutor.shutdown()
+        }
+    }
+    // A camera that bound but never delivers a frame (failed open,
+    // stuck HAL, a provider future that never completes) must not
+    // leave the dialog black and silent either.
+    LaunchedEffect(Unit) {
+        delay(6_000)
+        if (!frameSeen.get()) {
+            onCameraError(
+                "カメラの映像が来ていません。ほかのアプリがカメラを使っている場合は閉じてから、もう一度開いてください。",
+            )
         }
     }
     AndroidView(
@@ -275,16 +303,41 @@ private fun QrCameraPreview(onScanned: (String) -> Unit, onCameraError: (String)
                 try {
                     val cameraProvider = future.get()
                     provider = cameraProvider
-                    val preview = Preview.Builder().build()
-                    preview.surfaceProvider = previewView.surfaceProvider
-                    val analysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                    analysis.setAnalyzer(analyzerExecutor, QrCodeAnalyzer(onScanned))
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        activity, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis,
-                    )
+                    val selector = listOf(
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        CameraSelector.DEFAULT_FRONT_CAMERA,
+                    ).firstOrNull { sel ->
+                        runCatching { cameraProvider.hasCamera(sel) }.getOrDefault(false)
+                    }
+                    if (selector == null) {
+                        onCameraError(
+                            "使えるカメラが見つかりませんでした。この端末のカメラをアプリから使えない状態です。",
+                        )
+                    } else {
+                        val preview = Preview.Builder().build()
+                        preview.surfaceProvider = previewView.surfaceProvider
+                        val analysis = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                        analysis.setAnalyzer(
+                            analyzerExecutor,
+                            QrCodeAnalyzer(onScanned) { frameSeen.set(true) },
+                        )
+                        cameraProvider.unbindAll()
+                        val camera = cameraProvider.bindToLifecycle(activity, selector, preview, analysis)
+                        boundCamera = camera
+                        // A bind can succeed while the camera itself
+                        // fails to open; that error only arrives here.
+                        val observer = Observer<CameraState> { state ->
+                            if (state.error != null) {
+                                onCameraError(
+                                    "カメラを開けませんでした。ほかのアプリがカメラを使っている場合は閉じてから、もう一度開いてください。",
+                                )
+                            }
+                        }
+                        stateObserver = observer
+                        camera.cameraInfo.cameraState.observe(activity, observer)
+                    }
                 } catch (e: Exception) {
                     onCameraError("カメラを起動できませんでした： ${e.message ?: "不明なエラー"}")
                 }
@@ -296,7 +349,10 @@ private fun QrCameraPreview(onScanned: (String) -> Unit, onCameraError: (String)
 }
 
 /** ZXing decoding over the camera's luminance plane, one result per decoded frame. */
-private class QrCodeAnalyzer(private val onText: (String) -> Unit) : ImageAnalysis.Analyzer {
+private class QrCodeAnalyzer(
+    private val onText: (String) -> Unit,
+    private val onFrame: () -> Unit = {},
+) : ImageAnalysis.Analyzer {
     private val reader = MultiFormatReader().apply {
         setHints(
             mapOf(
@@ -307,6 +363,7 @@ private class QrCodeAnalyzer(private val onText: (String) -> Unit) : ImageAnalys
     }
 
     override fun analyze(image: ImageProxy) {
+        onFrame()
         try {
             val plane = image.planes[0]
             val buffer = plane.buffer

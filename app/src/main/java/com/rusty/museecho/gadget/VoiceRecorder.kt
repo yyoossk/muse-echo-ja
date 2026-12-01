@@ -144,7 +144,7 @@ class VoiceRecorder(
         if (worker != Thread.currentThread()) worker?.join(1000)
         worker = null
         val data = synchronized(pcm) { pcm.toByteArray() }
-        if (data.size < RATE * 2 * MIN_MS / 1000 || !spoke) return null
+        if (!shouldSend(spoke, data.size)) return null
         return wav(data)
     }
 
@@ -162,6 +162,17 @@ class VoiceRecorder(
         const val SILENCE_MS = 1_100L
         const val NO_SPEECH_MS = 6_000L
         const val HANDS_FREE_MAX_MS = 25_000L
+
+        /**
+         * Whether a finished note may be sent at all: only when speech
+         * was actually heard during it, and it is at least [MIN_MS]
+         * long. A note that captured nothing spoken is never sent.
+         * Every recording path (wake word, talk button, follow-up,
+         * barge-in, max-duration cutoff) ends in [stop], so this is
+         * the single gate they all share.
+         */
+        fun shouldSend(spoke: Boolean, pcmBytes: Int): Boolean =
+            spoke && pcmBytes >= RATE * 2 * MIN_MS / 1000
 
         fun wav(pcm: ByteArray, rate: Int = RATE): ByteArray {
             val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {

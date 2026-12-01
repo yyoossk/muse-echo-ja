@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * First-launch runtime permissions: Bluetooth (pairing), microphone
-     * (voice) and notifications. The Echo got these granted over adb; a phone
+     * (voice), camera (the QR pairing scanner) and notifications. The Echo got these granted over adb; a phone
      * install has to ask, and until now nothing did — so the gadget service's
      * foreground start was refused and even saving the SDK token failed with
      * "service not started". Whatever the user answers, (re)start the service
@@ -307,7 +307,12 @@ class MainActivity : ComponentActivity() {
 
     /** Runtime permissions the gadget still needs; empty when all are granted. */
     private fun missingStartupPermissions(): Array<String> {
-        val wanted = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        val wanted = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            // The QR pairing scanner's camera, asked here with all the
+            // others at first launch — not lazily when the dialog opens.
+            Manifest.permission.CAMERA,
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             wanted += Manifest.permission.BLUETOOTH_SCAN
             wanted += Manifest.permission.BLUETOOTH_ADVERTISE

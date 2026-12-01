@@ -366,13 +366,16 @@ fun MuseEchoApp(actions: UiActions) {
             ) {
                 StatusTray(actions)
                 MicWaveStrip()
-            }
-            UpdateChip(Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp), actions)
-            Row(Modifier.align(Alignment.TopEnd).padding(6.dp).onSizeChanged { iconsWidth = it.width }) {
+                // Mic on/off, beside the status chips and the
+                // waveform it gates: off stops the wake word and
+                // voice notes (GadgetService.setMicOff).
                 IconButton(onClick = { actions.setMicOff(!micOff) }) {
                     Icon(if (micOff) Icons.Filled.MicOff else Icons.Filled.Mic, if (micOff) "マイクをオンにする" else "マイクをオフにする",
                         tint = if (micOff) Palette.coral else Palette.muted)
                 }
+            }
+            UpdateChip(Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp), actions)
+            Row(Modifier.align(Alignment.TopEnd).padding(6.dp).onSizeChanged { iconsWidth = it.width }) {
                 // Guest Wi-Fi: a QR code visitors can scan to join.
                 val guestWifi by GadgetState.guestWifi.collectAsState()
                 if (guestWifi) {
