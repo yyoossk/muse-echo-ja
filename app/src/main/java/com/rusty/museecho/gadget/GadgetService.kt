@@ -29,6 +29,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -1281,7 +1282,37 @@ class GadgetService : Service() {
         // Somebody actually spoke: the streak of empty wakes is broken.
         val prefs = Prefs(this)
         if (prefs.falseWakeEvents.isNotEmpty()) prefs.falseWakeEvents = ""
-        talk(null, wav)
+        sendVoiceTurn(wav)
+    }
+
+    /**
+     * Send a finished voice note. When the SenseVoice model is on the
+     * device, the note is transcribed to Japanese HERE and sent as a
+     * text turn, so Muse's server-side transcription — which turns
+     * the user's Japanese into English — never sees it. The
+     * transcription runs on a background thread while the WAITING
+     * state (and its cue) shows. Without the model, or when
+     * transcription fails or hears nothing, the note goes as audio
+     * exactly as it always did: a turn is never lost to transcription.
+     */
+    private fun sendVoiceTurn(wav: ByteArray) {
+        if (!SenseVoiceModel.present(this)) {
+            talk(null, wav)
+            return
+        }
+        enterWaiting()
+        scope.launch {
+            val heard = withContext(Dispatchers.Default) {
+                runCatching {
+                    SenseVoice.transcribe(this@GadgetService, wav.copyOfRange(44, wav.size))
+                }.getOrNull()
+            }
+            when (VoiceTurnRoute.decide(modelPresent = true, transcript = heard)) {
+                VoiceTurnRoute.Send.TEXT ->
+                    talk(VoiceTurnRoute.textToSend(heard), null)
+                VoiceTurnRoute.Send.AUDIO -> talk(null, wav)
+            }
+        }
     }
 
     /**
@@ -2177,6 +2208,9 @@ class GadgetService : Service() {
     }
 
     fun wakeModelPresent() = wakeWord.modelPresent
+
+    /** True once the SenseVoice transcription model is downloaded. */
+    fun senseVoiceModelPresent() = SenseVoiceModel.present(this)
 
     /** The system TTS voices for the Setup picker: (name, label) pairs; empty until the engine is ready. */
     fun speakerVoices(): List<Pair<String, String>> = speaker.voiceChoices()

@@ -629,6 +629,43 @@ class MainActivity : ComponentActivity() {
             GadgetService.instance?.stopSpeaking()
         }
 
+        override fun senseVoiceModelPresent(): Boolean =
+            GadgetService.instance?.senseVoiceModelPresent()
+                ?: com.rusty.museecho.gadget.SenseVoiceModel.present(this@MainActivity)
+
+        override suspend fun downloadSenseVoiceModel(
+            control: com.rusty.museecho.gadget.DownloadControl,
+            onProgress: (Int) -> Unit,
+            onDetail: (String) -> Unit,
+        ): String? {
+            // Same notification mirroring as the wake-model download.
+            // No service hand-off on success: transcription reads the
+            // model fresh on the next voice turn.
+            val label = "音声の文字起こしモデル"
+            var lastPct = 0
+            var lastDetail: String? = null
+            val problem = com.rusty.museecho.gadget.SenseVoiceModel.download(
+                applicationContext, control,
+                onProgress = { p ->
+                    lastPct = p
+                    com.rusty.museecho.gadget.DownloadNotify.progress(applicationContext, label, p, lastDetail)
+                    onProgress(p)
+                },
+                onDetail = { d ->
+                    lastDetail = d
+                    com.rusty.museecho.gadget.DownloadNotify.progress(applicationContext, label, lastPct, d)
+                    onDetail(d)
+                },
+            )
+            when {
+                problem == null -> com.rusty.museecho.gadget.DownloadNotify.finished(applicationContext, label, ok = true)
+                problem == com.rusty.museecho.gadget.DownloadControl.CANCELLED_MESSAGE ->
+                    com.rusty.museecho.gadget.DownloadNotify.clear(applicationContext)
+                else -> com.rusty.museecho.gadget.DownloadNotify.finished(applicationContext, label, ok = false)
+            }
+            return problem
+        }
+
         override fun skipSentence() {
             GadgetService.instance?.skipSentence()
         }

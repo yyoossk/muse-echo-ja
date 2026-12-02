@@ -75,6 +75,7 @@ private val SECTION_INDEX: List<Pair<String, String>> = listOf(
     "muse" to "Muse", "token" to "トークン", "pairing" to "ペアリング", "dispname" to "名前",
     "laptop" to "ノートPC", "quick" to "クイックアクション", "clockface" to "文字盤", "frame" to "フォトフレーム",
     "still" to "静止", "energy" to "元気", "wakesens" to "感度", "wake" to "ウェイクワード",
+    "sensevoice" to "文字起こし",
     "behaviour" to "動作", "weatherloc" to "天気の場所", "update" to "アップデート", "backup" to "バックアップ",
     "theme" to "テーマ", "background" to "背景", "pages" to "ページ", "home" to "ホームと部屋",
     "wellness" to "健康", "night" to "夜間画面", "quiet" to "おやすみ時間", "errors" to "エラー記録",
@@ -141,6 +142,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     var wakePhrase by remember { mutableStateOf(actions.wakePhrase()) }
     var wakeMessage by remember { mutableStateOf<String?>(null) }
     var wakeModel by remember { mutableStateOf(actions.wakeModelPresent()) }
+    var senseVoiceModel by remember { mutableStateOf(actions.senseVoiceModelPresent()) }
     // The settings column's scroll position and where each section starts,
     // for the index at the top of the column.
     val settingsScroll = rememberScrollState()
@@ -667,6 +669,48 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         customMsg = "保存しました（${entries.size}件）"
                     }) { Text("命令を保存") }
                     customMsg?.let { Body(it, Palette.teal) }
+                }
+
+                Section("sensevoice", "音声の文字起こし") {
+                    Body(if (senseVoiceModel) "話した声は、この端末の中で日本語の文字に変えてから送ります。Meta のサーバーでの文字起こしは通らないので、日本語が英語に化けません。" else
+                        "音声モデル（SenseVoice）がまだ入っていません。入れるまでは、話した声は今まで通り音声のまま送られます。", if (senseVoiceModel) Palette.muted else Palette.coral)
+                    Body("モデル：${if (senseVoiceModel) "あり" else "なし"}", if (senseVoiceModel) Palette.teal else Palette.coral)
+                    var svProgress by remember { mutableStateOf<Int?>(null) }
+                    var svDetail by remember { mutableStateOf<String?>(null) }
+                    var svMessage by remember { mutableStateOf<String?>(null) }
+                    var svControl by remember { mutableStateOf<DownloadControl?>(null) }
+                    if (svProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { (svProgress ?: 0) / 100f },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        )
+                        Body("ダウンロード中… ${svProgress}%", Palette.muted)
+                        svDetail?.let { Body(it, Palette.muted) }
+                        OutlinedButton(onClick = { svControl?.cancel() }) { Text("ダウンロードを中止") }
+                    } else {
+                        OutlinedButton(onClick = {
+                            svMessage = null
+                            svProgress = 0
+                            val control = DownloadControl()
+                            svControl = control
+                            val replacing = senseVoiceModel
+                            uiScope.launch {
+                                val problem = actions.downloadSenseVoiceModel(control, { p -> svProgress = p }) { d -> svDetail = d }
+                                svProgress = null
+                                svDetail = null
+                                svControl = null
+                                if (problem == null) {
+                                    senseVoiceModel = true
+                                    svMessage = if (replacing) "モデルを入れ直しました。音声が日本語の文字で送られます。"
+                                        else "モデルをダウンロードしました。音声が日本語の文字で送られます。"
+                                } else {
+                                    svMessage = problem
+                                }
+                            }
+                        }) { Text(if (senseVoiceModel) "モデルを入れ直す（約239MB）" else "モデルをダウンロード（約239MB）") }
+                    }
+                    svMessage?.let { Body(it, if (it.contains("しました")) Palette.teal else Palette.coral) }
+                    Body("認識は端末の中で行います。精度は SenseVoice モデル（小型）の範囲です。ウェイクワードのモデルとは別で、そちらには影響しません。", Palette.muted)
                 }
 
                 Section("behaviour", "動作") {
