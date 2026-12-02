@@ -42,6 +42,27 @@ class VoiceRecorder(
         private set
 
     /**
+     * Per-buffer RMS of the note being recorded, one entry per read
+     * buffer ([RATE]/20 samples = one [VoiceTrim] frame), measured in
+     * the read loop as the audio arrives. This is the overlap the
+     * on-device transcription gets from the recording: the silence
+     * analysis [VoiceTrim] needs after the note ends is already done,
+     * so the post-stop path never re-scans the audio for energy.
+     * (The recogniser's own feature extraction cannot overlap this
+     * way — SenseVoice's offline API consumes a finished waveform —
+     * so the conversion to float samples still happens at decode
+     * time, on the trimmed audio only.)
+     */
+    private val frameRmsList = mutableListOf<Double>()
+
+    /** [frameRmsList] as of the last [stop]: the finished note's energy map. */
+    @Volatile
+    private var stoppedFrameRms = DoubleArray(0)
+
+    /** The energy map of the most recently stopped note (see [frameRmsList]); empty if none. */
+    fun lastFrameRms(): DoubleArray = stoppedFrameRms
+
+    /**
      * Start recording. [onLimit] fires when the note should end on its own:
      * at [MAX_SECONDS], or with [endOnSilence] once speech has been followed
      * by [SILENCE_MS] of quiet (or nothing was said within [NO_SPEECH_MS]).
@@ -57,6 +78,8 @@ class VoiceRecorder(
         val source = opened.source
         var sourceNoted = false
         synchronized(pcm) { pcm.reset() }
+        frameRmsList.clear()
+        stoppedFrameRms = DoubleArray(0)
         spoke = !endOnSilence
         recording = true
         record.startRecording()
@@ -84,6 +107,13 @@ class VoiceRecorder(
                     }
                     level = peak / 32768f
                     onLevel(level)
+                    // The buffer's energy, measured as it arrives (see
+                    // frameRmsList): the transcription's silence
+                    // analysis reuses this instead of re-scanning.
+                    var sumSq = 0.0
+                    for (i in 0 until n) sumSq += buf[i].toDouble() * buf[i]
+                    val rms = kotlin.math.sqrt(sumSq / n)
+                    frameRmsList.add(rms)
                     if (!sourceNoted && peak > 0) {
                         // Real input on this source: remember it so the
                         // next recording (and the wake listener) start here.
@@ -93,9 +123,6 @@ class VoiceRecorder(
                     }
                     if (endOnSilence) {
                         val now = System.currentTimeMillis()
-                        var sum = 0.0
-                        for (i in 0 until n) sum += buf[i].toDouble() * buf[i]
-                        val rms = kotlin.math.sqrt(sum / n)
                         peakRms = maxOf(peakRms, rms)
                         if (rms > speechAbove()) {
                             heardSpeech = true
@@ -143,6 +170,7 @@ class VoiceRecorder(
         recording = false
         if (worker != Thread.currentThread()) worker?.join(1000)
         worker = null
+        stoppedFrameRms = frameRmsList.toDoubleArray()
         val data = synchronized(pcm) { pcm.toByteArray() }
         if (!shouldSend(spoke, data.size)) return null
         return wav(data)
@@ -159,7 +187,7 @@ class VoiceRecorder(
         const val MAX_SECONDS = 90
         const val MIN_MS = 400
         const val MIN_SPEECH_RMS = 120.0
-        const val SILENCE_MS = 1_100L
+        const val SILENCE_MS = 700L
         const val NO_SPEECH_MS = 6_000L
         const val HANDS_FREE_MAX_MS = 25_000L
 

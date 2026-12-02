@@ -284,6 +284,7 @@ class GadgetService : Service() {
         )
         applyWakeWord()
         checkModelsAtStartup()
+        preloadSenseVoice()
         // A small cue while Muse is thinking (after listening, before
         // the reply starts). It is fired directly where the talk state
         // enters WAITING (see enterWaiting) so a brief wait can't be
@@ -416,6 +417,9 @@ class GadgetService : Service() {
             }
             val prefs = Prefs(this)
             if (litSince > 0 && System.currentTimeMillis() - litSince >= 120_000) morningStartsEarly()
+            // A SenseVoice recogniser left resident for fast starts is
+            // released again after a long idle (see SenseVoiceMemory).
+            SenseVoice.releaseIfIdle(System.currentTimeMillis())
             val quiet = QuietHours.isQuiet(prefs)
             maybeWeeklyRestart(prefs, quiet)
             maybeAutoSensitivity(prefs)
@@ -1286,33 +1290,69 @@ class GadgetService : Service() {
     }
 
     /**
-     * Send a finished voice note. When the SenseVoice model is on the
-     * device, the note is transcribed to Japanese HERE and sent as a
-     * text turn, so Muse's server-side transcription — which turns
-     * the user's Japanese into English — never sees it. The
-     * transcription runs on a background thread while the WAITING
-     * state (and its cue) shows. Without the model, or when
-     * transcription fails or hears nothing, the note goes as audio
-     * exactly as it always did: a turn is never lost to transcription.
+     * Send a finished voice note. When on-device transcription is on
+     * (the 「端末で文字起こしする」 setting — off is the speed-priority
+     * mode) and the SenseVoice model is on the device, the note is
+     * first transcribed here, on the device, and sent as a text turn:
+     * Muse's server-side transcription hears the user's Japanese as
+     * English, and the on-device model's Japanese text never goes
+     * through it. The transcription runs on a background thread behind
+     * the usual WAITING state, on SenseVoice's own recogniser —
+     * nothing is shared with the Vosk wake listener, whose model and
+     * recognisers are separate; the listener is still paused for the
+     * duration of the decode so the two never fight over the CPU (or
+     * the microphone), and re-applied afterwards through the usual
+     * path. Any failure — setting off, no model, low memory, a
+     * transcription error, an empty transcript — falls back to sending
+     * the audio exactly as before, so a turn is never lost to the
+     * transcription attempt. ([VoiceTurnRoute] decides.)
      */
     private fun sendVoiceTurn(wav: ByteArray) {
-        if (!SenseVoiceModel.present(this)) {
+        val enabled = Prefs(this).transcribeOnDevice
+        if (!enabled || !SenseVoiceModel.present(this)) {
             talk(null, wav)
             return
         }
         enterWaiting()
+        GadgetState.setTranscribing(true)
         scope.launch {
-            val heard = withContext(Dispatchers.Default) {
-                runCatching {
-                    SenseVoice.transcribe(this@GadgetService, wav.copyOfRange(44, wav.size))
-                }.getOrNull()
-            }
-            when (VoiceTurnRoute.decide(modelPresent = true, transcript = heard)) {
-                VoiceTurnRoute.Send.TEXT ->
-                    talk(VoiceTurnRoute.textToSend(heard), null)
-                VoiceTurnRoute.Send.AUDIO -> talk(null, wav)
+            try {
+                wakeWord.pause()
+                val heard = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    runCatching {
+                        SenseVoice.transcribe(this@GadgetService, wav.copyOfRange(44, wav.size), recorder.lastFrameRms())
+                    }.getOrNull()
+                }
+                when (VoiceTurnRoute.decide(modelPresent = true, transcript = heard, enabled = enabled)) {
+                    VoiceTurnRoute.Send.TEXT -> talk(VoiceTurnRoute.textToSend(heard), null)
+                    VoiceTurnRoute.Send.AUDIO -> talk(null, wav)
+                }
+            } finally {
+                GadgetState.setTranscribing(false)
+                wakeWord.resume()
+                applyWakeWord()
             }
         }
+    }
+
+    /**
+     * Build the SenseVoice recogniser ahead of the first note (it is
+     * then kept resident; see SenseVoice). Called once the service is
+     * up and again when the model download completes, so the download
+     * is followed by a ready recogniser rather than a slow first note.
+     */
+    fun preloadSenseVoice() {
+        scope.launch {
+            if (Prefs(this@GadgetService).transcribeOnDevice) {
+                runCatching { SenseVoice.preload(this@GadgetService) }
+            }
+        }
+    }
+
+    /** System memory pressure: hand the SenseVoice recogniser's memory back (see [SenseVoiceMemory]). */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        SenseVoice.releaseForTrim(level)
     }
 
     /**
@@ -2856,6 +2896,17 @@ class Prefs(context: Context) {
         get() = prefs.getInt("mic_source", -1)
         set(v) = prefs.edit().putInt("mic_source", v).apply()
 
+    /**
+     * Transcribe voice notes on this device (SenseVoice) and send them
+     * as Japanese text; OFF is the speed-priority mode — the note goes
+     * as audio exactly as before. Device-local like [micSource]: it is
+     * in EchoBackup's KEEP_LOCAL, so a backup restored onto another
+     * device never carries this device's choice with it.
+     */
+    var transcribeOnDevice: Boolean
+        get() = prefs.getBoolean("transcribe_on_device", TRANSCRIBE_ON_DEVICE_DEFAULT)
+        set(v) = prefs.edit().putBoolean("transcribe_on_device", v).apply()
+
     /** Weather location; defaults to Jacksonville, FL (Sofa's setting). */
     var weatherLat: Double
         get() = prefs.getFloat("weather_lat", 30.3322f).toDouble()
@@ -3113,6 +3164,9 @@ class Prefs(context: Context) {
         const val WAKE_WORD_ENABLED_DEFAULT = true
         const val MIC_OFF_DEFAULT = false
 
+        /** On-device transcription is on unless the user chose the speed-priority mode. */
+        const val TRANSCRIBE_ON_DEVICE_DEFAULT = true
+
         /** Every SharedPreferences key owned by [Prefs] (see [resetToDefaults]). */
         private val RESET_KEYS = listOf(
             "ambience", "announced_alerts", "auto_brightness", "auto_export_freq", "auto_export_keep",
@@ -3132,7 +3186,7 @@ class Prefs(context: Context) {
             "quiet_end_weekend", "quiet_skip_until", "quiet_start", "quiet_start_weekend",
             "quiet_until", "return_to_front", "room_sense", "show_gadget_alerts",
             "show_muse_initiated", "show_server_pill", "speak_replies", "still_until", "theme",
-            "thing_history", "thinking_cue", "barge_in", "false_wake_events", "false_wake_suggested_ms", "timer_countdown_voice", "timer_volume", "tts_auto_volume", "tts_engine", "tts_pitch", "tts_rate", "tts_rate_system", "tts_sentence_pause_ms", "tts_voice", "ui_sounds", "update_window_enabled", "update_window_end", "update_window_start", "user_name", "voice_level",
+            "thing_history", "thinking_cue", "barge_in", "false_wake_events", "false_wake_suggested_ms", "timer_countdown_voice", "timer_volume", "transcribe_on_device", "tts_auto_volume", "tts_engine", "tts_pitch", "tts_rate", "tts_rate_system", "tts_sentence_pause_ms", "tts_voice", "ui_sounds", "update_window_enabled", "update_window_end", "update_window_start", "user_name", "voice_level",
             "wake_auto_sensitivity", "wake_low_memory", "wake_model_offered", "wake_pause_until", "wake_phrase", "wake_phrase_2", "wake_sensitivity", "wake_word", "warm_evenings",
             "weather_accents", "weather_lat", "weather_lon", "weather_prefecture", "wellness_end", "wellness_eyes",
             "wellness_start", "wellness_stretch", "wellness_water",

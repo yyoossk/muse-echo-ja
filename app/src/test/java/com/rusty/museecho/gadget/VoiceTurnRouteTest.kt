@@ -62,4 +62,18 @@ class VoiceTurnRouteTest {
             VoiceTurnRoute.decide(modelPresent = true, transcript = "  \n "),
         )
     }
+
+    @Test
+    fun settingOffSendsAudioEvenWithTranscript() {
+        // The speed-priority mode (「端末で文字起こしする」 off): the
+        // note goes as audio no matter what a transcription would say.
+        assertEquals(
+            VoiceTurnRoute.Send.AUDIO,
+            VoiceTurnRoute.decide(modelPresent = true, transcript = "天気を教えて", enabled = false),
+        )
+        assertEquals(
+            VoiceTurnRoute.Send.AUDIO,
+            VoiceTurnRoute.decide(modelPresent = false, transcript = null, enabled = false),
+        )
+    }
 }

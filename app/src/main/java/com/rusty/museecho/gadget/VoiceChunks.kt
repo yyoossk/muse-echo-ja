@@ -1,0 +1,69 @@
+package com.rusty.museecho.gadget
+
+/**
+ * Chunked decoding for on-device transcription (SenseVoice speed fix:
+ * a long note is decoded in bounded pieces instead of one long pass).
+ * The note is cut at the quietest frame near each 15-second mark —
+ * mid-word cuts would cost accuracy, silence cuts cost nothing — and
+ * each chunk is decoded in turn; the texts are joined in order.
+ *
+ * The chunks are decoded sequentially on the one cached recogniser, on
+ * purpose: a second recogniser instance would hold another copy of the
+ * 239 MB model, which the Echo's memory cannot afford. Sequential
+ * chunking still wins: the decoder's per-chunk state stays small, and
+ * a failure loses one chunk's text, not the whole note's shape.
+ *
+ * Pure and unit-tested.
+ */
+object VoiceChunks {
+    /** Longest single decode: 15 s of 16 kHz audio. */
+    const val MAX_CHUNK_SAMPLES = 15 * VoiceRecorder.RATE
+
+    /** How far either side of the 15 s mark to look for a quiet cut point: 3 s. */
+    const val SEARCH_SAMPLES = 3 * VoiceRecorder.RATE
+
+    /** Split [pcm] (16 kHz mono PCM16) into chunks of at most ~[MAX_CHUNK_SAMPLES] samples. */
+    fun split(pcm: ByteArray): List<ByteArray> {
+        val total = pcm.size / 2
+        if (total <= MAX_CHUNK_SAMPLES) return listOf(pcm)
+        val ranges = splitRanges(total, VoiceTrim.frameRms(pcm), VoiceTrim.FRAME_SAMPLES)
+        return ranges.map { (s, e) -> pcm.copyOfRange(s * 2, e * 2) }
+    }
+
+    /**
+     * Sample ranges [start, end) covering [totalSamples], cut at the
+     * quietest frame within [SEARCH_SAMPLES] of each [MAX_CHUNK_SAMPLES]
+     * mark (or exactly at the mark when no frame data is available).
+     */
+    fun splitRanges(totalSamples: Int, frameRms: DoubleArray, frameSamples: Int): List<Pair<Int, Int>> {
+        if (totalSamples <= 0 || frameSamples <= 0) return listOf(0 to maxOf(totalSamples, 0))
+        val out = mutableListOf<Pair<Int, Int>>()
+        var pos = 0
+        while (totalSamples - pos > MAX_CHUNK_SAMPLES) {
+            val target = pos + MAX_CHUNK_SAMPLES
+            var cut = target
+            if (frameRms.isNotEmpty()) {
+                val loFrame = maxOf(0, (target - SEARCH_SAMPLES) / frameSamples)
+                val hiFrame = minOf(frameRms.size - 1, (target + SEARCH_SAMPLES) / frameSamples)
+                var cutFrame = target / frameSamples
+                var best = Double.MAX_VALUE
+                for (f in loFrame..hiFrame) {
+                    if (frameRms[f] < best) {
+                        best = frameRms[f]
+                        cutFrame = f
+                    }
+                }
+                cut = cutFrame * frameSamples
+            }
+            cut = cut.coerceIn(pos + frameSamples, totalSamples)
+            out.add(pos to cut)
+            pos = cut
+        }
+        out.add(pos to totalSamples)
+        return out
+    }
+
+    /** The note's text from its chunks' texts: blanks dropped, joined in order (Japanese needs no separator). */
+    fun joinTexts(parts: List<String>): String =
+        parts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("").trim()
+}

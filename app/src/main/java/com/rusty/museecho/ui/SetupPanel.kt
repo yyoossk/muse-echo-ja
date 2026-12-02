@@ -675,6 +675,11 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     Body(if (senseVoiceModel) "話した声は、この端末の中で日本語の文字に変えてから送ります。Meta のサーバーでの文字起こしは通らないので、日本語が英語に化けません。" else
                         "音声モデル（SenseVoice）がまだ入っていません。入れるまでは、話した声は今まで通り音声のまま送られます。", if (senseVoiceModel) Palette.muted else Palette.coral)
                     Body("モデル：${if (senseVoiceModel) "あり" else "なし"}", if (senseVoiceModel) Palette.teal else Palette.coral)
+                    var transcribeOn by remember { mutableStateOf(prefs.transcribeOnDevice) }
+                    ToggleRow("端末で文字起こしする", "オフにすると速さ優先になり、声は今まで通り音声のまま送ります。この端末だけの設定です", transcribeOn) {
+                        transcribeOn = it
+                        prefs.transcribeOnDevice = it
+                    }
                     var svProgress by remember { mutableStateOf<Int?>(null) }
                     var svDetail by remember { mutableStateOf<String?>(null) }
                     var svMessage by remember { mutableStateOf<String?>(null) }

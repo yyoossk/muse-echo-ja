@@ -639,8 +639,7 @@ class MainActivity : ComponentActivity() {
             onDetail: (String) -> Unit,
         ): String? {
             // Same notification mirroring as the wake-model download.
-            // No service hand-off on success: transcription reads the
-            // model fresh on the next voice turn.
+            // On success the service preloads the recogniser (below).
             val label = "音声の文字起こしモデル"
             var lastPct = 0
             var lastDetail: String? = null
@@ -663,6 +662,9 @@ class MainActivity : ComponentActivity() {
                     com.rusty.museecho.gadget.DownloadNotify.clear(applicationContext)
                 else -> com.rusty.museecho.gadget.DownloadNotify.finished(applicationContext, label, ok = false)
             }
+            // A finished download leaves a ready recogniser behind, so
+            // the first note after it doesn't pay the model load.
+            if (problem == null) GadgetService.instance?.preloadSenseVoice()
             return problem
         }
 
