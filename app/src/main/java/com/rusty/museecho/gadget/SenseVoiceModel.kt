@@ -50,9 +50,22 @@ object SenseVoiceModel {
      */
     const val VERIFIED_FILE = "verified.stamp"
 
-    /** The directory [SenseVoice] loads the model from. */
-    fun dir(context: Context): File =
+    /** This app's own model folder, the layout from before model sharing. */
+    fun privateDir(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.filesDir, DIR_NAME)
+
+    /**
+     * The directory [SenseVoice] loads the model from (round-5
+     * lightweighting): the shared folder when it holds a complete
+     * copy — one download then serves both Muse apps on the device
+     * — else this app's private folder (see [SharedModels]).
+     */
+    fun dir(context: Context): File =
+        SharedModels.resolveDir(privateDir(context), SharedModels.sharedDir(context, DIR_NAME)) { presentIn(it) }
+
+    /** Where a download installs to: the shared folder when this app may write there, else the private one. */
+    fun installDir(context: Context): File =
+        SharedModels.installDir(privateDir(context), SharedModels.sharedDir(context, DIR_NAME), SharedModels.sharedUsable(context))
 
     fun present(context: Context): Boolean = presentIn(dir(context))
 
@@ -82,7 +95,45 @@ object SenseVoiceModel {
      * until [ensureVerification] has run once — a few seconds of
      * hashing, after which it stays usable.
      */
-    fun usable(context: Context): Boolean = verifiedIn(dir(context))
+    fun usable(context: Context): Boolean = verified(context)
+
+    /**
+     * The stamp check over the resolved model folder, with one
+     * sharing-era addition: when the model in use lives in the
+     * shared folder and this app cannot write the stamp into it
+     * (the folder is the other app's, or read-only here), the proof
+     * is kept as a shadow stamp in this app's private folder instead
+     * — it records the [stampOf] of the very files in use, so a
+     * replaced file invalidates it exactly like the in-folder stamp.
+     */
+    fun verified(context: Context): Boolean {
+        val d = dir(context)
+        if (verifiedIn(d)) return true
+        val priv = privateDir(context)
+        if (d == priv) return false
+        val shadow = File(priv, VERIFIED_FILE)
+        if (!shadow.isFile) return false
+        return runCatching { shadow.readText().trim() }.getOrNull() == stampOf(d)
+    }
+
+    /** Note a successful verification of [modelDir]'s files: stamp in place, shadow stamp when that is refused. */
+    private fun writeStamp(context: Context, modelDir: File) {
+        val stamp = stampOf(modelDir)
+        runCatching { File(modelDir, VERIFIED_FILE).writeText(stamp) }
+        if (verifiedIn(modelDir)) return
+        val priv = privateDir(context)
+        if (modelDir != priv) runCatching {
+            priv.mkdirs()
+            File(priv, VERIFIED_FILE).writeText(stamp)
+        }
+    }
+
+    /** Forget every stamp (a fresh install must not inherit a previous install's proof). */
+    private fun clearStamps(context: Context, modelDir: File) {
+        runCatching { File(modelDir, VERIFIED_FILE).delete() }
+        val priv = privateDir(context)
+        if (modelDir != priv) runCatching { File(priv, VERIFIED_FILE).delete() }
+    }
 
     /**
      * Called when background verification passes (wired by
@@ -108,7 +159,7 @@ object SenseVoiceModel {
         val appCtx = context.applicationContext
         val modelDir = dir(appCtx)
         if (!presentIn(modelDir)) return false
-        if (verifiedIn(modelDir)) return true
+        if (verified(appCtx)) return true
         if (verifyRunning) return false
         verifyRunning = true
         // The shared app pool (round-3 lightweighting): verification
@@ -121,13 +172,13 @@ object SenseVoiceModel {
                         sha256Hex(File(modelDir, TOKENS_FILE)) == TOKENS_SHA256
                 }.getOrDefault(false)
                 if (ok) {
-                    runCatching { File(modelDir, VERIFIED_FILE).writeText(stampOf(modelDir)) }
+                    writeStamp(appCtx, modelDir)
                     GadgetState.log("音声の文字起こしモデルの検証が終わりました")
                     runCatching { onVerified?.invoke() }
                 } else {
                     File(modelDir, MODEL_FILE).delete()
                     File(modelDir, TOKENS_FILE).delete()
-                    File(modelDir, VERIFIED_FILE).delete()
+                    clearStamps(appCtx, modelDir)
                     GadgetState.log("音声の文字起こしモデルの検証に失敗したため、モデルを削除しました。もう一度ダウンロードしてください")
                 }
             } finally {
@@ -193,7 +244,7 @@ object SenseVoiceModel {
             // Stop before the transfer, not in the middle of it: the
             // staged download and the installed copy both need room
             // (see StorageSpace).
-            val free = minOf(StorageSpace.freeBytes(modelPart), StorageSpace.freeBytes(dir(appCtx)))
+            val free = minOf(StorageSpace.freeBytes(modelPart), StorageSpace.freeBytes(installDir(appCtx)))
             if (StorageSpace.insufficient(free, StorageSpace.SENSE_VOICE_NEEDED_BYTES, existing)) {
                 return@withContext StorageSpace.shortageMessage(StorageSpace.SENSE_VOICE_NEEDED_BYTES, free)
             }
@@ -227,7 +278,7 @@ object SenseVoiceModel {
                 return@withContext "モデルの検証に失敗しました（ダウンロードしたファイルが一致しませんでした）"
             }
 
-            val modelDir = dir(appCtx)
+            val modelDir = installDir(appCtx)
             modelDir.mkdirs()
             moveInto(modelPart, File(modelDir, MODEL_FILE))
             moveInto(tokensPart, File(modelDir, TOKENS_FILE))
@@ -236,7 +287,7 @@ object SenseVoiceModel {
             }
             // The new files have not been verified: any stamp from a
             // previous install must not vouch for them.
-            File(modelDir, VERIFIED_FILE).delete()
+            clearStamps(appCtx, modelDir)
             GadgetState.log("音声の文字起こしモデル（SenseVoice）をダウンロードしました")
             installed = true
             ensureVerification(appCtx)

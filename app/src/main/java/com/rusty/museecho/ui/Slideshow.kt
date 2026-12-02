@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rusty.museecho.gadget.GadgetState
+import com.rusty.museecho.gadget.WatchState
 import com.rusty.museecho.gadget.Prefs
 import com.rusty.museecho.gadget.Talk
 import java.io.File
@@ -84,14 +85,30 @@ internal fun frameOrder(all: List<File>, favs: Set<String>, hidden: Set<String>,
 private const val SCREEN_RATIO = 2f // the Echo Show 5 is 960 x 480
 private const val SLIDE_MS = 30_000L
 
-private suspend fun loadSlide(file: File): Slide? = withContext(Dispatchers.IO) {
-    // Decoded at the display's size (960×480), not the photo's: the
-    // slide is never shown larger, and the file's bytes are not held
-    // whole on the way (see EchoCommands.decodeSampledFile).
-    val bmp = runCatching {
-        com.rusty.museecho.gadget.ImageCache.cached(
-            file, com.rusty.museecho.gadget.EchoCommands.SCREEN_W, com.rusty.museecho.gadget.EchoCommands.SCREEN_H)
-    }.getOrNull() ?: return@withContext null
+private suspend fun loadSlide(file: File, cacheDir: File): Slide? = withContext(Dispatchers.IO) {
+    // A pre-downscaled copy in the cache (round-5 lightweighting,
+    // see SlideCopies) is decoded instead of the full-size photo
+    // when one exists: the copy is exactly display size, so its
+    // decode is small and the original file is never opened. The
+    // copy is written from the first display's decode (below), so a
+    // photo pays the full-size decode once, never again. Decoded at
+    // the display's size (960×480), not the photo's: the slide is
+    // never shown larger, and the file's bytes are not held whole on
+    // the way (see EchoCommands.decodeSampledFile).
+    val copy = com.rusty.museecho.gadget.SlideCopies.freshCopy(cacheDir, file)
+    var bmp = if (copy != null) {
+        runCatching {
+            com.rusty.museecho.gadget.ImageCache.cached(
+                copy, com.rusty.museecho.gadget.EchoCommands.SCREEN_W, com.rusty.museecho.gadget.EchoCommands.SCREEN_H)
+        }.getOrNull()
+    } else null
+    if (bmp == null) {
+        bmp = runCatching {
+            com.rusty.museecho.gadget.ImageCache.cached(
+                file, com.rusty.museecho.gadget.EchoCommands.SCREEN_W, com.rusty.museecho.gadget.EchoCommands.SCREEN_H)
+        }.getOrNull() ?: return@withContext null
+        runCatching { com.rusty.museecho.gadget.SlideCopies.writeCopy(cacheDir, file, bmp) }
+    }
     val ratio = bmp.width.toFloat() / bmp.height
     // Far from the screen's shape (portrait, square): show it whole over a blurred copy of itself.
     val backdrop = if (abs(ratio - SCREEN_RATIO) / SCREEN_RATIO > 0.25f) {
@@ -110,7 +127,7 @@ private suspend fun loadSlide(file: File): Slide? = withContext(Dispatchers.IO) 
 /** Evenings and dark rooms: dimmer and warmer, so the frame doesn't light up the room. */
 private fun nightNow(): Boolean {
     val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    return h >= 20 || h < 6 || GadgetState.roomDark.value == true
+    return h >= 20 || h < 6 || WatchState.roomDark.value == true
 }
 
 private val nightFilter = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
@@ -159,13 +176,13 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
                     prefetchedFile = null
                     prefetchedSlide = null
                     prefetchJob = null
-                    ps ?: loadSlide(next)
+                    ps ?: loadSlide(next, ctx.cacheDir)
                 } else {
                     prefetchJob?.cancel()
                     prefetchJob = null
                     prefetchedFile = null
                     prefetchedSlide = null
-                    loadSlide(next)
+                    loadSlide(next, ctx.cacheDir)
                 }
                 loaded?.let { slide = it }
                 // Line up the one after this (the file the next pass
@@ -174,7 +191,7 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
                 val upcoming = queue.firstOrNull { it.name !in h && it.isFile }
                 if (upcoming != null) {
                     prefetchedFile = upcoming
-                    prefetchJob = launch { prefetchedSlide = loadSlide(upcoming) }
+                    prefetchJob = launch { prefetchedSlide = loadSlide(upcoming, ctx.cacheDir) }
                 }
             }
             // Wait out the slide; a hide skips ahead, and the menu holds the photo still.

@@ -407,6 +407,13 @@ object SenseVoice {
 
     /** Bind to [SttService] if not bound; wait briefly for the connection. True when ready. */
     private fun ensureBound(ctx: Context): Boolean {
+        // The :stt process exists to hold the recogniser; with no
+        // usable model on the device there is nothing it could ever
+        // do, so it is never started at all (round-5 lightweighting).
+        // Every caller already gated on the model before reaching
+        // here — this makes the invariant hold at the one place the
+        // binding actually happens.
+        if (!SttBindPolicy.mayBind(SenseVoiceModel.usable(ctx))) return false
         if (bound && remote != null) return true
         synchronized(this) {
             if (bound && remote != null) return true
@@ -439,6 +446,17 @@ object SenseVoice {
         am.getMemoryInfo(info)
         return SenseVoiceMemory.shouldFallback(info.availMem, info.lowMemory)
     }
+}
+
+/**
+ * Whether the :stt process may be started at all (round-5
+ * lightweighting): only with a usable SenseVoice model on the
+ * device. Kept as a named, unit-tested decision because the binding
+ * has several callers (one-shot, streamed, preload) and the rule —
+ * no model, no process, ever — must hold for all of them at once.
+ */
+object SttBindPolicy {
+    fun mayBind(modelUsable: Boolean): Boolean = modelUsable
 }
 
 /**

@@ -15,6 +15,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.rusty.museecho.gadget.GadgetService
 import com.rusty.museecho.gadget.GadgetState
+import com.rusty.museecho.gadget.WatchState
 import com.rusty.museecho.gadget.Screen
 import com.rusty.museecho.gadget.Talk
 import com.rusty.museecho.protocol.Store
@@ -115,7 +116,7 @@ class MainActivity : ComponentActivity() {
             }
             // Night: a tap in a dark room gives the soft night light rather than the screen (back to sleep after 2 min).
             sleepAfterNightLight = false
-            if (GadgetState.quiet.value && GadgetState.roomDark.value != false) {
+            if (GadgetState.quiet.value && WatchState.roomDark.value != false) {
                 GadgetState.startNightLight()
                 applyImmediateBrightness(NIGHT_LIGHT_LEVEL)
             }
@@ -273,7 +274,7 @@ class MainActivity : ComponentActivity() {
             var smoothedLux = -1f
             while (true) {
                 delay(250)
-                val lux = GadgetState.lux
+                val lux = WatchState.lux
                 if (lux < 0f) {
                     if (brightnessOverride == null) applyBrightness()
                     continue
@@ -324,6 +325,14 @@ class MainActivity : ComponentActivity() {
             // The QR pairing scanner's camera, asked here with all the
             // others at first launch — not lazily when the dialog opens.
             Manifest.permission.CAMERA,
+            // The shared model folder (round-5 lightweighting, see
+            // SharedModels): asked with all the others at first
+            // launch so the model download can write the one shared
+            // copy. On Android 11+ this legacy permission is a no-op
+            // grant-wise; the shared folder then depends on the
+            // all-files-access state, and the app falls back to its
+            // private copy where it can't write (see SharedModels).
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             wanted += Manifest.permission.BLUETOOTH_SCAN

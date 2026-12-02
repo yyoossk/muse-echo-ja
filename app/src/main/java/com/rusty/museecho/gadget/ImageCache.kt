@@ -91,11 +91,49 @@ class LruByteCache<K, V>(private val capacityBytes: Long, private val sizeOf: (V
  * pressure drops all of it — images are the cheapest thing the app
  * holds, because they can always be decoded again.
  */
+/**
+ * How much decoded-image memory the cache may hold, by the
+ * device's memory class (round-5 lightweighting): the fixed 12 MB
+ * was sized for the Echo, but the same build runs on phones with
+ * several times its RAM (where a bigger cache is free speed) and
+ * the class is the platform's own statement of how much heap an app
+ * may treat as normal. Roughly a sixteenth of the class, clamped
+ * so neither end does something silly. Pure, so it is testable.
+ */
+object ImageCachePolicy {
+    const val MIN_BYTES = 4L * 1024 * 1024
+    const val MAX_BYTES = 24L * 1024 * 1024
+
+    /** The capacity for a device whose ActivityManager memory class is [memoryClassMb] MB. */
+    fun capacityBytes(memoryClassMb: Int): Long {
+        val mb = (memoryClassMb / 16).coerceIn(4, 24)
+        return mb * 1024L * 1024L
+    }
+}
+
 object ImageCache {
-    /** Total decoded-bitmap bytes kept: ~12 MB. */
+    /** Total decoded-bitmap bytes kept when no device class was installed: ~12 MB, as before. */
     const val CAPACITY_BYTES = 12L * 1024 * 1024
 
-    private val cache = LruByteCache<String, Bitmap>(CAPACITY_BYTES) { it.byteCount.toLong() }
+    @Volatile
+    private var cache = LruByteCache<String, Bitmap>(CAPACITY_BYTES) { it.byteCount.toLong() }
+
+    @Volatile
+    private var installedCapacity = CAPACITY_BYTES
+
+    /**
+     * Size the cache for this device (round-5 lightweighting, see
+     * [ImageCachePolicy]). Called once at service start, before the
+     * first decode of the run; a call with a different class than
+     * the installed one replaces the cache (its entries decode
+     * again on demand).
+     */
+    fun install(memoryClassMb: Int) {
+        val capacity = ImageCachePolicy.capacityBytes(memoryClassMb)
+        if (capacity == installedCapacity) return
+        installedCapacity = capacity
+        cache = LruByteCache(capacity) { it.byteCount.toLong() }
+    }
 
     /** Current cached bytes (diagnostics/tests). */
     val bytes: Long get() = cache.bytes

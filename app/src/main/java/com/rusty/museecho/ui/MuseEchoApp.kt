@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.sp
 import com.rusty.museecho.gadget.BrightnessMode
 import com.rusty.museecho.gadget.DownloadControl
 import com.rusty.museecho.gadget.GadgetState
+import com.rusty.museecho.gadget.WatchState
 import com.rusty.museecho.gadget.Link
 import com.rusty.museecho.gadget.Screen
 import com.rusty.museecho.gadget.Talk
@@ -457,7 +458,7 @@ fun MuseEchoApp(actions: UiActions) {
             if (nightGlow > 0.01f) Box(Modifier.fillMaxSize().background(Color(0xFFFF9A4D).copy(alpha = 0.22f * nightGlow)))
             // Awake in the dark at night: everything turns dim red.
             val quietNow by GadgetState.quiet.collectAsStateWhileVisible()
-            val darkRoom by GadgetState.roomDark.collectAsStateWhileVisible()
+            val darkRoom by WatchState.roomDark.collectAsStateWhileVisible()
             val asleepNow by GadgetState.asleep.collectAsStateWhileVisible()
             LaunchedEffect(quietNow, darkRoom, asleepNow) { Palette.nightRed = quietNow && darkRoom == true && !asleepNow }
             Vignette()
@@ -629,7 +630,7 @@ private fun IdleFace(actions: UiActions) {
             }
             Spacer(Modifier.height(10.dp))
             // The how-to line fills the space only when there are no chips there.
-            val internetUp by GadgetState.internet.collectAsStateWhileVisible()
+            val internetUp by WatchState.internet.collectAsStateWhileVisible()
             // Brief reconnects don't count: only after 20 seconds without Pixel.
             var linkDownLong by remember { mutableStateOf(false) }
             LaunchedEffect(link) { linkDownLong = false; if (link != Link.CONNECTED) { delay(20_000); linkDownLong = true } }
@@ -789,7 +790,7 @@ private fun IdlePages(actions: UiActions) {
         }
     }
     // Badges on the page dots: something down on the homelab, a new letter for Puff, an event within the hour.
-    val server by GadgetState.server.collectAsStateWhileVisible()
+    val server by WatchState.server.collectAsStateWhileVisible()
     val world by GadgetState.friends.collectAsStateWhileVisible()
     val day by actions.agenda().collectAsStateWhileVisible()
     val nowMinute = java.util.Calendar.getInstance().let { it.get(java.util.Calendar.HOUR_OF_DAY) * 60 + it.get(java.util.Calendar.MINUTE) }
@@ -1008,7 +1009,7 @@ private const val REPLY_CLEAR_MS = 30_000L
 /** The Latitude in detail: Kuma monitors with 24-hour uptime, disk, memory, load, battery, containers and the last backup. */
 @Composable
 private fun HomelabPage(actions: UiActions) {
-    val lab by GadgetState.homelab.collectAsStateWhileVisible()
+    val lab by WatchState.homelab.collectAsStateWhileVisible()
     var confirmRestart by remember { mutableStateOf<String?>(null) }
     var restartNote by remember { mutableStateOf<String?>(null) }
     var restarting by remember { mutableStateOf(emptySet<String>()) }
@@ -1029,7 +1030,7 @@ private fun HomelabPage(actions: UiActions) {
                         delay(4_000)
                         restarting = restarting - name
                         restartNote = if (ok) "✓ $name を再起動しました" else "✗ $msg"
-                        actions.homelab()?.let { GadgetState.setHomelab(it) }
+                        actions.homelab()?.let { WatchState.setHomelab(it) }
                     }
                 }) { Text("再起動") }
             },
@@ -1041,7 +1042,7 @@ private fun HomelabPage(actions: UiActions) {
     LaunchedEffect(Unit) {
         while (true) {
             val h = actions.homelab()
-            if (h != null) GadgetState.setHomelab(h)
+            if (h != null) WatchState.setHomelab(h)
             failed = h == null
             delay(30_000)
         }
@@ -1177,7 +1178,7 @@ private fun ServerRack(containers: List<com.rusty.museecho.integrations.HomelabC
 /** Homelab health from the echo-hub: a dot by the status chip; tap for details. */
 @Composable
 private fun ServerLight(modifier: Modifier) {
-    val status by GadgetState.server.collectAsStateWhileVisible()
+    val status by WatchState.server.collectAsStateWhileVisible()
     val s = status ?: return
     var open by remember { mutableStateOf(false) }
     val down = s.monitors.filter { it.status == "down" }
@@ -1349,14 +1350,31 @@ private fun HistoryPanel(actions: UiActions, onClose: () -> Unit) {
 
 @Composable
 private fun rememberNow(): Date {
-    var now by remember { mutableStateOf(Date()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L - System.currentTimeMillis() % 1000L)
-            now = Date()
+    // The one shared per-second tick (round-5 lightweighting, see
+    // SecondTick): every clock and countdown label on screen
+    // subscribes to the service's single driver loop instead of
+    // each running its own timer.
+    val tick by com.rusty.museecho.gadget.SecondTick.nowMs.collectAsState()
+    return remember(tick) { Date(tick) }
+}
+
+/**
+ * A long text shaped for display off the UI thread (round-5
+ * lightweighting): Markdown.toAnnotated parses and spans the whole
+ * text, which for a long reply is real work on the composition
+ * thread. The plain text shows until the shaped text lands (a
+ * moment later), then swaps in.
+ */
+@Composable
+private fun rememberAnnotatedAsync(text: String): androidx.compose.ui.text.AnnotatedString {
+    val shaped by androidx.compose.runtime.produceState(
+        initialValue = androidx.compose.ui.text.AnnotatedString(text), text,
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.rusty.museecho.gadget.Markdown.toAnnotated(text)
         }
     }
-    return now
+    return shaped
 }
 
 @Composable
@@ -1446,8 +1464,8 @@ private fun RowScope.StatusTray(actions: UiActions) {
     LaunchedEffect(open) { if (open) { delay(10_000); open = false } }
     val link by GadgetState.link.collectAsStateWhileVisible()
     val micOff by GadgetState.micOff.collectAsStateWhileVisible()
-    val showPill by GadgetState.serverPill.collectAsStateWhileVisible()
-    val server by GadgetState.server.collectAsStateWhileVisible()
+    val showPill by WatchState.serverPill.collectAsStateWhileVisible()
+    val server by WatchState.server.collectAsStateWhileVisible()
     val laptop by GadgetState.laptopStatus.collectAsStateWhileVisible()
     val quiet by GadgetState.quiet.collectAsStateWhileVisible()
     val guest = rememberGuest()
@@ -1630,7 +1648,7 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
                             // Long replies shrink a step or two so they
                             // aren't cut off (see CaptionShrink).
                             val shrink = com.rusty.museecho.gadget.CaptionShrink.factor(reply.length)
-                            Text(rememberReveal(remember(reply) { com.rusty.museecho.gadget.Markdown.toAnnotated(reply) }, Palette.ink.copy(alpha = 0.4f)),
+                            Text(rememberReveal(rememberAnnotatedAsync(reply), Palette.ink.copy(alpha = 0.4f)),
                                 color = if (talk == Talk.ERROR) Palette.coral else Palette.ink,
                                 fontSize = (if (compact) 15f else 20f).times(capScale).times(shrink).sp, lineHeight = (if (compact) 20f else 27f).times(capScale).times(shrink).sp,
                                 maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
@@ -1697,7 +1715,7 @@ private fun ReaderScreen(s: Screen.Reader, actions: UiActions) {
         Column(Modifier.fillMaxSize().padding(start = 48.dp, end = 110.dp, top = 56.dp).verticalScroll(rememberScrollState())) {
             Text(s.title, color = Palette.amber, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(12.dp))
-            Text(com.rusty.museecho.gadget.Markdown.toAnnotated(s.markdown), color = Palette.ink, fontSize = 25.sp, lineHeight = 36.sp)
+            Text(rememberAnnotatedAsync(s.markdown), color = Palette.ink, fontSize = 25.sp, lineHeight = 36.sp)
             Spacer(Modifier.height(48.dp))
         }
         Column(Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2206,7 +2224,7 @@ private fun LaptopNotes() {
 /** A chip when the internet itself is down (Wi-Fi may still be up); the Echo answers offline meanwhile. */
 @Composable
 private fun InternetBanner() {
-    val internet by GadgetState.internet.collectAsStateWhileVisible()
+    val internet by WatchState.internet.collectAsStateWhileVisible()
     AnimatedVisibility(internet == false, enter = fadeIn() + androidx.compose.animation.expandVertically(),
         exit = fadeOut() + androidx.compose.animation.shrinkVertically()) {
         Text("📡 インターネットなし: オフラインで回答中", color = Palette.amber, fontSize = 14.sp,

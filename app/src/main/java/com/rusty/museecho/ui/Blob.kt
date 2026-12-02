@@ -49,6 +49,7 @@ import com.rusty.museecho.gadget.Accessory
 import com.rusty.museecho.gadget.BlobBrain
 import com.rusty.museecho.gadget.HeldItem
 import com.rusty.museecho.gadget.GadgetState
+import com.rusty.museecho.gadget.WatchState
 import com.rusty.museecho.gadget.Link
 import com.rusty.museecho.gadget.Mood
 import com.rusty.museecho.gadget.Reaction
@@ -110,8 +111,8 @@ internal fun Blob(
     val speaking by GadgetState.speaking.collectAsStateWhileVisible()
     val talk by GadgetState.talk.collectAsStateWhileVisible()
     val link by GadgetState.link.collectAsStateWhileVisible()
-    val server by GadgetState.server.collectAsStateWhileVisible()
-    val showServer by GadgetState.serverPill.collectAsStateWhileVisible()
+    val server by WatchState.server.collectAsStateWhileVisible()
+    val showServer by WatchState.serverPill.collectAsStateWhileVisible()
     val weather by GadgetState.weather.collectAsStateWhileVisible()
     val moodSet by GadgetState.mood.collectAsStateWhileVisible()
     val reaction by GadgetState.reaction.collectAsStateWhileVisible()
@@ -121,14 +122,14 @@ internal fun Blob(
     val laptopSt by GadgetState.laptopStatus.collectAsStateWhileVisible()
     // Music on the laptop counts too; how it sounds picks the moves.
     val laptopVibe = laptopSt?.takeIf { it.playing && !mini }?.musicVibe.orEmpty()
-    val tvPlaying by GadgetState.tvPlaying.collectAsStateWhileVisible()
+    val tvPlaying by WatchState.tvPlaying.collectAsStateWhileVisible()
     val workingOn by GadgetState.workingOn.collectAsStateWhileVisible()
     val bubble by GadgetState.bubble.collectAsStateWhileVisible()
     val timers by actions.timers().collectAsStateWhileVisible()
     val agenda by actions.agenda().collectAsStateWhileVisible()
     val held by GadgetState.held.collectAsStateWhileVisible()
-    val museBusy by GadgetState.museBusy.collectAsStateWhileVisible()
-    val roomDark by GadgetState.roomDark.collectAsStateWhileVisible()
+    val museBusy by WatchState.museBusy.collectAsStateWhileVisible()
+    val roomDark by WatchState.roomDark.collectAsStateWhileVisible()
     val energy by GadgetState.blobEnergy.collectAsStateWhileVisible()
     val muted by GadgetState.muted.collectAsStateWhileVisible()
     val tucked by GadgetState.tuckedIn.collectAsStateWhileVisible()

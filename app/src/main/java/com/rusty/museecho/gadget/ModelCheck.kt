@@ -17,4 +17,16 @@ object ModelCheck {
     /** Something is there, but not everything: a partial or broken install. */
     fun isCorrupt(present: Collection<String>, required: List<String>): Boolean =
         present.isNotEmpty() && missing(present, required).isNotEmpty()
+
+    /**
+     * A cheap fingerprint of a model's on-disk state — each part's
+     * (name, length, last-modified), with -1 for an absent part —
+     * used to skip the startup scan when nothing it reads has
+     * changed (round-5 lightweighting). Any install, replacement or
+     * truncation of a part changes the fingerprint; the scan itself
+     * stays the authority on corruption.
+     */
+    fun fingerprint(parts: List<Triple<String, Long, Long>>): String =
+        parts.sortedBy { it.first }
+            .joinToString("|") { (name, length, mtime) -> "$name:$length:$mtime" }
 }

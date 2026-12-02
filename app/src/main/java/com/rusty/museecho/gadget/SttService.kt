@@ -47,7 +47,16 @@ import java.io.File
  * the resident recogniser so the device can cool.
  */
 class SttService : Service() {
-    private val thread = HandlerThread("stt-decode").apply { start() }
+    // The decode thread runs at audio thread priority (round-5
+    // lightweighting): SenseVoiceEngine already raises the priority
+    // for the decode call itself; pinning the thread covers the
+    // dispatch and payload handling around it too, so the whole
+    // transcription path stops competing with the main process's UI.
+    private val thread = object : HandlerThread("stt-decode") {
+        override fun onLooperPrepared() {
+            AudioThreads.pinAudioPriority()
+        }
+    }.apply { start() }
     private val cancelled = CancelTracker()
 
     /** In-flight streamed transcriptions (see [SttProtocol.MSG_STREAM_PART]). */

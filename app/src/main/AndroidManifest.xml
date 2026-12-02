@@ -24,6 +24,18 @@
     <uses-permission android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- Shared model folder (round-5 lightweighting, see SharedModels):
+         the two Muse apps keep ONE copy of the wake-word and
+         SenseVoice models in /sdcard/MuseEchoModels. The legacy
+         permissions cover Android 11 and below directly (the Echo);
+         MANAGE_EXTERNAL_STORAGE is the all-files-access declaration
+         newer Android requires for a raw shared path — where the
+         platform doesn't grant it, the apps fall back to their
+         private copies, exactly as before. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
     <!-- BLE pairing: install-time permissions up to Android 11 (the Echo's LineageOS 18). -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
@@ -54,6 +66,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="false"
+        android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.MuseEcho"
         android:usesCleartextTraffic="true">

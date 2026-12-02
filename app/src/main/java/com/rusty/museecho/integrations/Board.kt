@@ -156,6 +156,7 @@ class Notes(file: File) : JsonFileState<PinnedNote>(file, PinnedNote.serializer(
 
 /** One exchange on the Echo, kept for the history screen. */
 @Serializable
+@androidx.compose.runtime.Immutable
 data class Exchange(val at: Long, val heard: String, val reply: String, val source: String? = null)
 
 class History(file: File) : JsonFileState<List<Exchange>>(file, ListSerializer(Exchange.serializer()), emptyList()) {

@@ -177,7 +177,7 @@ class FriendLife(
         val roll = rnd.nextFloat()
         return when {
             st?.playing == true && st.musicVibe.isNotEmpty() && roll < 0.6f -> "dance"
-            GadgetState.tvPlaying.value && h >= 17 && roll < 0.7f -> "movie"
+            WatchState.tvPlaying.value && h >= 17 && roll < 0.7f -> "movie"
             h in 12..17 && roll < 0.35f && GadgetState.weather.value?.summary?.lowercase()?.let { w ->
                 listOf("rain", "drizzle", "shower", "storm", "thunder").any { it in w } } == true -> "boardgame"
             roll in 0.55f..0.6f -> "boardgame"
@@ -199,7 +199,7 @@ class FriendLife(
     private suspend fun watchEvents() {
         scope.launch {
             var lastDown = false
-            GadgetState.server.collect { s ->
+            WatchState.server.collect { s ->
                 val down = s?.overall == "down"
                 if (down && !lastDown) eventVisit("comfort", "comfort")
                 lastDown = down

@@ -145,6 +145,27 @@ class VoiceRecorder(
         prepared = null
     }
 
+    /**
+     * Adopt a microphone the wake listener parked at the wake →
+     * talk handoff (round-5 lightweighting, see WakeWord): the
+     * device is already open on a source that demonstrably delivers
+     * input, so the note skips the open entirely. The adopted
+     * record takes the [prepare] slot (any record prepared earlier
+     * is released — the parked one is fresher and proven), and its
+     * effects are attached exactly as a prepared record's are. If a
+     * note is somehow already recording, the adopted record is
+     * released instead of leaked.
+     */
+    fun adoptPrepared(opened: MicInput.Opened) {
+        if (recording) {
+            runCatching { opened.record.release() }
+            return
+        }
+        releasePrepared()
+        prepared = opened
+        preparedEffects = AudioEffects.attach(opened.record)
+    }
+
     @SuppressLint("MissingPermission") // checked by the caller before start()
     fun start(endOnSilence: Boolean = false, noiseFloor: Double = 60.0, trimLive: Boolean = false, onLimit: () -> Unit): Boolean {
         val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -210,6 +231,10 @@ class VoiceRecorder(
         }
         val streamSink = sealedConsumer
         worker = thread(name = "voice-note") {
+            // The capture worker is an audio-path thread (round-5
+            // lightweighting): audio priority, so a busy UI can't
+            // make it drop buffers mid-note.
+            AudioThreads.pinAudioPriority()
             val buf = readBuf
             val bytes = readBytes
             val started = System.currentTimeMillis()

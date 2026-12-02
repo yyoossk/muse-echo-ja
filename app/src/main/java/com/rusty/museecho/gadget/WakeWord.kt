@@ -145,16 +145,14 @@ class WakeWord(
         running = true
         paused = false
         worker = thread(name = "wake-word", isDaemon = true) {
+            // The capture loop is an audio-path thread (round-5
+            // lightweighting): it runs at audio priority so a busy
+            // UI can't starve the microphone read.
+            AudioThreads.pinAudioPriority()
             try {
                 LibVosk.setLogLevel(LogLevel.WARNINGS)
                 val m = model ?: Model(modelDir.absolutePath).also { model = it }
-                // Everyday words sit alongside the phrases so ordinary speech has somewhere else to
-                // land, instead of being squeezed into the closest thing to a phrase.
-                val grammar = JsonArray(grammarEntriesMulti(phrases, sensitivity).map { JsonPrimitive(it) }).toString()
-                Recognizer(m, RATE.toFloat(), grammar).use { rec ->
-                    rec.setWords(true)
-                    listen(rec, targets, shortTargets)
-                }
+                listen(m, phrases, targets, shortTargets)
             } catch (e: Throwable) {
                 log("wake word stopped: ${e.message}")
                 running = false
@@ -164,8 +162,66 @@ class WakeWord(
         return null
     }
 
+    /**
+     * Music or radio is playing (round-5 lightweighting): while it
+     * is, the listener's grammar narrows to just the wake phrases,
+     * their short targets, the stop word and [unk] — the everyday
+     * distractor words are dropped, which is most of the grammar,
+     * so each utterance Vosk scores is cheaper and song lyrics or
+     * radio speech have fewer wrong places to land. The recognizer
+     * is rebuilt with the narrowed grammar when this flips, and
+     * with the full grammar when playback stops. Set from the
+     * service's playback state; cheap and idempotent.
+     */
+    @Volatile
+    private var playbackNarrow = false
+
+    fun setPlaybackActive(active: Boolean) {
+        playbackNarrow = active
+    }
+
+    /**
+     * The microphone this listener just stopped because the wake
+     * phrase fired (round-5 lightweighting): parked instead of
+     * released, so the note recorder can take the already-open
+     * device over (see [takeParkedMic]) instead of the handoff
+     * paying a close + reopen — on this HAL the reopen is the slow,
+     * sometimes flaky part. The parked record is STOPPED, not
+     * recording: it captures nothing while it waits.
+     */
+    private val parkedMic = TimedParking<MicInput.Opened>(PARK_TTL_MS)
+
+    /**
+     * Take the parked microphone (see [parkedMic]), or null when
+     * none is parked. Whoever takes it owns releasing it.
+     */
+    fun takeParkedMic(): MicInput.Opened? = parkedMic.take()
+
     @SuppressLint("MissingPermission")
-    private fun listen(rec: Recognizer, targets: List<String>, shortTargets: List<String?>) {
+    private fun listen(m: Model, phrases: List<List<String>>, targets: List<String>, shortTargets: List<String?>) {
+        // The recognizer is rebuilt in place when the playback
+        // grammar flips (see setPlaybackActive): Vosk fixes the
+        // grammar at construction, so a flip means a new Recognizer
+        // over the same model — cheap next to loading the model.
+        var rec: Recognizer? = null
+        var recNarrow: Boolean? = null
+        fun currentRec(): Recognizer {
+            val narrow = playbackNarrow
+            val cur = rec
+            if (cur != null && recNarrow == narrow) return cur
+            cur?.close()
+            // Everyday words sit alongside the phrases so ordinary speech has somewhere else to
+            // land, instead of being squeezed into the closest thing to a phrase — except while
+            // music/radio plays, when the grammar narrows to the phrases alone (see above).
+            val grammar = JsonArray(
+                grammarEntriesMulti(phrases, sensitivity, includeDistractors = !narrow)
+                    .map { JsonPrimitive(it) }).toString()
+            val r = Recognizer(m, RATE.toFloat(), grammar)
+            r.setWords(true)
+            rec = r
+            recNarrow = narrow
+            return r
+        }
         val bufBytes = WakeMemory.audioBufferBytes(
             AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), lowMemory)
         val chunk = ByteArray(RATE / 10 * 2) // 100 ms
@@ -196,6 +252,13 @@ class WakeWord(
         try {
             while (running) {
                 if (paused) {
+                    // A parked microphone nobody took (the wake turn
+                    // didn't start, or started without it) is released
+                    // once it goes stale; a fresh one is kept for the
+                    // reopen below instead of being thrown away.
+                    parkedMic.expired(System.currentTimeMillis())?.let {
+                        runCatching { it.record.release() }
+                    }
                     // Give the microphone back while a push-to-talk note records.
                     record?.let { it.stop(); it.release() }
                     record = null
@@ -203,14 +266,31 @@ class WakeWord(
                     continue
                 }
                 val r = record ?: run {
-                    val opened = MicInput.openFrom(sourceOrder, openFromIndex, RATE, bufBytes, log)
-                        ?: throw IllegalStateException("マイクを開けませんでした")
-                    opened.record.startRecording()
-                    rec.reset()
+                    // Reclaim this wake's own parked microphone first
+                    // (the wake turn failed and listening resumes): it
+                    // is the same device, already initialised on a
+                    // source that demonstrably delivers input.
+                    parkedMic.expired(System.currentTimeMillis())?.let {
+                        runCatching { it.record.release() }
+                    }
+                    val parked = parkedMic.takeIfFresh(System.currentTimeMillis())
+                    val reclaimed = parked?.takeIf {
+                        runCatching { it.record.startRecording() }.isSuccess
+                    }
+                    if (parked != null && reclaimed == null) {
+                        runCatching { parked.record.release() }
+                    }
+                    val opened = reclaimed ?: run {
+                        val fresh = MicInput.openFrom(sourceOrder, openFromIndex, RATE, bufBytes, log)
+                            ?: throw IllegalStateException("マイクを開けませんでした")
+                        fresh.record.startRecording()
+                        fresh
+                    }
+                    currentRec().reset()
                     record = opened.record
                     currentIndex = opened.index
                     currentSource = opened.source
-                    sourceWorks = false
+                    sourceWorks = reclaimed != null
                     detector.reset(System.currentTimeMillis())
                     opened.record
                 }
@@ -278,8 +358,9 @@ class WakeWord(
                         // Waking from quiet: replay the pre-roll first.
                         // acceptWaveForm consumes each buffer before
                         // the next push can reuse its slot.
-                        rec.reset()
-                        preRoll.forEachInOrder { buf, len -> rec.acceptWaveForm(buf, len) }
+                        currentRec().reset()
+                        val gateRec = currentRec()
+                        preRoll.forEachInOrder { buf, len -> gateRec.acceptWaveForm(buf, len) }
                     }
                     feedUntil = now + HOLD_MS
                 }
@@ -290,8 +371,8 @@ class WakeWord(
                 preRoll.clear()
                 // Only finished utterances count (partial results are guesses that change as you speak),
                 // and only when Vosk is sure of every word of the phrase.
-                if (!rec.acceptWaveForm(chunk, n)) continue
-                val json = rec.result
+                if (!currentRec().acceptWaveForm(chunk, n)) continue
+                val json = currentRec().result
                 val text = textOf(json, "text").trim()
                 // "stop" only as a whole utterance, so it isn't picked out of a longer phrase.
                 if (text == STOP_WORD) {
@@ -322,7 +403,24 @@ class WakeWord(
                     log("wake word: heard \"$text\" but only %.0f%% sure; ignored".format(100 * best))
                 }
                 if (heard) {
-                    rec.reset()
+                    currentRec().reset()
+                    // Park the microphone for the note recorder
+                    // (round-5 lightweighting): stop it but don't
+                    // release it, so startTalking can adopt the
+                    // already-open device instead of reopening it.
+                    // The local reference is dropped, so neither the
+                    // paused branch nor the finally below releases
+                    // what the recorder now owns (or will reclaim
+                    // here on resume if nobody takes it).
+                    val live = record
+                    if (live != null) {
+                        runCatching { live.stop() }
+                        parkedMic.park(
+                            MicInput.Opened(live, currentSource ?: android.media.MediaRecorder.AudioSource.DEFAULT, currentIndex),
+                            now,
+                        )
+                        record = null
+                    }
                     // Pause first, so the note recorder gets the microphone straight away.
                     paused = true
                     onWake()
@@ -330,6 +428,7 @@ class WakeWord(
             }
         } finally {
             record?.let { runCatching { it.stop() }; it.release() }
+            rec?.close()
         }
     }
 
@@ -415,6 +514,8 @@ class WakeWord(
         running = false
         worker?.join(1500)
         worker = null
+        // A parked microphone that was never adopted is still ours.
+        parkedMic.clear()?.let { runCatching { it.record.release() } }
         // Low-memory mode: don't keep the model resident between runs;
         // the next start pays a reload from disk instead (see WakeMemory).
         if (WakeMemory.releaseModelOnStop(lowMemory)) {
@@ -467,14 +568,19 @@ class WakeWord(
          * target, the stop word, distractors, [unk]. (A separate name, not
          * an overload: List<String> and List<List<String>> erase to the
          * same JVM signature.)
+         *
+         * With [includeDistractors] false — the playback-narrowed
+         * grammar (round-5 lightweighting) — only the phrases, their
+         * short targets, the stop word and [unk] remain.
          */
-        fun grammarEntriesMulti(phrases: List<List<String>>, sensitivity: Sensitivity): List<String> {
+        fun grammarEntriesMulti(phrases: List<List<String>>, sensitivity: Sensitivity, includeDistractors: Boolean = true): List<String> {
             val usable = phrases.filter { it.isNotEmpty() }
             val targets = usable.map { it.joinToString(" ") }
             val shorts = usable.mapNotNull { shortTargetFor(it, sensitivity) }
             val allWords = usable.flatten()
             return (targets + shorts + listOf(STOP_WORD) +
-                DISTRACTORS.filter { it !in allWords } + "[unk]").distinct()
+                (if (includeDistractors) DISTRACTORS.filter { it !in allWords } else emptyList()) +
+                "[unk]").distinct()
         }
 
         /** Root-mean-square level of 16-bit little-endian PCM, 0..32768. */
@@ -498,6 +604,9 @@ class WakeWord(
 
         /** 100 ms chunks in the handoff ring: ~1 s of heard audio (see recentAudio). */
         const val RECENT_CHUNKS = 10
+
+        /** How long a parked microphone stays adoptable after a wake (see [TimedParking]). */
+        const val PARK_TTL_MS = 5_000L
 
         /** Common Japanese words for the grammar, so speech that isn't the phrase doesn't get forced into it. */
         val DISTRACTORS = listOf("はい", "いいえ", "うん", "あの", "えっと", "今日", "明日", "昨日", "天気", "音楽", "テレビ",

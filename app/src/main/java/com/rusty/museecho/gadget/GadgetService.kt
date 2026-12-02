@@ -200,6 +200,24 @@ class GadgetService : Service() {
                 }
             }
         }
+        // Size the decoded-image cache for this device's memory
+        // class (round-5 lightweighting, see ImageCachePolicy): the
+        // Echo's small heap gets a small cap, a roomy phone a bigger
+        // one. Before the first decode of the run.
+        runCatching {
+            val am = getSystemService(android.app.ActivityManager::class.java)
+            if (am != null) ImageCache.install(am.memoryClass)
+        }
+        // One shared per-second tick (round-5 lightweighting, see
+        // SecondTick): the UI's clocks and countdown labels collect
+        // it instead of each running its own timer loop. Aligned to
+        // the wall-clock second so displayed times flip together.
+        scope.launch {
+            while (true) {
+                delay(SecondTick.delayToNextSecond(System.currentTimeMillis()))
+                SecondTick.advance(System.currentTimeMillis())
+            }
+        }
         // The periodic backup export moves to the OS job scheduler
         // (round-4 lightweighting), so its wakeups batch with the
         // system's; housekeeping keeps a fallback for when the job
@@ -230,7 +248,7 @@ class GadgetService : Service() {
         glance = com.rusty.museecho.integrations.Glance(java.io.File(filesDir, "glance.json"))
         GadgetState.setMicOff(Prefs(this).micOff)
         GadgetState.setReduceAnimations(Prefs(this).reduceAnimations)
-        GadgetState.setServerPill(Prefs(this).showServerPill)
+        WatchState.setServerPill(Prefs(this).showServerPill)
         GadgetState.setBlobEnergy(Prefs(this).blobEnergy)
         GadgetState.setClockFace(Prefs(this).clockFace)
         GadgetState.setFrameClock(Prefs(this).frameClock)
@@ -271,18 +289,36 @@ class GadgetService : Service() {
         // listener only touches GadgetState, Prefs and the recorder,
         // all of which are ready at this point.
         wakeWord = WakeWord(
-            modelDir = java.io.File(getExternalFilesDir(null), WakeWord.MODEL_DIR_NAME),
+            // The shared model folder when it holds the model
+            // (round-5 lightweighting, see SharedModels): one copy
+            // of the wake model serves both apps.
+            modelDir = WakeModel.dir(this),
             onWake = { scope.launch { onWake() } },
             log = GadgetState::log,
             onStopWord = { scope.launch { onStopWord() } },
             strict = { GadgetState.speaking.value },
             onLoud = ::onLoudNoise,
-            noisy = { GadgetState.tvPlaying.value || GadgetState.nowPlaying.value != null || GadgetState.laptopStatus.value?.playing == true },
+            noisy = { WatchState.tvPlaying.value || GadgetState.nowPlaying.value != null || GadgetState.laptopStatus.value?.playing == true },
             onLevel = { rms -> GadgetState.pushMicLevel(MicWaveform.normalizeRms(rms)) },
             preferredSource = { Prefs(this@GadgetService).micSource.takeIf { it >= 0 } },
             onWorkingSource = { src -> Prefs(this@GadgetService).micSource = src },
         )
         applyWakeWord()
+        // While music or the TV plays, the wake grammar narrows to
+        // the phrases alone (round-5 lightweighting, see WakeWord):
+        // cheaper decoding per utterance, and lyrics or TV speech
+        // have fewer wrong places to land. The full grammar returns
+        // when playback stops.
+        scope.launch {
+            GadgetState.nowPlaying.collect {
+                wakeWord.setPlaybackActive(it != null || WatchState.tvPlaying.value)
+            }
+        }
+        scope.launch {
+            WatchState.tvPlaying.collect {
+                wakeWord.setPlaybackActive(it || GadgetState.nowPlaying.value != null)
+            }
+        }
         val home = HomeCommands(this, roku, timers, laptop, ::bringToFront, notes, glance, frame, quickActions,
             showFrame = {
                 GadgetState.showFrame(true)
@@ -403,12 +439,20 @@ class GadgetService : Service() {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
                         GadgetState.setUiUpdatesPaused(true)
+                        // The light sensor's only consumers are
+                        // on-screen (round-5 lightweighting): while
+                        // the display is off, unsubscribe it. The
+                        // last known room state stays in WatchState.
+                        setLightWatching(false)
                         // A screen going off is one of the moments the
                         // deferred preload is waiting for (round-4
                         // lightweighting).
                         if (preloadPending) requestPreload()
                     }
-                    Intent.ACTION_SCREEN_ON -> GadgetState.setUiUpdatesPaused(false)
+                    Intent.ACTION_SCREEN_ON -> {
+                        GadgetState.setUiUpdatesPaused(false)
+                        setLightWatching(true)
+                    }
                 }
             }
         }
@@ -617,6 +661,10 @@ class GadgetService : Service() {
      * listener's revival, and the reconnect kick.
      */
     private suspend fun housekeeping() {
+        // Start offset within the cadence (round-5 lightweighting,
+        // see PeriodicStagger): the periodic loops no longer all
+        // fire in the same minute after a boot.
+        delay(PeriodicStagger.offsetMs("housekeeping", HOUSEKEEPING_INTERVAL_MS))
         while (true) {
             var powerSave = false
             if (::wakeWord.isInitialized && ::runner.isInitialized) {
@@ -627,6 +675,11 @@ class GadgetService : Service() {
                 runCatching { maybeWeeklyRestart(prefs, quiet) }
                 runCatching { maybeAutoSensitivity(prefs) }
                 runCatching { maybePruneErrors() }
+                // The app cache as a whole is capped (round-5
+                // lightweighting, see CacheCap): slideshow copies
+                // and transcription staging can't grow it without
+                // bound; the oldest files go first.
+                runCatching { CacheCap.sweep(cacheDir, System.currentTimeMillis()) }
                 // Scheduled settings export to the folder picked in
                 // Setup; a no-op unless due. Round-4 lightweighting:
                 // the export itself now rides the OS job scheduler
@@ -692,8 +745,33 @@ class GadgetService : Service() {
      * still in place.
      */
     private fun checkModelsAtStartup() {
-        val wakePresent = WakeModel.dir(this).list()?.toSet().orEmpty()
-        if (ModelCheck.isCorrupt(wakePresent, WakeModel.REQUIRED_PARTS)) {
+        // Skip the scan when nothing it reads has changed (round-5
+        // lightweighting): the check runs when the model's files
+        // (names, sizes, mtimes) differ from the last checked state,
+        // or the app version changed. A model swapped or damaged
+        // while the app was away changes the fingerprint and is
+        // still caught at the next start.
+        val dir = WakeModel.dir(this)
+        val parts = WakeModel.REQUIRED_PARTS.map { name ->
+            val f = java.io.File(dir, name)
+            Triple(name, if (f.isFile) f.length() else -1L, if (f.isFile) f.lastModified() else -1L)
+        }
+        val fingerprint = ModelCheck.fingerprint(parts)
+        val prefs = getSharedPreferences("museecho", MODE_PRIVATE)
+        if (prefs.getString("model_check_fp", null) == fingerprint &&
+            prefs.getInt("model_check_vc", -1) == BuildConfig.VERSION_CODE
+        ) {
+            return
+        }
+        val wakePresent = dir.list()?.toSet().orEmpty()
+        val corrupt = ModelCheck.isCorrupt(wakePresent, WakeModel.REQUIRED_PARTS)
+        // Only a healthy state is remembered: while the model is
+        // broken, the check (and its warning) still runs at every
+        // start, exactly as before.
+        if (!corrupt) {
+            prefs.edit().putString("model_check_fp", fingerprint).putInt("model_check_vc", BuildConfig.VERSION_CODE).apply()
+        }
+        if (corrupt) {
             val missing = ModelCheck.missing(wakePresent, WakeModel.REQUIRED_PARTS)
             val msg = "ウェイクワードのモデルが壊れているようです（不足： ${missing.joinToString("・")}）。設定の「ウェイクワード」からモデルを入れ直してください"
             errors.add(msg)
@@ -870,6 +948,7 @@ class GadgetService : Service() {
     }
 
     private suspend fun refreshWeather() {
+        delay(PeriodicStagger.offsetMs("refreshWeather", 60_000L))
         while (true) {
             val prefs = Prefs(this)
             weather.fetch(prefs.weatherLat, prefs.weatherLon)?.let { GadgetState.setWeather(it) }
@@ -884,10 +963,11 @@ class GadgetService : Service() {
      * poll); announce when it goes down.
      */
     private suspend fun watchServer() {
+        delay(PeriodicStagger.offsetMs("watchServer", 180_000L))
         var lastOverall: String? = null
         while (true) {
             val status = hub.status()
-            GadgetState.setServer(status)
+            WatchState.setServer(status)
             if (status != null && lastOverall != null && status.overall != lastOverall) {
                 GadgetState.log("サーバーの状態： ${status.overall}")
             }
@@ -1197,7 +1277,7 @@ class GadgetService : Service() {
         turnJob = scope.launch {
             // Muse unreachable: answer what the Echo can on its own (not for preset requests).
             // Also straight away when the internet itself is down (rather than waiting to time out).
-            if (label == null && (GadgetState.link.value != Link.CONNECTED || !chat.feedOpen || GadgetState.internet.value == false)) {
+            if (label == null && (GadgetState.link.value != Link.CONNECTED || !chat.feedOpen || WatchState.internet.value == false)) {
                 GadgetState.setTalk(Talk.SENDING)
                 GadgetState.setReply("")
                 GadgetState.setReplyImages(emptyList())
@@ -1451,6 +1531,10 @@ class GadgetService : Service() {
         cancelTranscription()
         speaker.stop()
         wakeWord.pause()
+        // The wake listener parked its open microphone as it fired
+        // (round-5 lightweighting): hand it to the recorder instead
+        // of making the note reopen the audio device.
+        wakeWord.takeParkedMic()?.let { recorder.adoptPrepared(it) }
         // When this note is headed for on-device transcription, its
         // silence is dropped as it records (see LiveTrimmedNote); the
         // audio fallback then sends that same trimmed note.
@@ -1760,7 +1844,7 @@ class GadgetService : Service() {
         val now = System.currentTimeMillis()
         if (now - lastStartle < 20_000) return
         if (GadgetState.speaking.value || GadgetState.talk.value != Talk.IDLE || GadgetState.ringing.value ||
-            GadgetState.nowPlaying.value != null || GadgetState.tvPlaying.value) return
+            GadgetState.nowPlaying.value != null || WatchState.tvPlaying.value) return
         lastStartle = now
         GadgetState.react(Reaction.STARTLE)
     }
@@ -1958,7 +2042,7 @@ class GadgetService : Service() {
         bool("follow_up")?.let { v -> p.followUp = v; done += "follow_up" }
         bool("come_to_front")?.let { v -> p.comeToFront = v; done += "come_to_front" }
         bool("return_to_front")?.let { v -> p.returnToFront = v; done += "return_to_front" }
-        bool("show_server_pill")?.let { v -> p.showServerPill = v; GadgetState.setServerPill(v); done += "show_server_pill" }
+        bool("show_server_pill")?.let { v -> p.showServerPill = v; WatchState.setServerPill(v); done += "show_server_pill" }
         val brightnessModeKey = str("brightness_mode")
         if (brightnessModeKey != null) {
             p.brightnessMode = BrightnessMode.fromKey(brightnessModeKey)
@@ -2332,12 +2416,13 @@ class GadgetService : Service() {
 
     /** Rusty's phone joining or leaving the home Wi-Fi (echo-hub watches for it), and visitors. Also counts TV minutes. */
     private suspend fun watchPresence() {
+        delay(PeriodicStagger.offsetMs("watchPresence", 60_000L))
         var last: com.rusty.museecho.integrations.Presence? = null
         var tvWas = false
         val greeted = HashSet<String>()
         var first = true
         while (true) {
-            val tv = GadgetState.tvPlaying.value
+            val tv = WatchState.tvPlaying.value
             if (tv) DayLog.tvMinute()
             if (tv != tvWas) DayLog.mark(if (tv) "tv_on" else "tv_off")
             tvWas = tv
@@ -2400,6 +2485,7 @@ class GadgetService : Service() {
 
     /** The laptop's colours and wallpaper from the echo-hub (sent by tools/desktop-sync). */
     private suspend fun watchDesktop() {
+        delay(PeriodicStagger.offsetMs("watchDesktop", 60_000L))
         while (true) {
             val p = Prefs(this)
             hub.desktop()?.let { d ->
@@ -2453,6 +2539,7 @@ class GadgetService : Service() {
 
     /** The laptop coming and going: the blob says hi when it shows up and waves bye when it leaves. */
     private suspend fun watchLaptop() {
+        delay(PeriodicStagger.offsetMs("watchLaptop", 60_000L))
         var was: Boolean? = null
         while (true) {
             if (laptop.configured && !isQuietNow()) {
@@ -2474,6 +2561,7 @@ class GadgetService : Service() {
 
     /** New photos in the frame (frame.add or pushed from the laptop) get an excited look. */
     private suspend fun watchFrame() {
+        delay(PeriodicStagger.offsetMs("watchFrame", 60_000L))
         var known = frame.photos().map { it.name }.toSet()
         while (true) {
             delay(60_000)
@@ -2489,14 +2577,42 @@ class GadgetService : Service() {
 
     /** Asks the echo-hub whether Muse is busy on the Latitude, so the blob can show it. */
     private suspend fun watchMuseElsewhere() {
+        delay(PeriodicStagger.offsetMs("watchMuseElsewhere", 60_000L))
         while (true) {
             val busy = !isQuietNow() && hub.activity()?.busy == true
-            GadgetState.setMuseBusy(busy)
+            WatchState.setMuseBusy(busy)
             delay(if (isQuietNow()) 120_000 else 20_000)
         }
     }
 
     private var lightListener: android.hardware.SensorEventListener? = null
+    private var lightManager: android.hardware.SensorManager? = null
+    private var lightSensor: android.hardware.Sensor? = null
+
+    @Volatile
+    private var lightWatching = false
+
+    /**
+     * Subscribe or unsubscribe the light listener (round-5
+     * lightweighting): its only consumers are on-screen — the night
+     * logic, the dark-room looks, the sensor line in Setup — so
+     * while the display is off the sensor hub needn't sample for
+     * nobody. The screen receiver in onCreate drives this; the last
+     * known room state stays in WatchState meanwhile (dark is held
+     * for a minute anyway, so a brief off period changes nothing).
+     */
+    private fun setLightWatching(on: Boolean) {
+        val listener = lightListener ?: return
+        val manager = lightManager ?: return
+        val sensor = lightSensor ?: return
+        if (on == lightWatching) return
+        lightWatching = on
+        if (on) {
+            manager.registerListener(listener, sensor, 5_000_000)
+        } else {
+            manager.unregisterListener(listener)
+        }
+    }
 
     /**
      * The light sensor, for "the room went dark" / "lights came on". The
@@ -2506,11 +2622,13 @@ class GadgetService : Service() {
     private fun watchLight() {
         val sensors = getSystemService(android.hardware.SensorManager::class.java) ?: return
         val sensor = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT) ?: return
+        lightManager = sensors
+        lightSensor = sensor
         var darkSince = 0L
         val listener = object : android.hardware.SensorEventListener {
             override fun onSensorChanged(e: android.hardware.SensorEvent) {
                 val lux = e.values.firstOrNull() ?: return
-                GadgetState.lux = lux
+                WatchState.lux = lux
                 val now = System.currentTimeMillis()
                 // Remembered across restarts: this sensor only reports changes, so a restart in a steadily
                 // lit (or dark) room would otherwise know nothing until a light is switched.
@@ -2518,12 +2636,12 @@ class GadgetService : Service() {
                     lastLuxSaved = now
                     getSharedPreferences("museecho", MODE_PRIVATE).edit().putFloat("last_lux", lux).putLong("last_lux_at", now).apply()
                 }
-                val wasDark = GadgetState.roomDark.value
+                val wasDark = WatchState.roomDark.value
                 if (lux < DARK_LUX) {
                     litSince = 0L
                     if (darkSince == 0L) darkSince = now
                     if (wasDark != true && now - darkSince >= 60_000) {
-                        GadgetState.setRoomDark(true)
+                        WatchState.setRoomDark(true)
                         GadgetState.logLazy { "部屋が暗くなりました（%.0f ルクス）".format(lux) }
                         DayLog.mark("lights_off")
                         noteLightsOff()
@@ -2534,7 +2652,7 @@ class GadgetService : Service() {
                     // How long the room's been lit (the watchdog starts the morning early after a couple of minutes).
                     if (lux > LIGHT_LUX) { if (litSince == 0L) litSince = now } else litSince = 0L
                     if (lux > LIGHT_LUX && wasDark != false) {
-                        GadgetState.setRoomDark(false)
+                        WatchState.setRoomDark(false)
                         if (wasDark == true) {
                             GadgetState.logLazy { "明かりがつきました（%.0f ルクス）".format(lux) }
                             DayLog.mark("lights_on")
@@ -2545,19 +2663,21 @@ class GadgetService : Service() {
             }
             override fun onAccuracyChanged(s: android.hardware.Sensor?, accuracy: Int) {}
         }
+        lightListener = listener
         // Sampled every five seconds, not at the default rate
         // (round-3 lightweighting): the dark/bright decisions hold
         // their state for a full minute, so the default cadence was
         // waking the sensor hub hundreds of times for nothing.
-        sensors.registerListener(listener, sensor, 5_000_000)
-        lightListener = listener
+        // Subscription goes through setLightWatching so the screen
+        // receiver can pause it while the display is off (round 5).
+        setLightWatching(true)
         // No fresh reading after a restart: start from the last one (if it's from the last 12 hours).
         scope.launch {
             delay(5_000)
             val prefs = getSharedPreferences("museecho", MODE_PRIVATE)
             val last = prefs.getFloat("last_lux", -1f)
-            if (GadgetState.lux < 0f && last >= 0f && System.currentTimeMillis() - prefs.getLong("last_lux_at", 0L) < 12 * 3600_000L) {
-                GadgetState.lux = last
+            if (WatchState.lux < 0f && last >= 0f && System.currentTimeMillis() - prefs.getLong("last_lux_at", 0L) < 12 * 3600_000L) {
+                WatchState.lux = last
                 if (last > LIGHT_LUX && litSince == 0L) litSince = System.currentTimeMillis()
                 GadgetState.logLazy { "光センサー： 前回の値（%.0f ルクス）から開始します".format(last) }
             }
@@ -2566,10 +2686,11 @@ class GadgetService : Service() {
 
     /** Polls the Roku now and then, so the blob can watch along. Never searches the network for it. */
     private suspend fun watchTv() {
+        delay(PeriodicStagger.offsetMs("watchTv", 60_000L))
         while (true) {
             val ip = roku.savedIp
             val playing = if (ip == null || isQuietNow()) false else roku.playing(ip) == true
-            GadgetState.setTvPlaying(playing)
+            WatchState.setTvPlaying(playing)
             delay(if (playing) 60_000 else 120_000)
         }
     }

@@ -1,6 +1,7 @@
 package com.rusty.museecho.gadget
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.Immutable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -13,8 +14,10 @@ import kotlinx.coroutines.flow.update
 sealed class Screen {
     data object Idle : Screen()
     data class Image(val bitmap: Bitmap, val caption: String) : Screen()
+    @Immutable
     data class Text(val title: String, val body: String) : Screen()
     /** A long reply opened full screen ("Read more"): Markdown, scrolled by touch, closed with its button. */
+    @Immutable
     data class Reader(val title: String, val markdown: String) : Screen()
 }
 
@@ -36,14 +39,27 @@ enum class Reaction(val ms: Long) {
 /** Something the blob holds up (blob.hold, or its own forecast props). */
 enum class HeldItem { NONE, FORTUNE, WATERING_CAN, PACKAGE, UMBRELLA, LETTER, GIFT, COFFEE, HEART, STAR, BALLOON, CAKE, SUNGLASSES, SUITCASE, CAMERA, BAG, CALENDAR, NOTE, SERVER, SUN, HOURGLASS }
 
+/*
+ * The display payloads in this file are marked @Immutable (round-5
+ * lightweighting): every one is an all-val data class over stable
+ * types, replaced whole rather than mutated, so the promise holds —
+ * and Compose can skip recomposing subtrees whose payload didn't
+ * change instead of treating these types as unstable and re-running
+ * them on every parent pass. Screen.Image is deliberately NOT
+ * marked: it carries a Bitmap, which is not immutable.
+ */
+@Immutable
 data class Held(val item: HeldItem, val text: String, val untilMs: Long)
 
+@Immutable
 data class Bubble(val text: String, val untilMs: Long)
 
 /** The blob's friend(s) visiting: what they're doing, who (Friend ids), until [untilMs]. */
+@Immutable
 data class FriendVisit(val activity: String, val startMs: Long, val untilMs: Long, val color: Long, val friendIds: List<String> = emptyList())
 
 /** What the friends' visit looks like right now (the visit's script updates it as it goes). */
+@Immutable
 data class FriendScene(
     /** Tic-tac-toe: 9 cells of ' ', 'X' (the blob) or 'O' (the friend). */
     val board: String? = null,
@@ -79,8 +95,10 @@ data class FriendScene(
     val tappedUntil: Long = 0,
 )
 
+@Immutable
 data class MoodSet(val mood: Mood, val untilMs: Long)
 
+@Immutable
 data class ReactionEvent(val reaction: Reaction, val atMs: Long)
 
 enum class BlePairing { OFF, ADVERTISING, CONNECTED, CONFIRMED, DONE, UNSUPPORTED, FAILED }
@@ -268,22 +286,6 @@ object GadgetState {
         _weather.value = w
     }
 
-    /** Homelab health from the Latitude's echo-hub (null until first fetched or if unreachable). */
-    private val _server = MutableStateFlow<com.rusty.museecho.integrations.ServerStatus?>(null)
-    val server: StateFlow<com.rusty.museecho.integrations.ServerStatus?> = _server.asStateFlow()
-
-    fun setServer(s: com.rusty.museecho.integrations.ServerStatus?) {
-        _server.value = s
-    }
-
-    /** Whether the server status pill is shown (a setup toggle). */
-    private val _serverPill = MutableStateFlow(true)
-    val serverPill: StateFlow<Boolean> = _serverPill.asStateFlow()
-
-    fun setServerPill(on: Boolean) {
-        _serverPill.value = on
-    }
-
     /** A newer Muse Echo build waiting on the echo-hub. */
     private val _update = MutableStateFlow<com.rusty.museecho.integrations.Release?>(null)
     val update: StateFlow<com.rusty.museecho.integrations.Release?> = _update.asStateFlow()
@@ -399,14 +401,6 @@ object GadgetState {
         _style.value = style
     }
 
-    /** The living-room Roku is playing something (polled while it's on). */
-    private val _tvPlaying = MutableStateFlow(false)
-    val tvPlaying: StateFlow<Boolean> = _tvPlaying.asStateFlow()
-
-    fun setTvPlaying(on: Boolean) {
-        _tvPlaying.value = on
-    }
-
     /** A laptop.* or tv.* command Pixel is running right now (the blob looks over). */
     private val _workingOn = MutableStateFlow<String?>(null)
     val workingOn: StateFlow<String?> = _workingOn.asStateFlow()
@@ -420,22 +414,6 @@ object GadgetState {
 
     fun hold(item: HeldItem, text: String, minutes: Int) {
         _held.value = if (item == HeldItem.NONE) null else Held(item, text.trim(), System.currentTimeMillis() + minutes * 60_000L)
-    }
-
-    /** Muse is busy on the Latitude right now (an SSH session or a gadget command), per the echo-hub. */
-    private val _museBusy = MutableStateFlow(false)
-    val museBusy: StateFlow<Boolean> = _museBusy.asStateFlow()
-
-    fun setMuseBusy(on: Boolean) {
-        _museBusy.value = on
-    }
-
-    /** The room's lights are off (the Echo's light sensor, with some hysteresis). Null: no sensor. */
-    private val _roomDark = MutableStateFlow<Boolean?>(null)
-    val roomDark: StateFlow<Boolean?> = _roomDark.asStateFlow()
-
-    fun setRoomDark(dark: Boolean) {
-        _roomDark.value = dark
     }
 
     /** How lively the blob is, 0 (calm) to 1 (hyper); a setup slider. */
@@ -510,14 +488,6 @@ object GadgetState {
         _reminders.value = day
     }
 
-    /** The internet answers (null: not checked yet). Wi-Fi can be up while this is false. */
-    private val _internet = MutableStateFlow<Boolean?>(null)
-    val internet: StateFlow<Boolean?> = _internet.asStateFlow()
-
-    fun setInternet(on: Boolean?) {
-        _internet.value = on
-    }
-
     /** When to leave for today's events: "title|time" to minutes after midnight. */
     private val _leaveBy = MutableStateFlow<Map<String, Int>>(emptyMap())
     val leaveBy: StateFlow<Map<String, Int>> = _leaveBy.asStateFlow()
@@ -532,14 +502,6 @@ object GadgetState {
 
     fun setTurnActive(on: Boolean) {
         _turnActive.value = on
-    }
-
-    /** The homelab page's data, fetched while it's on screen. */
-    private val _homelab = MutableStateFlow<com.rusty.museecho.integrations.Homelab?>(null)
-    val homelab: StateFlow<com.rusty.museecho.integrations.Homelab?> = _homelab.asStateFlow()
-
-    fun setHomelab(h: com.rusty.museecho.integrations.Homelab?) {
-        _homelab.value = h
     }
 
     /** Which idle page is showing: 0 clock, 1 agenda, 2 homelab. */
@@ -559,6 +521,7 @@ object GadgetState {
     }
 
     /** A page the pager should move to (HomePage id, 0 = the clock), asked for by a voice command. */
+    @Immutable
     data class PageRequest(val pageId: Int, val atMs: Long)
 
     private val _pageRequest = MutableStateFlow<PageRequest?>(null)
@@ -592,6 +555,7 @@ object GadgetState {
      * A short forced look from the settings page's blob playground: [kind] is accessory, prop,
      * color, weather, holiday or state, shown until [untilMs] without changing any setting.
      */
+    @Immutable
     data class BlobPreview(val kind: String, val value: String, val untilMs: Long)
 
     private val _preview = MutableStateFlow<BlobPreview?>(null)
@@ -711,6 +675,7 @@ object GadgetState {
     var agendaToday: () -> List<com.rusty.museecho.integrations.AgendaItem> = { emptyList() }
 
     /** The look settings the screens follow (from Prefs). */
+    @Immutable
     data class Looks(val dayNight: Boolean = true, val ambience: Boolean = true, val userName: String = "", val weatherAccents: Boolean = true)
     private val _looks = MutableStateFlow(Looks())
     val looks: StateFlow<Looks> = _looks.asStateFlow()
@@ -720,6 +685,7 @@ object GadgetState {
     }
 
     /** The volume / brightness popup: which ("volume" or "brightness"), the level 0..1, and when. */
+    @Immutable
     data class LevelPopup(val kind: String, val level: Float, val atMs: Long)
     private val _levelPopup = MutableStateFlow<LevelPopup?>(null)
     val levelPopup: StateFlow<LevelPopup?> = _levelPopup.asStateFlow()
@@ -755,6 +721,7 @@ object GadgetState {
     }
 
     /** Something Puff brought Rusty back from a trip (emoji, what, from whom), shown for the day. */
+    @Immutable
     data class Souvenir(val emoji: String, val what: String, val from: String, val date: String)
     private val _souvenir = MutableStateFlow<Souvenir?>(null)
     val souvenir: StateFlow<Souvenir?> = _souvenir.asStateFlow()
@@ -788,6 +755,7 @@ object GadgetState {
     }
 
     /** Puff's away visiting a friend (its id) until [Trip.untilMs]. */
+    @Immutable
     data class Trip(val friendId: String, val untilMs: Long, val overnight: Boolean = false)
 
     private val _trip = MutableStateFlow<Trip?>(null)
@@ -926,10 +894,6 @@ object GadgetState {
     }
 
     fun cleaning(now: Long = System.currentTimeMillis()) = _cleaningUntil.value > now
-
-    /** Room light from the sensor, lux (-1 until it reports). */
-    @Volatile
-    var lux = -1f
 
     /** Guest mode: personal things are hidden until this time (0 = off). */
     private val _guestUntil = MutableStateFlow(0L)

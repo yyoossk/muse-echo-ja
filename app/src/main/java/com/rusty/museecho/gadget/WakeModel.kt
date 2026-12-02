@@ -21,18 +21,32 @@ object WakeModel {
     const val ZIP_URL = "https://alphacephei.com/vosk/models/vosk-model-small-ja-0.22.zip"
     private const val TOP_PREFIX = "vosk-model-small-ja-0.22/"
 
-    /** The directory [WakeWord] loads the model from. */
-    fun dir(context: Context): File =
+    /** This app's own model folder, the layout from before model sharing. */
+    fun privateDir(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.filesDir, WakeWord.MODEL_DIR_NAME)
+
+    /**
+     * The directory [WakeWord] loads the model from (round-5
+     * lightweighting): the shared folder when it holds a complete
+     * copy — one download then serves both Muse apps on the device
+     * — else this app's private folder (see [SharedModels]).
+     */
+    fun dir(context: Context): File =
+        SharedModels.resolveDir(privateDir(context), SharedModels.sharedDir(context, WakeWord.MODEL_DIR_NAME)) { presentIn(it) }
+
+    /** Where a download installs to: the shared folder when this app may write there, else the private one. */
+    fun installDir(context: Context): File =
+        SharedModels.installDir(privateDir(context), SharedModels.sharedDir(context, WakeWord.MODEL_DIR_NAME), SharedModels.sharedUsable(context))
 
     /** Top-level parts a complete model folder has; the startup check (ModelCheck) uses this list. */
     val REQUIRED_PARTS = listOf("am", "graph", "conf", "ivector")
 
+    /** The completeness check over a directory, kept pure for tests. */
+    fun presentIn(d: File): Boolean =
+        File(d, "am").isDirectory && File(d, "graph").isDirectory
+
     /** Same check [WakeWord.modelPresent] does, without needing the service. */
-    fun present(context: Context): Boolean {
-        val d = dir(context)
-        return File(d, "am").isDirectory && File(d, "graph").isDirectory
-    }
+    fun present(context: Context): Boolean = presentIn(dir(context))
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -70,7 +84,7 @@ object WakeModel {
             val existing = if (zipFile.isFile) zipFile.length() else 0L
             // Stop before the transfer, not in the middle of it: the zip
             // and the unpacked model both need room (see StorageSpace).
-            val free = minOf(StorageSpace.freeBytes(zipFile), StorageSpace.freeBytes(dir(appCtx)))
+            val free = minOf(StorageSpace.freeBytes(zipFile), StorageSpace.freeBytes(installDir(appCtx)))
             if (StorageSpace.insufficient(free, StorageSpace.WAKE_MODEL_NEEDED_BYTES, existing)) {
                 return@withContext StorageSpace.shortageMessage(StorageSpace.WAKE_MODEL_NEEDED_BYTES, free)
             }
@@ -129,7 +143,7 @@ object WakeModel {
             if (control.isCancelled) throw DownloadCancelledException()
             if (zipFile.length() == 0L) return@withContext "ダウンロードに失敗しました（ファイルが空でした）"
 
-            val modelDir = dir(appCtx)
+            val modelDir = installDir(appCtx)
             val parent = modelDir.parentFile ?: return@withContext "モデルの置き場所が分かりませんでした"
             parent.mkdirs()
             val tmp = File(parent, "${WakeWord.MODEL_DIR_NAME}.tmp-${System.currentTimeMillis()}")

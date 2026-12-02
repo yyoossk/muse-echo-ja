@@ -57,6 +57,7 @@ import com.rusty.museecho.gadget.BrightnessMode
 import com.rusty.museecho.gadget.DownloadControl
 import com.rusty.museecho.gadget.ErrorLog
 import com.rusty.museecho.gadget.GadgetState
+import com.rusty.museecho.gadget.WatchState
 import com.rusty.museecho.gadget.Link
 import com.rusty.museecho.gadget.Prefs
 import com.rusty.museecho.gadget.TtsEngineChoice
@@ -912,7 +913,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     ToggleRow("サーバー状態の表示", "接続表示の隣に Latitude の状態を表示します", serverPill) {
                         serverPill = it
                         prefs.showServerPill = it
-                        GadgetState.setServerPill(it)
+                        WatchState.setServerPill(it)
                     }
                     ToggleRow("ガジェット通知", "他のガジェット（サーバー）からのメッセージと $museName の答えを知らせます", gadgetAlerts) {
                         gadgetAlerts = it

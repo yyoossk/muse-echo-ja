@@ -93,7 +93,7 @@ class Chores(
             hub.heartbeat(buildJsonObject {
                 put("version", BuildConfig.VERSION_NAME)
                 put("link", GadgetState.link.value.name.lowercase())
-                put("internet", GadgetState.internet.value)
+                put("internet", WatchState.internet.value)
                 put("uptime_s", (System.currentTimeMillis() - startedAt) / 1000)
                 put("on_screen", MainActivity.visible)
                 GadgetService.instance?.healthReport()?.let { put("health", it) }
@@ -131,7 +131,7 @@ class Chores(
             GadgetState.tuckedIn.value || GadgetState.asleep.value -> Mood.SLEEPY
             GadgetState.quiet.value -> Mood.DROWSY
             GadgetState.talk.value == Talk.LISTENING -> Mood.CURIOUS
-            GadgetState.server.value?.overall == "down" -> Mood.WORRIED
+            WatchState.server.value?.overall == "down" -> Mood.WORRIED
             GadgetState.nowPlaying.value != null || GadgetState.laptopStatus.value?.playing == true -> Mood.HAPPY
             else -> Mood.NEUTRAL
         }
@@ -431,10 +431,10 @@ class Chores(
         // (LineageOS may not validate at all).
         cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onLost(network: Network) {
-                GadgetState.setInternet(false)
+                WatchState.setInternet(false)
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) GadgetState.setInternet(true)
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) WatchState.setInternet(true)
             }
         })
         var fails = 0
@@ -447,10 +447,10 @@ class Chores(
             }
             // Two misses in a row before calling it down, so one slow answer doesn't flap the banner.
             fails = if (ok) 0 else fails + 1
-            val was = GadgetState.internet.value
+            val was = WatchState.internet.value
             val now = if (ok) true else if (fails >= 2) false else was
             if (now != was) {
-                GadgetState.setInternet(now)
+                WatchState.setInternet(now)
                 if (was != null) GadgetState.log(if (now == true) "インターネットが復旧しました" else "インターネットが切れました")
             }
             delay(if (now == false) 20_000 else 60_000)

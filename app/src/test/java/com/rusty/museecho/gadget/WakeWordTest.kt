@@ -80,6 +80,24 @@ class WakeWordTest {
     }
 
     @Test
+    fun narrowedGrammarKeepsOnlyWhatPlaybackNeeds() {
+        // Round-5: while music/radio plays, the grammar drops the
+        // everyday distractor words and keeps the phrases, their
+        // short targets, the stop word and [unk].
+        val phrases = listOf(listOf("ねえ", "ミューズ"), listOf("ねえ", "アシスタント"))
+        val full = WakeWord.grammarEntriesMulti(phrases, WakeWord.Sensitivity.HIGH)
+        val narrow = WakeWord.grammarEntriesMulti(phrases, WakeWord.Sensitivity.HIGH, includeDistractors = false)
+        assert(narrow.contains("ねえ ミューズ"))
+        assert(narrow.contains("ねえ アシスタント"))
+        assert(narrow.contains("ミューズ"))
+        assert(narrow.contains(WakeWord.STOP_WORD))
+        assert(narrow.contains("[unk]"))
+        assert(narrow.size < full.size)
+        // Everything the full grammar has beyond the narrowed one is a distractor.
+        assert((full - narrow.toSet()).all { it in WakeWord.DISTRACTORS })
+    }
+
+    @Test
     fun grammarRegistersOneWordJapanesePhrase() {
         val entries = WakeWord.grammarEntries(listOf("ミューズ"), WakeWord.Sensitivity.HIGH)
         assertEquals("ミューズ", entries.first())

@@ -55,6 +55,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.rusty.museecho.gadget.GadgetState
+import com.rusty.museecho.gadget.WatchState
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
@@ -170,8 +171,8 @@ internal enum class Glow(val color: Color) { HEADS_UP(Color(0xFFFFC266)), URGENT
 internal fun EdgeGlow() {
     val alerts by GadgetState.alerts.collectAsStateWhileVisible()
     val closed by GadgetState.dismissedAlerts.collectAsStateWhileVisible()
-    val internet by GadgetState.internet.collectAsStateWhileVisible()
-    val server by GadgetState.server.collectAsStateWhileVisible()
+    val internet by WatchState.internet.collectAsStateWhileVisible()
+    val server by WatchState.server.collectAsStateWhileVisible()
     val asleep by GadgetState.asleep.collectAsStateWhileVisible()
     // Good news for a few seconds: the server's back.
     var good by remember { mutableStateOf(false) }

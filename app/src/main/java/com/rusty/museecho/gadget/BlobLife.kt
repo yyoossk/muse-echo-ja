@@ -392,7 +392,7 @@ class BlobLife(
             val tonight = now.toLocalDate().minusDays(if (now.hour < 12) 1 else 0).toString()
             val sinceNoon = LifeMath.afterNoon(now.hour, now.minute)
             if (p.bedtimeHint && usual != null && hintedFor != tonight && sinceNoon > usual + 60 && sinceNoon < 17 * 60 &&
-                GadgetState.roomDark.value == false && System.currentTimeMillis() - GadgetState.lastTouch < 15 * 60_000L && idle()
+                WatchState.roomDark.value == false && System.currentTimeMillis() - GadgetState.lastTouch < 15 * 60_000L && idle()
             ) {
                 hintedFor = tonight
                 GadgetState.react(Reaction.YAWN)
