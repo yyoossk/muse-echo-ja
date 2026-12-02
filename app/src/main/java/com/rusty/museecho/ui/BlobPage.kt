@@ -169,8 +169,11 @@ private fun AlbumThumb(shot: AlbumShot, actions: UiActions) {
     LaunchedEffect(shot.file, shot.atMs) {
         img = withContext(Dispatchers.IO) {
             actions.albumFile(shot)?.let { f ->
+                // A grid thumbnail: decoded to a thumbnail's size,
+                // not at a fixed sample that still leaves a phone
+                // photo at megapixels (see decodeSampledFile).
                 runCatching {
-                    android.graphics.BitmapFactory.decodeFile(f.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()
+                    com.rusty.museecho.gadget.EchoCommands.decodeSampledFile(f, 480, 480)?.asImageBitmap()
                 }.getOrNull()
             }
         }
@@ -180,7 +183,13 @@ private fun AlbumThumb(shot: AlbumShot, actions: UiActions) {
     }.getOrDefault(shot.date)
     Column(Modifier.clickable {
         actions.albumFile(shot)?.let { f ->
-            android.graphics.BitmapFactory.decodeFile(f.path)?.let { GadgetState.show(Screen.Image(it, "$date · ${shot.caption}")) }
+            // The full view is the 960×480 screen: decode to at most
+            // twice that instead of the photo's full resolution.
+            com.rusty.museecho.gadget.EchoCommands.decodeSampledFile(
+                f,
+                com.rusty.museecho.gadget.EchoCommands.SCREEN_W * 2,
+                com.rusty.museecho.gadget.EchoCommands.SCREEN_H * 2,
+            )?.let { GadgetState.show(Screen.Image(it, "$date · ${shot.caption}")) }
         }
     }) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).let { if (img == null) it.shimmer() else it.glass(RoundedCornerShape(10.dp)) }) {

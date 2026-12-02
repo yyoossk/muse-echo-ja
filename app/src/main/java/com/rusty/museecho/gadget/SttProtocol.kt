@@ -1,0 +1,64 @@
+package com.rusty.museecho.gadget
+
+/**
+ * The wire shape of the transcription process split (round-2
+ * lightweighting): decoding runs in a separate ":stt" process
+ * ([SttService]) so a decode stall or OOM there cannot weigh down —
+ * or take down — the main app process. The main process sends the
+ * (already silence-trimmed) PCM through a cache file, because a long
+ * note is megabytes and Binder transactions are not; the file's path
+ * and a request id are all that cross, and the transcript text is all
+ * that comes back.
+ *
+ * The constants and the cancellation bookkeeping are pure and
+ * unit-tested; the Messenger plumbing lives in [SenseVoice] (client)
+ * and [SttService] (server), one [CancelTracker] each: the client
+ * marks a request cancelled when the user starts a new turn over it
+ * (its late result is then discarded), the service marks it so a
+ * still-queued decode is skipped. A decode already running natively
+ * cannot be interrupted — sherpa-onnx has no cancel — so cancellation
+ * means "the result will be thrown away", never a lost turn.
+ */
+object SttProtocol {
+    const val MSG_TRANSCRIBE = 1
+    const val MSG_PRELOAD = 2
+    const val MSG_RELEASE = 3
+    const val MSG_CANCEL = 4
+    const val MSG_RESULT = 5
+
+    const val KEY_ID = "id"
+    const val KEY_PATH = "path"
+    const val KEY_IDS = "ids"
+    const val KEY_TEXT = "text"
+
+    /** Cache-file name prefix for the PCM handed to the :stt process. */
+    const val FILE_PREFIX = "stt-note-"
+    const val FILE_SUFFIX = ".pcm"
+}
+
+/**
+ * A bounded set of cancelled request ids. [consume] answers "may this
+ * result still be delivered?" and forgets the id either way, so a
+ * late result for a cancelled request is dropped exactly once and
+ * the set cannot grow without bound.
+ */
+class CancelTracker(private val capacity: Int = 64) {
+    private val ids = ArrayDeque<Int>()
+
+    @Synchronized
+    fun mark(id: Int) {
+        if (id in ids) return
+        ids.addLast(id)
+        while (ids.size > capacity) ids.removeFirst()
+    }
+
+    /** True when [id] was never cancelled; a cancelled id is consumed (forgotten) by the check. */
+    @Synchronized
+    fun consume(id: Int): Boolean = !ids.remove(id)
+
+    @Synchronized
+    fun isCancelled(id: Int): Boolean = id in ids
+
+    @Synchronized
+    fun size(): Int = ids.size
+}

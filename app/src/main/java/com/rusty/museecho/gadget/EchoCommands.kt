@@ -585,6 +585,22 @@ class EchoCommands(
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
         }
 
+        /**
+         * Decode a file at no more than [maxW]×[maxH] (round-2
+         * lightweighting): the bounds are read first and the decode
+         * is sampled down to the box (see [Downscale]), so the held
+         * bitmap is display-sized instead of camera-sized — and the
+         * file's bytes are never held whole in memory either, unlike
+         * a readBytes + [decodeScaled] pass.
+         */
+        fun decodeSampledFile(file: java.io.File, maxW: Int, maxH: Int): android.graphics.Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val sample = Downscale.sampleSize(bounds.outWidth, bounds.outHeight, maxW, maxH)
+            return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+
         private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray? {
             val out = java.io.ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)

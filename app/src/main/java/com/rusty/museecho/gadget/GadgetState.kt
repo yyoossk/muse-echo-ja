@@ -202,11 +202,33 @@ object GadgetState {
     var micWaveAt = 0L
         private set
 
+    /**
+     * Waveform/status pushes are paused (the screen is off — see
+     * GadgetService's screen receiver): nobody can see the strip, so
+     * the state flow is left alone until the screen returns.
+     */
+    @Volatile
+    private var uiUpdatesPaused = false
+
+    fun setUiUpdatesPaused(paused: Boolean) {
+        uiUpdatesPaused = paused
+    }
+
+    /** How often the waveform snapshot is published (the strip's redraw throttle). */
+    private const val WAVE_PUBLISH_MS = 200L
+
     fun pushMicLevel(level: Float) {
+        // Screen off (or covered): skip the push entirely.
+        if (uiUpdatesPaused || _screenOff.value) return
         val now = System.currentTimeMillis()
         micWaveform.push(level.coerceIn(0f, 1f), now)
-        micWaveAt = now
-        _micWave.value = micWaveform.snapshot(now)
+        // Publish at most every WAVE_PUBLISH_MS: the strip redraws at
+        // that rate, and the slots keep per-slot maxima, so a skipped
+        // publish loses nothing visible.
+        if (now - micWaveAt >= WAVE_PUBLISH_MS) {
+            micWaveAt = now
+            _micWave.value = micWaveform.snapshot(now)
+        }
     }
 
     /** The screen is off (the offline 「画面を消して」 command): the UI is
@@ -1015,7 +1037,7 @@ object GadgetState {
     fun log(line: String) {
         android.util.Log.i("MuseEcho", line)
         val stamped = "${timeFormat.format(Date())}  $line"
-        _log.update { (it + stamped).takeLast(200) }
+        _log.update { (it + stamped).takeLast(120) }
     }
 
     /** Empty the on-screen log (the Setup panel's 「ログを消す」 button). */

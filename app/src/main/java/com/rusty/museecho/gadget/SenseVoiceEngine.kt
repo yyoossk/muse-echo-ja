@@ -1,0 +1,241 @@
+package com.rusty.museecho.gadget
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Process
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import java.io.File
+
+/** Recogniser tuning for [SenseVoiceEngine], kept free of sherpa types so it stays unit-testable. */
+object SenseVoiceConfig {
+    const val MIN_THREADS = 2
+    const val MAX_THREADS = 4
+
+    /** At or above this length a note counts as long for thread choice (see [threadsFor]). */
+    const val LONG_NOTE_SECONDS = 20
+
+    /** Decode threads for a device with [cores] cores: use them, but never starve the rest of the app. */
+    fun threadsFor(cores: Int): Int = cores.coerceIn(MIN_THREADS, MAX_THREADS)
+
+    /**
+     * Decode threads for a note of [seconds] seconds on a [cores]-core
+     * device (round-2 lightweighting): a short note gets the minimum —
+     * sherpa's parallel sections cost more in synchronisation than
+     * they save on a few seconds of audio — and a long one gets the
+     * device's full share. The count is fixed when the recogniser is
+     * built (sherpa takes it in the config), so this is applied at
+     * build time: a resident recogniser built for one class serves
+     * the next note as-is rather than paying a 239 MB reload to
+     * re-thread for it.
+     */
+    fun threadsFor(cores: Int, seconds: Int): Int =
+        if (seconds >= LONG_NOTE_SECONDS) threadsFor(cores) else MIN_THREADS.coerceAtMost(threadsFor(cores))
+}
+
+/**
+ * The sherpa-onnx side of on-device transcription: SenseVoice,
+ * Japanese fixed, inverse text normalisation on. This is what lets a
+ * voice turn be sent to Muse as Japanese text instead of audio: the
+ * server-side transcription hears the user's Japanese as English, the
+ * on-device model's text never goes through it.
+ *
+ * Round-2 process split: this class runs ONLY in the ":stt" process
+ * ([SttService]). The main process talks to it through [SenseVoice]'s
+ * IPC facade and never loads the sherpa native library itself — a
+ * decode stall or OOM in here costs this process, not the app the
+ * user is looking at.
+ *
+ * Speed shape:
+ *  - The recogniser is preloaded once the service is up ([preload])
+ *    and kept resident, so a note doesn't pay the 239 MB model load;
+ *    it is released again under system memory pressure
+ *    ([releaseForTrim]), after a short idle ([releaseIfIdle], driven
+ *    by [SttService]'s own ticker — sooner when memory is tight), or
+ *    when memory is too tight to decode safely ([SenseVoiceMemory]).
+ *  - Only the speech in a note is decoded: the caller hands over
+ *    audio already trimmed by [VoiceTrim] / the recorder's live trim,
+ *    and [VoiceChunks] cuts a long note at silence into bounded
+ *    ranges; each range is converted to float samples and decoded in
+ *    turn, so no more than one chunk's samples are ever held (a
+ *    second recogniser instance would double the model's memory, so
+ *    the chunks stay sequential on the one recogniser).
+ *  - The decode runs at audio thread priority ([transcribe]) so the
+ *    rest of the device doesn't starve it mid-note.
+ *  - Decode threads follow the note's length at recogniser build
+ *    time ([SenseVoiceConfig.threadsFor]).
+ *
+ * The model loads from file paths only — nothing in this class (or
+ * anywhere in the app) ever holds the model file's bytes in memory.
+ * sherpa-onnx 1.13.8's Java API exposes no memory-mapping option for
+ * model loading (its OfflineModelConfig carries paths, tokens,
+ * provider and thread count, nothing else), so the mapping question
+ * ends at the library's own file reads.
+ *
+ * It is entirely separate from the Vosk wake-word listener: this
+ * class owns its recogniser and the SenseVoice model files, Vosk
+ * owns its model and recognisers, and neither touches the other's
+ * files or native handles.
+ *
+ * Call [transcribe] / [preload] on a background thread: loading the
+ * model and decoding both take real time.
+ */
+object SenseVoiceEngine {
+    private val lock = Any()
+    private var recognizer: OfflineRecognizer? = null
+
+    /** (model length, model mtime, tokens length, threads) of the files [recognizer] was built from. */
+    private var stamp: LongArray? = null
+
+    /** When the recogniser last finished (or started) real work; 0 = not resident / never used. */
+    @Volatile
+    private var lastUsedMs = 0L
+
+    /**
+     * Transcribe 16 kHz mono PCM16 (little-endian, the [VoiceRecorder]
+     * format without its WAV header) into Japanese text. The audio is
+     * expected pre-trimmed by the caller ([VoiceTrim]); chunk ranges
+     * are cut here from a fresh energy pass. Returns "" when the model
+     * isn't there, when memory is too tight to decode safely, or when
+     * anything fails; the caller treats that as "send the audio
+     * instead", never as a lost turn.
+     */
+    fun transcribe(context: Context, pcm16le: ByteArray): String {
+        if (!SenseVoiceModel.present(context)) return ""
+        // Memory gate: with little memory free, holding or loading the
+        // model risks the whole process; free it and let the note go
+        // as audio instead.
+        if (memoryLow(context)) {
+            release()
+            return ""
+        }
+        val seconds = pcm16le.size / 2 / VoiceRecorder.RATE
+        val rec = recognizer(context, SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), seconds)) ?: return ""
+        lastUsedMs = System.currentTimeMillis()
+        val totalSamples = pcm16le.size / 2
+        val ranges = VoiceChunks.splitRanges(totalSamples, VoiceTrim.frameRms(pcm16le), VoiceTrim.FRAME_SAMPLES)
+        val texts = ArrayList<String>(ranges.size)
+        // Decode at audio priority: on the Echo's four A53s an
+        // unprioritised decode queues behind everything else the
+        // device is doing (restored before returning, whatever happens).
+        val oldPriority = Process.getThreadPriority(Process.myTid())
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        try {
+            for ((start, end) in ranges) {
+                val samples = FloatArray(end - start)
+                var i = 0
+                while (i < samples.size) {
+                    val lo = pcm16le[2 * (start + i)].toInt() and 0xFF
+                    val hi = pcm16le[2 * (start + i) + 1].toInt()
+                    samples[i] = ((hi shl 8) or lo).toShort() / 32768f
+                    i++
+                }
+                val stream = rec.createStream()
+                try {
+                    stream.acceptWaveform(samples, VoiceRecorder.RATE)
+                    rec.decode(stream)
+                    texts.add(rec.getResult(stream).text)
+                } finally {
+                    stream.release()
+                }
+            }
+        } finally {
+            Process.setThreadPriority(oldPriority)
+        }
+        lastUsedMs = System.currentTimeMillis()
+        return VoiceChunks.joinTexts(texts)
+    }
+
+    /**
+     * Build the recogniser ahead of the first note, so the first
+     * transcription doesn't pay the model load. A no-op without the
+     * model, or when memory is already tight (the first note then
+     * simply falls back to audio by the same gate as [transcribe]).
+     * Preload has no note to size threads by, so it builds for a long
+     * note (the device's full share).
+     */
+    fun preload(context: Context) {
+        if (!SenseVoiceModel.present(context)) return
+        if (memoryLow(context)) return
+        val threads = SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), SenseVoiceConfig.LONG_NOTE_SECONDS)
+        if (recognizer(context, threads) != null) lastUsedMs = System.currentTimeMillis()
+    }
+
+    /** Release the resident recogniser (memory pressure / long idle / tight memory). */
+    fun release() {
+        synchronized(lock) {
+            runCatching { recognizer?.release() }
+            recognizer = null
+            stamp = null
+            lastUsedMs = 0L
+        }
+    }
+
+    /**
+     * Release the recogniser if it has sat unused past the idle bound
+     * for the current memory situation (see [SenseVoiceMemory]: the
+     * bound is minutes normally, seconds when memory is tight). True
+     * when it released. Driven by [SttService]'s ticker.
+     */
+    fun releaseIfIdle(nowMs: Long, availableBytes: Long = Long.MAX_VALUE): Boolean {
+        if (recognizer == null) return false
+        if (!SenseVoiceMemory.idleExpired(lastUsedMs, nowMs, availableBytes)) return false
+        release()
+        return true
+    }
+
+    /** [SttService]'s onTrimMemory forwards here; true when the level released the recogniser. */
+    fun releaseForTrim(level: Int): Boolean {
+        if (!SenseVoiceMemory.shouldReleaseForTrim(level)) return false
+        if (recognizer == null) return false
+        release()
+        return true
+    }
+
+    private fun memoryLow(context: Context): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return SenseVoiceMemory.shouldFallback(info.availMem, info.lowMemory)
+    }
+
+    private fun recognizer(context: Context, threads: Int): OfflineRecognizer? = synchronized(lock) {
+        val dir = SenseVoiceModel.dir(context.applicationContext)
+        val modelFile = File(dir, SenseVoiceModel.MODEL_FILE)
+        val tokensFile = File(dir, SenseVoiceModel.TOKENS_FILE)
+        val now = longArrayOf(modelFile.length(), modelFile.lastModified(), tokensFile.length(), threads.toLong())
+        recognizer?.takeIf { stamp?.contentEquals(now) == true }?.let { return it }
+        // A resident recogniser built from the same files but threaded
+        // for a different note class is kept: re-threading would cost
+        // a full model reload, more than the thread count can save on
+        // one note (see SenseVoiceConfig.threadsFor).
+        recognizer?.takeIf {
+            val s = stamp
+            s != null && s[0] == now[0] && s[1] == now[1] && s[2] == now[2]
+        }?.let { return it }
+        runCatching { recognizer?.release() }
+        recognizer = null
+        stamp = null
+        val config = OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = VoiceRecorder.RATE, featureDim = 80),
+            modelConfig = OfflineModelConfig(
+                senseVoice = OfflineSenseVoiceModelConfig(
+                    model = modelFile.absolutePath,
+                    language = "ja",
+                    useInverseTextNormalization = true,
+                ),
+                tokens = tokensFile.absolutePath,
+                numThreads = threads,
+                provider = "cpu",
+            ),
+        )
+        // Null AssetManager: the model loads from files, not assets.
+        runCatching { OfflineRecognizer(null, config) }.getOrNull()?.also {
+            recognizer = it
+            stamp = now
+        }
+    }
+}

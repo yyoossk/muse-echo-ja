@@ -41,6 +41,15 @@ object SenseVoiceModel {
     /** Top-level parts a complete model folder has. */
     val REQUIRED_PARTS = listOf(MODEL_FILE, TOKENS_FILE)
 
+    /**
+     * The verification stamp inside the model folder: written by the
+     * background SHA-256 check (see [ensureVerification]) once the
+     * installed files are proven to be the hosted bytes. Its content
+     * is the [stampOf] of the files it verified, so replacing a file
+     * invalidates it.
+     */
+    const val VERIFIED_FILE = "verified.stamp"
+
     /** The directory [SenseVoice] loads the model from. */
     fun dir(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.filesDir, DIR_NAME)
@@ -50,6 +59,84 @@ object SenseVoiceModel {
     /** The presence check over a directory, kept pure for tests. */
     fun presentIn(dir: File): Boolean =
         File(dir, MODEL_FILE).isFile && File(dir, TOKENS_FILE).isFile
+
+    /** A fingerprint of the installed files, for the verification stamp. */
+    fun stampOf(dir: File): String {
+        val model = File(dir, MODEL_FILE)
+        val tokens = File(dir, TOKENS_FILE)
+        return "${model.length()}:${model.lastModified()}:${tokens.length()}:${tokens.lastModified()}"
+    }
+
+    /** True when [dir]'s stamp file matches its current files (kept pure for tests). */
+    fun verifiedIn(dir: File): Boolean {
+        if (!presentIn(dir)) return false
+        val stamp = File(dir, VERIFIED_FILE)
+        if (!stamp.isFile) return false
+        return runCatching { stamp.readText().trim() }.getOrNull() == stampOf(dir)
+    }
+
+    /**
+     * Whether the model may be USED: files present and proven by the
+     * background SHA-256 check. A model installed by an older build
+     * (verified synchronously back then, so no stamp) is not usable
+     * until [ensureVerification] has run once — a few seconds of
+     * hashing, after which it stays usable.
+     */
+    fun usable(context: Context): Boolean = verifiedIn(dir(context))
+
+    /**
+     * Called when background verification passes (wired by
+     * GadgetService to its recogniser preload, so a freshly verified
+     * model is followed by a ready recogniser).
+     */
+    @Volatile
+    var onVerified: (() -> Unit)? = null
+
+    private val verifyExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sense-voice-verify").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var verifyRunning = false
+
+    /**
+     * Make sure the installed model is on its way to verified (round-2
+     * lightweighting: the SHA-256 of 239 MB no longer blocks the
+     * download's completion — it runs in the background, and the
+     * model is not used until it has passed; see [usable]). Returns
+     * true when the model is already usable. A failed check deletes
+     * the installed files: wrong bytes must never be decoded, and the
+     * next download starts from nothing.
+     */
+    fun ensureVerification(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val modelDir = dir(appCtx)
+        if (!presentIn(modelDir)) return false
+        if (verifiedIn(modelDir)) return true
+        if (verifyRunning) return false
+        verifyRunning = true
+        verifyExecutor.execute {
+            try {
+                val ok = runCatching {
+                    sha256Hex(File(modelDir, MODEL_FILE)) == MODEL_SHA256 &&
+                        sha256Hex(File(modelDir, TOKENS_FILE)) == TOKENS_SHA256
+                }.getOrDefault(false)
+                if (ok) {
+                    runCatching { File(modelDir, VERIFIED_FILE).writeText(stampOf(modelDir)) }
+                    GadgetState.log("音声の文字起こしモデルの検証が終わりました")
+                    runCatching { onVerified?.invoke() }
+                } else {
+                    File(modelDir, MODEL_FILE).delete()
+                    File(modelDir, TOKENS_FILE).delete()
+                    File(modelDir, VERIFIED_FILE).delete()
+                    GadgetState.log("音声の文字起こしモデルの検証に失敗したため、モデルを削除しました。もう一度ダウンロードしてください")
+                }
+            } finally {
+                verifyRunning = false
+            }
+        }
+        return false
+    }
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -67,15 +154,31 @@ object SenseVoiceModel {
      * a Range request instead of starting over.
      */
     suspend fun download(context: Context, control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit = {}): String? {
-        // A corrupt download (wrong bytes) gets one automatic fresh
-        // attempt — the staged files are deleted by the first attempt,
-        // so the retry really does start over (see VerifyRetry).
-        var attempt = 0
-        while (true) {
-            val problem = downloadOnce(context, control, onProgress, onDetail)
-            if (!VerifyRetry.shouldRetry(problem, attempt)) return problem
-            GadgetState.log("音声の文字起こしモデルの検証に失敗したため、ダウンロードし直します")
-            attempt++
+        // Heavy-work gate (see HeavyWorkGate): the transfer never runs
+        // alongside a transcription decode. A decode in flight is
+        // waited out (it is seconds; this is minutes); the reverse
+        // never waits — a note during a download goes as audio.
+        if (!HeavyWorkGate.beginDownload()) return "別のダウンロードが進行中です"
+        try {
+            while (HeavyWorkGate.isTranscriptionActive()) {
+                if (control.isCancelled) return DownloadControl.CANCELLED_MESSAGE
+                kotlinx.coroutines.delay(300)
+            }
+            // A corrupt download (wrong size) gets one automatic fresh
+            // attempt — the staged files are deleted by the first
+            // attempt, so the retry really does start over (see
+            // VerifyRetry). The SHA-256 verdict is no longer part of
+            // this loop: it runs in the background after the install
+            // (see ensureVerification).
+            var attempt = 0
+            while (true) {
+                val problem = downloadOnce(context, control, onProgress, onDetail)
+                if (!VerifyRetry.shouldRetry(problem, attempt)) return problem
+                GadgetState.log("音声の文字起こしモデルの検証に失敗したため、ダウンロードし直します")
+                attempt++
+            }
+        } finally {
+            HeavyWorkGate.endDownload()
         }
     }
 
@@ -161,12 +264,14 @@ object SenseVoiceModel {
             }
             if (control.isCancelled) throw DownloadCancelledException()
 
-            // What arrived must be exactly what is hosted; anything else
-            // is deleted so the automatic retry (and any later manual
-            // one) starts from nothing.
-            if (modelPart.length() != MODEL_BYTES || tokensPart.length() != TOKENS_BYTES ||
-                sha256Hex(modelPart) != MODEL_SHA256 || sha256Hex(tokensPart) != TOKENS_SHA256
-            ) {
+            // What arrived must be exactly the hosted size; anything
+            // else is deleted so the automatic retry (and any later
+            // manual one) starts from nothing. The SHA-256 check is
+            // deliberately NOT here anymore: hashing 239 MB made the
+            // user wait at 100% for no visible reason, so it runs in
+            // the background after the install, and the model is not
+            // used until it has passed (see ensureVerification).
+            if (modelPart.length() != MODEL_BYTES || tokensPart.length() != TOKENS_BYTES) {
                 modelPart.delete()
                 tokensPart.delete()
                 return@withContext "モデルの検証に失敗しました（ダウンロードしたファイルが一致しませんでした）"
@@ -179,8 +284,12 @@ object SenseVoiceModel {
             if (!present(appCtx)) {
                 return@withContext "モデルの検証に失敗しました（ファイルを置けませんでした）"
             }
+            // The new files have not been verified: any stamp from a
+            // previous install must not vouch for them.
+            File(modelDir, VERIFIED_FILE).delete()
             GadgetState.log("音声の文字起こしモデル（SenseVoice）をダウンロードしました")
             installed = true
+            ensureVerification(appCtx)
             null
         } catch (e: DownloadCancelledException) {
             DownloadControl.CANCELLED_MESSAGE

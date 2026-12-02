@@ -42,6 +42,11 @@ fun GithubUpdateGate() {
     LaunchedEffect(Unit) {
         if (UpdateGateState.checked) return@LaunchedEffect
         UpdateGateState.checked = true
+        // Round-2 lightweighting: the automatic check waits a few
+        // seconds after launch, so startup and the recogniser preload
+        // are not competing with it. The manual check in Setup is
+        // unaffected, and the check still runs once per launch.
+        kotlinx.coroutines.delay(15_000L)
         // The user's update-check window: outside it, the automatic check
         // stays silent (the manual check in Setup always runs).
         val prefs = com.rusty.museecho.gadget.Prefs(ctx.applicationContext)

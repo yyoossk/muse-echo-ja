@@ -1,11 +1,11 @@
 package com.rusty.museecho.gadget
 
 /**
- * Memory decisions for the on-device SenseVoice recogniser (speed
- * fixes: keep it resident for fast starts, but bounded — released
- * under system memory pressure or after a long idle, and never loaded
- * when memory is already tight). Pure and unit-tested; the Android
- * side (SenseVoice / GadgetService) only supplies the readings.
+ * Memory decisions for the on-device SenseVoice recogniser (keep it
+ * resident for fast starts, but bounded — released under system
+ * memory pressure or after an idle, and never loaded when memory is
+ * already tight). Pure and unit-tested; the Android side
+ * (SenseVoiceEngine / SttService) only supplies the readings.
  */
 object SenseVoiceMemory {
     /**
@@ -18,8 +18,21 @@ object SenseVoiceMemory {
      */
     const val LOW_AVAILABLE_BYTES = 256L * 1024 * 1024
 
-    /** A resident recogniser unused for this long is released (10 minutes). */
-    const val IDLE_RELEASE_MS = 10 * 60_000L
+    /**
+     * A resident recogniser unused for this long is released
+     * (3 minutes; round 2 shortened the first round's 10 — the model
+     * is the biggest resident cost in the :stt process, and a reload
+     * is a few seconds, paid only by the first note after an idle).
+     */
+    const val IDLE_RELEASE_MS = 3 * 60_000L
+
+    /**
+     * The idle bound when available memory is already below
+     * [LOW_AVAILABLE_BYTES]: a resident recogniser the device can't
+     * afford is released after half a minute unused, not three
+     * minutes.
+     */
+    const val IDLE_RELEASE_LOW_MEMORY_MS = 30_000L
 
     // android.content.ComponentCallbacks2 trim levels, mirrored as
     // literals so this object stays plain-JVM testable.
@@ -34,7 +47,15 @@ object SenseVoiceMemory {
     fun shouldReleaseForTrim(level: Int): Boolean =
         level >= TRIM_MODERATE || level == TRIM_RUNNING_CRITICAL
 
+    /** The idle bound for the current memory situation. */
+    fun idleBoundMs(availableBytes: Long): Long =
+        if (availableBytes < LOW_AVAILABLE_BYTES) IDLE_RELEASE_LOW_MEMORY_MS else IDLE_RELEASE_MS
+
     /** True when the recogniser has sat unused past the idle bound. */
     fun idleExpired(lastUsedMs: Long, nowMs: Long): Boolean =
-        lastUsedMs > 0L && nowMs - lastUsedMs >= IDLE_RELEASE_MS
+        idleExpired(lastUsedMs, nowMs, Long.MAX_VALUE)
+
+    /** True when the recogniser has sat unused past the idle bound for [availableBytes]. */
+    fun idleExpired(lastUsedMs: Long, nowMs: Long, availableBytes: Long): Boolean =
+        lastUsedMs > 0L && nowMs - lastUsedMs >= idleBoundMs(availableBytes)
 }

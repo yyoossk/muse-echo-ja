@@ -44,10 +44,16 @@
         <package android:name="com.rusty.sofa" />
     </queries>
 
+    <!-- largeHeap stays OFF (reviewed for the round-2 lightweighting):
+         the big memory in this app is native — sherpa-onnx/onnxruntime
+         (SenseVoice, in the :stt process) and Vosk allocate off-heap —
+         so a larger Java heap would not help the recogniser at all;
+         it would only let the Java side hold more before collecting. -->
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:largeHeap="false"
         android:supportsRtl="true"
         android:theme="@style/Theme.MuseEcho"
         android:usesCleartextTraffic="true">
@@ -71,6 +77,14 @@
             android:name=".gadget.GadgetService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|microphone" />
+
+        <!-- On-device transcription (SenseVoice) in its own process:
+             the recogniser's memory and any native crash land there,
+             not in the main app process (see SttService). -->
+        <service
+            android:name=".gadget.SttService"
+            android:exported="false"
+            android:process=":stt" />
 
         <receiver
             android:name=".integrations.InstallResultReceiver"

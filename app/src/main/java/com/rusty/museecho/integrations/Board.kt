@@ -19,10 +19,22 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** A small JSON-file-backed value with a StateFlow, for the Echo's home-screen boards. */
-open class JsonFileState<T>(private val file: File, private val serializer: kotlinx.serialization.KSerializer<T>, default: T) {
+open class JsonFileState<T>(private val file: File, private val serializer: kotlinx.serialization.KSerializer<T>, private val default: T) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val _value = MutableStateFlow(runCatching { json.decodeFromString(serializer, file.readText()) }.getOrDefault(default))
-    val value: StateFlow<T> = _value.asStateFlow()
+
+    /**
+     * The file is read on first access, not at construction
+     * (round-2 lightweighting): GadgetService constructs a dozen of
+     * these stores in onCreate, and the startup path used to pay a
+     * file read + JSON parse for every one of them before the first
+     * screen could appear. Now a store's file is read when something
+     * actually looks at it — a command, a collector, an update —
+     * which for most stores is after the service is already up.
+     */
+    private val _value: MutableStateFlow<T> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        MutableStateFlow(runCatching { json.decodeFromString(serializer, file.readText()) }.getOrDefault(default))
+    }
+    val value: StateFlow<T> get() = _value.asStateFlow()
 
     @Synchronized
     fun update(transform: (T) -> T): T {
@@ -78,7 +90,8 @@ class History(file: File) : JsonFileState<List<Exchange>>(file, ListSerializer(E
     fun add(e: Exchange) = update { (it + e).takeLast(MAX) }
 
     companion object {
-        const val MAX = 100
+        /** Kept exchanges, oldest dropped past this (round-2 lightweighting: was 100). */
+        const val MAX = 50
     }
 }
 

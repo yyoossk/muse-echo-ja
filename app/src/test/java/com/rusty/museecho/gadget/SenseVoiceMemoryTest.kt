@@ -1,5 +1,6 @@
 package com.rusty.museecho.gadget
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,11 +37,28 @@ class SenseVoiceMemoryTest {
     }
 
     @Test
-    fun idleReleaseAfterTenMinutes() {
+    fun idleReleaseAfterTheBound() {
         val now = 100 * 60_000L
         assertFalse(SenseVoiceMemory.idleExpired(0L, now))
         assertFalse(SenseVoiceMemory.idleExpired(now - SenseVoiceMemory.IDLE_RELEASE_MS + 1, now))
         assertTrue(SenseVoiceMemory.idleExpired(now - SenseVoiceMemory.IDLE_RELEASE_MS, now))
         assertTrue(SenseVoiceMemory.idleExpired(now - SenseVoiceMemory.IDLE_RELEASE_MS * 3, now))
+    }
+
+    @Test
+    fun idleBoundIsThreeMinutes() {
+        // Round 2: the resident recogniser is released sooner.
+        assertEquals(3 * 60_000L, SenseVoiceMemory.IDLE_RELEASE_MS)
+    }
+
+    @Test
+    fun idleExpiresSoonerWhenMemoryIsTight() {
+        val now = 100 * 60_000L
+        val tight = SenseVoiceMemory.LOW_AVAILABLE_BYTES - 1
+        // 31 s unused: past the tight-memory bound, well inside the normal one.
+        assertTrue(SenseVoiceMemory.idleExpired(now - 31_000L, now, tight))
+        assertFalse(SenseVoiceMemory.idleExpired(now - 31_000L, now, Long.MAX_VALUE))
+        // 29 s unused: inside both bounds.
+        assertFalse(SenseVoiceMemory.idleExpired(now - 29_000L, now, tight))
     }
 }

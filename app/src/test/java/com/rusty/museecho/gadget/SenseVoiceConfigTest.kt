@@ -22,6 +22,21 @@ class SenseVoiceConfigTest {
     }
 
     @Test
+    fun threadsFollowNoteLength() {
+        // Short notes: the minimum, whatever the device (sherpa's
+        // parallel overhead outweighs the split on a few seconds).
+        assertEquals(2, SenseVoiceConfig.threadsFor(4, seconds = 0))
+        assertEquals(2, SenseVoiceConfig.threadsFor(4, seconds = 5))
+        assertEquals(2, SenseVoiceConfig.threadsFor(8, seconds = SenseVoiceConfig.LONG_NOTE_SECONDS - 1))
+        // Long notes: the device's full (bounded) share.
+        assertEquals(4, SenseVoiceConfig.threadsFor(4, seconds = SenseVoiceConfig.LONG_NOTE_SECONDS))
+        assertEquals(4, SenseVoiceConfig.threadsFor(8, seconds = 90))
+        assertEquals(3, SenseVoiceConfig.threadsFor(3, seconds = 60))
+        // A 1-core device never goes below the minimum, long or short.
+        assertEquals(2, SenseVoiceConfig.threadsFor(1, seconds = 90))
+    }
+
+    @Test
     fun transcriptionDefaultsOn() {
         // The speed-priority mode is opt-out: a fresh install
         // transcribes on the device (same pin pattern as MicDefaultsTest).

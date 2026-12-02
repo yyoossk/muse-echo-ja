@@ -182,7 +182,9 @@ class Laptop(context: Context) {
         if (!url.startsWith("https://")) return@withContext null
         runCatching {
             http.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                r.body?.bytes()?.takeIf { r.isSuccessful }?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+                // Decoded scaled to the screen (see EchoCommands.decodeScaled),
+                // not at the image server's full size.
+                r.body?.bytes()?.takeIf { r.isSuccessful }?.let { com.rusty.museecho.gadget.EchoCommands.decodeScaled(it) }
             }
         }.getOrNull()
     }

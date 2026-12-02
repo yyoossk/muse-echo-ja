@@ -61,8 +61,12 @@ class GadgetRunner(
     suspend fun run() {
         var failures = 0
         var floorMs = 0L
+        // How long the most recent session lasted; a connection that
+        // had been stable for a long while earns a longer reconnect
+        // ceiling (see backoffMaxMs).
+        var lastSessionMs = 0L
         fun nextDelay(): Long {
-            val delay = minOf(BACKOFF_BASE_MS * (1L shl minOf(failures, 16)), BACKOFF_MAX_MS)
+            val delay = minOf(BACKOFF_BASE_MS * (1L shl minOf(failures, 16)), backoffMaxMs(lastSessionMs))
             failures++
             return maxOf(delay, floorMs)
         }
@@ -95,6 +99,7 @@ class GadgetRunner(
             }
 
             val (outcome, lastedMs) = session(vm, pairing)
+            lastSessionMs = lastedMs
             if (outcome == LinkSession.Outcome.STOPPED) return
             if (outcome == LinkSession.Outcome.UNPAIRED) {
                 store.deletePairing()
@@ -230,6 +235,24 @@ class GadgetRunner(
         const val DEFAULT_NOISE_HOST = "hatch.metaaivm.com"
         const val BACKOFF_BASE_MS = 2_000L
         const val BACKOFF_MAX_MS = 60_000L
+
+        /** A session at least this long counts as "the connection had been stable". */
+        const val STABLE_SESSION_MS = 10 * 60_000L
+
+        /** The reconnect ceiling after a stable session (see [backoffMaxMs]). */
+        const val BACKOFF_MAX_STABLE_MS = 120_000L
+
+        /**
+         * The reconnect backoff ceiling for the next attempt
+         * (round-2 lightweighting): after a session that stayed up a
+         * long while, a drop is likelier to be the far end's doing
+         * than a flaky link, so retrying every minute only churns —
+         * the ceiling doubles. A fresh or flaky connection keeps the
+         * eager [BACKOFF_MAX_MS]. (This is the gadget's Muse link;
+         * the BLE side reconnects through the Muse app, not here.)
+         */
+        fun backoffMaxMs(lastSessionMs: Long): Long =
+            if (lastSessionMs >= STABLE_SESSION_MS) BACKOFF_MAX_STABLE_MS else BACKOFF_MAX_MS
         const val AUTH_BACKOFF_MIN_MS = 15_000L
         const val HEALTHY_SESSION_MS = 30_000L
         const val UNPAIRED_POLL_MS = 30_000L

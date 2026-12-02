@@ -17,28 +17,62 @@ class ErrorLog(private val file: File) {
     private val json = Json
     private val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
+    /**
+     * The entries as last read or written. [add] used to re-read and
+     * re-parse the file for every entry (round-2 lightweighting);
+     * the file is now read once and kept here, written through on
+     * every change so a crash still leaves the latest state behind.
+     * The file's stamp is kept alongside: another instance (the
+     * Setup error viewer) writing the file — a clear, say — is
+     * noticed by the stamp changing, and the cache reloads.
+     */
+    private var cache: MutableList<String>? = null
+    private var cacheStamp: Pair<Long, Long>? = null
+
+    private fun fileStamp(): Pair<Long, Long> = file.lastModified() to file.length()
+
+    private fun storeCache(list: MutableList<String>) {
+        cache = list
+        cacheStamp = fileStamp()
+    }
+
     @Synchronized
     fun add(message: String) {
         // What the user was just doing rides along (see LastContext), so a
         // reported error says where it happened, not just what it was.
         val context = runCatching { contextProvider?.invoke() }.getOrNull()
         val entry = "${stamp.format(Date())}  ${message.take(300)}" + (context?.let { " ｜ $it" } ?: "")
-        val list = (read() + entry).takeLast(MAX)
-        runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), list)) }
+        val list = load()
+        // An error storm (the same failure retried in a loop) writes
+        // the same line over and over: one copy per DEDUPE_WINDOW_MS
+        // is enough to know it happened, and the file stops churning.
+        if (isDuplicate(list.lastOrNull(), entry, System.currentTimeMillis())) return
+        val next = (list + entry).takeLast(MAX)
+        runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), next)) }
+        storeCache(next.toMutableList())
         // Let the service react (the error cue sound, see ErrorCue). Best
         // effort only: this also runs on the crash path, on a dying thread.
         runCatching { onAdded?.invoke() }
     }
 
     @Synchronized
-    fun read(): List<String> = runCatching {
-        json.decodeFromString(ListSerializer(String.serializer()), file.readText())
-    }.getOrDefault(emptyList())
+    fun read(): List<String> = load().toList()
+
+    private fun load(): MutableList<String> {
+        val cached = cache
+        if (cached != null && cacheStamp == fileStamp()) return cached
+        val fresh = runCatching {
+            json.decodeFromString(ListSerializer(String.serializer()), file.readText())
+        }.getOrDefault(emptyList()).toMutableList()
+        storeCache(fresh)
+        return fresh
+    }
 
     /** Forget everything recorded so far (the Setup error viewer's clear button). */
     @Synchronized
     fun clear() {
         runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), emptyList())) }
+        storeCache(mutableListOf())
     }
 
     /**
@@ -56,6 +90,7 @@ class ErrorLog(private val file: File) {
         val dropped = entries.size - kept.size
         if (dropped > 0) {
             runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), kept)) }
+            storeCache(kept.toMutableList())
         }
         return dropped
     }
@@ -92,9 +127,28 @@ class ErrorLog(private val file: File) {
         @Volatile
         var onAdded: (() -> Unit)? = null
 
-        const val MAX = 25
+        /** Kept entries (round-2 lightweighting: was 25). */
+        const val MAX = 15
+
+        /** The same entry inside this window is recorded once (see [isDuplicate]). */
+        const val DEDUPE_WINDOW_MS = 10_000L
+
         const val THIRTY_DAYS_MS = 30L * 24 * 3600_000L
         private const val RELAUNCH_GAP_MS = 60_000L
+
+        /**
+         * Whether [entry] repeats [last] closely enough in time to be
+         * the same failure happening again: same text after the
+         * leading timestamp, and [last] no older than
+         * [DEDUPE_WINDOW_MS] at [nowMs]. Unparseable stamps are never
+         * duplicates — an undatable entry is always kept.
+         */
+        fun isDuplicate(last: String?, entry: String, nowMs: Long): Boolean {
+            if (last == null) return false
+            val lastTime = entryTimeMs(last) ?: return false
+            if (nowMs - lastTime > DEDUPE_WINDOW_MS) return false
+            return last.substring(19) == entry.substring(19)
+        }
 
         private val STAMP_FORMAT = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 

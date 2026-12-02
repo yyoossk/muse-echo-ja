@@ -84,7 +84,13 @@ private const val SCREEN_RATIO = 2f // the Echo Show 5 is 960 x 480
 private const val SLIDE_MS = 30_000L
 
 private suspend fun loadSlide(file: File): Slide? = withContext(Dispatchers.IO) {
-    val bmp = runCatching { com.rusty.museecho.gadget.EchoCommands.decodeScaled(file.readBytes()) }.getOrNull() ?: return@withContext null
+    // Decoded at the display's size (960×480), not the photo's: the
+    // slide is never shown larger, and the file's bytes are not held
+    // whole on the way (see EchoCommands.decodeSampledFile).
+    val bmp = runCatching {
+        com.rusty.museecho.gadget.EchoCommands.decodeSampledFile(
+            file, com.rusty.museecho.gadget.EchoCommands.SCREEN_W, com.rusty.museecho.gadget.EchoCommands.SCREEN_H)
+    }.getOrNull() ?: return@withContext null
     val ratio = bmp.width.toFloat() / bmp.height
     // Far from the screen's shape (portrait, square): show it whole over a blurred copy of itself.
     val backdrop = if (abs(ratio - SCREEN_RATIO) / SCREEN_RATIO > 0.25f) {

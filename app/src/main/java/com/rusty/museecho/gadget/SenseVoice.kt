@@ -1,145 +1,251 @@
 package com.rusty.museecho.gadget
 
 import android.app.ActivityManager
+import android.content.ComponentName
 import android.content.Context
-import com.k2fsa.sherpa.onnx.FeatureConfig
-import com.k2fsa.sherpa.onnx.OfflineModelConfig
-import com.k2fsa.sherpa.onnx.OfflineRecognizer
-import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
 import java.io.File
-
-/** Recogniser tuning for [SenseVoice], kept free of sherpa types so it stays unit-testable. */
-object SenseVoiceConfig {
-    const val MIN_THREADS = 2
-    const val MAX_THREADS = 4
-
-    /** Decode threads for a device with [cores] cores: use them, but never starve the rest of the app. */
-    fun threadsFor(cores: Int): Int = cores.coerceIn(MIN_THREADS, MAX_THREADS)
-}
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * On-device transcription of a voice note with SenseVoice (via
- * sherpa-onnx), Japanese fixed, inverse text normalisation on. This is
- * what lets a voice turn be sent to Muse as Japanese text instead of
- * audio: the server-side transcription hears the user's Japanese as
- * English, the on-device model's text never goes through it.
+ * The main process's side of on-device transcription: an IPC facade
+ * over the ":stt" process ([SttService] / [SenseVoiceEngine]), with
+ * the same shape the in-process implementation had — [transcribe],
+ * [preload], [release], [releaseForTrim] — so GadgetService's voice
+ * path is unchanged in structure.
  *
- * Speed shape (the "heavy/slow" fixes):
- *  - The recogniser is preloaded once the service is up ([preload])
- *    and kept resident, so a note doesn't pay the 239 MB model load;
- *    it is released again under system memory pressure
- *    ([releaseForTrim] via GadgetService.onTrimMemory), after a long
- *    idle ([releaseIfIdle], driven by the service watchdog), or when
- *    memory is too tight to decode safely ([SenseVoiceMemory]).
- *  - Only the speech in a note is decoded: [VoiceTrim] cuts the
- *    leading/trailing silence and compresses long pauses first, and
- *    [VoiceChunks] decodes a long note in bounded chunks cut at
- *    silence, sequentially on the one recogniser (a second instance
- *    would double the model's memory).
- *  - Decode threads follow the device's core count
- *    ([SenseVoiceConfig.threadsFor]).
+ * Why the split (round-2 lightweighting): the recogniser is the
+ * biggest, spikiest memory consumer the app has. In its own process,
+ * a decode stall or an OOM kill costs the transcription process
+ * only; the app the user is looking at keeps its heap, and the
+ * system can reclaim the whole :stt process when it needs memory.
+ * A side effect the design relies on: this process never loads the
+ * sherpa native library at all (there is not a single sherpa import
+ * in this file) — and when the 「端末で文字起こしする」 setting is
+ * off, GadgetService never calls in here, the :stt process is never
+ * even started, and no recogniser code runs anywhere.
  *
- * It is entirely separate from the Vosk wake-word listener: this class
- * owns its recogniser and the SenseVoice model files, Vosk owns its
- * model and recognisers, and neither touches the other's files or
- * native handles.
+ * Failure shape, unchanged from the in-process days: anything that
+ * goes wrong — model absent or not yet verified, a model download
+ * holding [HeavyWorkGate], low memory, a dead :stt process, a
+ * timeout — returns "" and the caller sends the note as audio. A
+ * turn is never lost to the transcription attempt.
  *
- * Call [transcribe] / [preload] on a background thread: loading the
- * model and decoding both take real time.
+ * [transcribe] blocks its calling (background) thread while the
+ * :stt process decodes; [cancelCurrent] unblocks it early when the
+ * user starts a new turn over the decode — the native decode itself
+ * can't be interrupted, but its result is discarded.
  */
 object SenseVoice {
-    private val lock = Any()
-    private var recognizer: OfflineRecognizer? = null
-
-    /** (model length, model mtime, tokens length) of the files [recognizer] was built from. */
-    private var stamp: LongArray? = null
-
-    /** When the recogniser last finished (or started) real work; 0 = not resident / never used. */
-    @Volatile
-    private var lastUsedMs = 0L
+    /** How long [transcribe] waits for the :stt process to come up. */
+    private const val BIND_WAIT_MS = 5_000L
 
     /**
-     * Transcribe 16 kHz mono PCM16 (little-endian, the [VoiceRecorder]
-     * format without its WAV header) into Japanese text. Returns ""
-     * when the model isn't there, when memory is too tight to decode
-     * safely, or when anything fails; the caller treats that as "send
-     * the audio instead", never as a lost turn. [frameRms] is the
+     * How long [transcribe] waits for a transcript. Generous on
+     * purpose: the in-process decode had no timeout at all, and a
+     * timeout here only converts a slow success into an audio send.
+     */
+    private const val TRANSCRIBE_WAIT_MS = 300_000L
+
+    private val nextId = AtomicInteger(1)
+    private val pending = ConcurrentHashMap<Int, Pending>()
+    private val cancelled = CancelTracker()
+
+    private class Pending {
+        val latch = CountDownLatch(1)
+
+        @Volatile
+        var text: String? = null
+    }
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var remote: Messenger? = null
+
+    @Volatile
+    private var bound = false
+    private var connectLatch: CountDownLatch? = null
+
+    private val replies = Messenger(Handler(Looper.getMainLooper()) { msg ->
+        if (msg.what == SttProtocol.MSG_RESULT) {
+            val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
+            val p = pending.remove(id)
+            if (p != null) {
+                // A request the user talked over: its text is dropped,
+                // exactly once (see CancelTracker).
+                if (cancelled.consume(id)) p.text = msg.data.getString(SttProtocol.KEY_TEXT)
+                p.latch.countDown()
+            }
+        }
+        true
+    })
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            remote = binder?.let { Messenger(it) }
+            bound = true
+            connectLatch?.countDown()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            remote = null
+            bound = false
+            failAllPending()
+        }
+    }
+
+    /**
+     * Transcribe 16 kHz mono PCM16 (no WAV header) into Japanese
+     * text; "" on any failure (see the class doc). [frameRms] is the
      * recorder's per-buffer energy map of this very note, when it has
-     * one: it spares [VoiceTrim] a second analysis pass over the audio.
+     * one: the silence trim below reuses it instead of re-scanning
+     * the audio. The trim runs here, in the main process, so only
+     * the speech crosses to :stt (through a cache file — the audio
+     * is far too big for a Binder transaction).
      */
     fun transcribe(context: Context, pcm16le: ByteArray, frameRms: DoubleArray? = null): String {
-        if (!SenseVoiceModel.present(context)) return ""
-        // Memory gate: with little memory free, holding or loading the
-        // model risks the whole process; free it and let the note go
-        // as audio instead.
-        if (memoryLow(context)) {
-            release()
+        val ctx = context.applicationContext
+        if (!SenseVoiceModel.usable(ctx)) {
+            // Files on the device but not (yet) verified: kick the
+            // background verification off; this note goes as audio.
+            if (SenseVoiceModel.present(ctx)) SenseVoiceModel.ensureVerification(ctx)
             return ""
         }
-        val rec = recognizer(context) ?: return ""
-        lastUsedMs = System.currentTimeMillis()
-        val trimmed = VoiceTrim.trim(pcm16le, precomputedRms = frameRms)
-        val chunks = VoiceChunks.split(trimmed)
-        val texts = ArrayList<String>(chunks.size)
-        for (chunk in chunks) {
-            val samples = FloatArray(chunk.size / 2)
-            var i = 0
-            while (i < samples.size) {
-                val lo = chunk[2 * i].toInt() and 0xFF
-                val hi = chunk[2 * i + 1].toInt()
-                samples[i] = ((hi shl 8) or lo).toShort() / 32768f
-                i++
+        // Heavy-work gate: a model download owns the device right
+        // now; the note goes as audio rather than queueing behind it.
+        if (!HeavyWorkGate.beginTranscription()) return ""
+        try {
+            if (memoryLow(ctx)) {
+                release()
+                return ""
             }
-            val stream = rec.createStream()
-            try {
-                stream.acceptWaveform(samples, VoiceRecorder.RATE)
-                rec.decode(stream)
-                texts.add(rec.getResult(stream).text)
+            val trimmed = VoiceTrim.trim(pcm16le, precomputedRms = frameRms)
+            val id = nextId.incrementAndGet()
+            val target = File(ctx.cacheDir, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX)
+            return try {
+                target.outputStream().use { it.write(trimmed) }
+                requestTranscript(ctx, id, target)
             } finally {
-                stream.release()
+                // The :stt side deletes the file after decoding; this
+                // delete covers every path where it never got there.
+                target.delete()
             }
+        } finally {
+            HeavyWorkGate.endTranscription()
         }
-        lastUsedMs = System.currentTimeMillis()
-        return VoiceChunks.joinTexts(texts)
     }
 
     /**
-     * Build the recogniser ahead of the first note, so the first
-     * transcription doesn't pay the model load. A no-op without the
-     * model, or when memory is already tight (the first note then
-     * simply falls back to audio by the same gate as [transcribe]).
+     * Ask the :stt process to build the recogniser ahead of the first
+     * note. A no-op while a model download holds the heavy-work gate,
+     * or while the model isn't verified yet (verification is kicked
+     * off; its completion calls back into GadgetService's preload).
      */
     fun preload(context: Context) {
-        if (!SenseVoiceModel.present(context)) return
-        if (memoryLow(context)) return
-        if (recognizer(context) != null) lastUsedMs = System.currentTimeMillis()
+        val ctx = context.applicationContext
+        if (!SenseVoiceModel.present(ctx)) return
+        if (!SenseVoiceModel.ensureVerification(ctx)) return
+        if (HeavyWorkGate.isDownloadActive()) return
+        if (!ensureBound(ctx)) return
+        send(Message.obtain(null, SttProtocol.MSG_PRELOAD))
     }
 
-    /** Release the resident recogniser (memory pressure / long idle / tight memory). */
+    /** Ask the :stt process to release the resident recogniser. Fire and forget. */
     fun release() {
-        synchronized(lock) {
-            runCatching { recognizer?.release() }
-            recognizer = null
-            stamp = null
-            lastUsedMs = 0L
-        }
+        send(Message.obtain(null, SttProtocol.MSG_RELEASE))
     }
 
-    /** Release the recogniser if it has sat unused past the idle bound; true when it did. */
-    fun releaseIfIdle(nowMs: Long): Boolean {
-        if (recognizer == null) return false
-        if (!SenseVoiceMemory.idleExpired(lastUsedMs, nowMs)) return false
-        release()
-        return true
-    }
-
-    /** GadgetService's onTrimMemory forwards here; true when the level released the recogniser. */
+    /**
+     * GadgetService's onTrimMemory forwards here; true when the level
+     * asks for the recogniser's release. (The :stt process also gets
+     * its own onTrimMemory and releases directly; whichever lands
+     * first wins, the other is a no-op.)
+     */
     fun releaseForTrim(level: Int): Boolean {
         if (!SenseVoiceMemory.shouldReleaseForTrim(level)) return false
-        if (recognizer == null) return false
         release()
         return true
+    }
+
+    /**
+     * The user started a new turn over a running decode: unblock the
+     * waiting [transcribe] (its result will be discarded) and tell
+     * the :stt process, so a still-queued decode is skipped there
+     * too. A decode already running natively finishes in the
+     * background of the :stt process; nothing waits for it.
+     */
+    fun cancelCurrent() {
+        val ids = pending.keys.toList()
+        if (ids.isEmpty()) return
+        for (id in ids) {
+            cancelled.mark(id)
+            pending.remove(id)?.latch?.countDown()
+        }
+        val msg = Message.obtain(null, SttProtocol.MSG_CANCEL)
+        msg.data = Bundle().apply { putIntArray(SttProtocol.KEY_IDS, ids.toIntArray()) }
+        send(msg)
+    }
+
+    /** Whether a transcription is currently claimed at the gate (the model download waits for it). */
+    fun transcriptionInFlight(): Boolean = HeavyWorkGate.isTranscriptionActive()
+
+    private fun requestTranscript(ctx: Context, id: Int, file: File): String {
+        if (!ensureBound(ctx)) return ""
+        val p = Pending()
+        pending[id] = p
+        val msg = Message.obtain(null, SttProtocol.MSG_TRANSCRIBE)
+        msg.data = Bundle().apply {
+            putInt(SttProtocol.KEY_ID, id)
+            putString(SttProtocol.KEY_PATH, file.absolutePath)
+        }
+        msg.replyTo = replies
+        if (!send(msg)) {
+            pending.remove(id)
+            return ""
+        }
+        val done = p.latch.await(TRANSCRIBE_WAIT_MS, TimeUnit.MILLISECONDS)
+        pending.remove(id)
+        return if (done) p.text.orEmpty() else ""
+    }
+
+    /** Bind to [SttService] if not bound; wait briefly for the connection. True when ready. */
+    private fun ensureBound(ctx: Context): Boolean {
+        if (bound && remote != null) return true
+        synchronized(this) {
+            if (bound && remote != null) return true
+            appContext = ctx
+            if (connectLatch == null || connectLatch!!.count == 0L) connectLatch = CountDownLatch(1)
+            val latch = connectLatch!!
+            val ok = runCatching {
+                ctx.bindService(Intent(ctx, SttService::class.java), connection, Context.BIND_AUTO_CREATE)
+            }.getOrDefault(false)
+            if (!ok) return false
+            latch.await(BIND_WAIT_MS, TimeUnit.MILLISECONDS)
+        }
+        return bound && remote != null
+    }
+
+    private fun send(msg: Message): Boolean {
+        val r = remote ?: return false
+        return runCatching { r.send(msg); true }.getOrDefault(false)
+    }
+
+    private fun failAllPending() {
+        val all = pending.values.toList()
+        pending.clear()
+        all.forEach { it.latch.countDown() }
     }
 
     private fun memoryLow(context: Context): Boolean {
@@ -147,34 +253,5 @@ object SenseVoice {
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
         return SenseVoiceMemory.shouldFallback(info.availMem, info.lowMemory)
-    }
-
-    private fun recognizer(context: Context): OfflineRecognizer? = synchronized(lock) {
-        val dir = SenseVoiceModel.dir(context.applicationContext)
-        val modelFile = File(dir, SenseVoiceModel.MODEL_FILE)
-        val tokensFile = File(dir, SenseVoiceModel.TOKENS_FILE)
-        val now = longArrayOf(modelFile.length(), modelFile.lastModified(), tokensFile.length())
-        recognizer?.takeIf { stamp?.contentEquals(now) == true }?.let { return it }
-        runCatching { recognizer?.release() }
-        recognizer = null
-        stamp = null
-        val config = OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = VoiceRecorder.RATE, featureDim = 80),
-            modelConfig = OfflineModelConfig(
-                senseVoice = OfflineSenseVoiceModelConfig(
-                    model = modelFile.absolutePath,
-                    language = "ja",
-                    useInverseTextNormalization = true,
-                ),
-                tokens = tokensFile.absolutePath,
-                numThreads = SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors()),
-                provider = "cpu",
-            ),
-        )
-        // Null AssetManager: the model loads from files, not assets.
-        runCatching { OfflineRecognizer(null, config) }.getOrNull()?.also {
-            recognizer = it
-            stamp = now
-        }
     }
 }

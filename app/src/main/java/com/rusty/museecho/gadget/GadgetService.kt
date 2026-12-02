@@ -35,8 +35,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -61,6 +63,12 @@ class GadgetService : Service() {
     private var ble: BleSetupServer? = null
     private var setup: SetupController? = null
     private var turnJob: Job? = null
+
+    /** The running on-device transcription of the previous turn, if any (see sendVoiceTurn). */
+    private var transcribeJob: kotlinx.coroutines.Job? = null
+
+    /** Screen on/off watcher: while the display is off, UI-bound state updates pause (see GadgetState). */
+    private var screenReceiver: android.content.BroadcastReceiver? = null
     lateinit var timers: com.rusty.museecho.integrations.Timers
         private set
     lateinit var laptop: com.rusty.museecho.integrations.Laptop
@@ -226,6 +234,7 @@ class GadgetService : Service() {
         scope.launch { watchTv() }
         GadgetState.setStyle(BlobStyles.load(this))
         scope.launch { watchdog() }
+        scope.launch { housekeeping() }
         scope.launch { refreshWeather() }
         scope.launch { watchServer() }
         scope.launch { watchMuseElsewhere() }
@@ -264,6 +273,11 @@ class GadgetService : Service() {
         watchVolume()
         watchLight()
         scope.launch {
+            // The first check waits a few seconds (round-2
+            // lightweighting): launch and the SenseVoice preload get
+            // the device to themselves first. The cadence after that
+            // is the update mechanism's own, unchanged.
+            delay(STARTUP_UPDATE_DELAY_MS)
             while (true) {
                 checkForUpdate()
                 delay(6 * 3600_000L)
@@ -284,6 +298,28 @@ class GadgetService : Service() {
         )
         applyWakeWord()
         checkModelsAtStartup()
+        // A model that finishes its background SHA-256 check becomes
+        // usable at that moment: follow it with the recogniser preload
+        // the download used to be followed by (see SenseVoiceModel).
+        SenseVoiceModel.onVerified = { preloadSenseVoice() }
+        // While the display is off, the waveform/status updates the UI
+        // feeds on are paused (nothing is looking at them); the wake
+        // listener and everything else keep running.
+        screenReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> GadgetState.setUiUpdatesPaused(true)
+                    Intent.ACTION_SCREEN_ON -> GadgetState.setUiUpdatesPaused(false)
+                }
+            }
+        }
+        registerReceiver(
+            screenReceiver,
+            android.content.IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            },
+        )
         preloadSenseVoice()
         // A small cue while Muse is thinking (after listening, before
         // the reply starts). It is fired directly where the talk state
@@ -344,6 +380,7 @@ class GadgetService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        screenReceiver?.let { runCatching { unregisterReceiver(it) } }
         volumeReceiver?.let { runCatching { unregisterReceiver(it) } }
         lightListener?.let { getSystemService(android.hardware.SensorManager::class.java)?.unregisterListener(it) }
         stopPairing(null)
@@ -417,16 +454,11 @@ class GadgetService : Service() {
             }
             val prefs = Prefs(this)
             if (litSince > 0 && System.currentTimeMillis() - litSince >= 120_000) morningStartsEarly()
-            // A SenseVoice recogniser left resident for fast starts is
-            // released again after a long idle (see SenseVoiceMemory).
-            SenseVoice.releaseIfIdle(System.currentTimeMillis())
+            // The SenseVoice recogniser's idle release is not here
+            // anymore: the recogniser lives in the :stt process now,
+            // whose own ticker watches its idle (see SttService).
             val quiet = QuietHours.isQuiet(prefs)
-            maybeWeeklyRestart(prefs, quiet)
-            maybeAutoSensitivity(prefs)
-            maybePruneErrors()
             reconcileQuietDim(prefs, quiet)
-            // Scheduled settings export to the folder picked in Setup; a no-op unless due.
-            com.rusty.museecho.integrations.AutoExport.runIfDue(this)
             if (quiet != GadgetState.quiet.value) {
                 GadgetState.setQuiet(quiet)
                 GadgetState.log(if (quiet) "おやすみ時間を開始しました" else "おやすみ時間を終了しました")
@@ -450,6 +482,31 @@ class GadgetService : Service() {
                 }
             }
             delay(60_000)
+        }
+    }
+
+    /**
+     * The slow housekeeping that used to ride the watchdog's minute
+     * (round-2 lightweighting): none of it is timing the user can
+     * see — the weekly restart, the sensitivity re-check (which has
+     * its own hourly gate), the error-log prune, the scheduled
+     * settings export — so it runs every [HOUSEKEEPING_INTERVAL_MS]
+     * instead of waking with the minute loop. The watchdog keeps the
+     * minute for what IS time-sensitive there: quiet hours, the wake
+     * listener's revival, and the reconnect kick.
+     */
+    private suspend fun housekeeping() {
+        while (true) {
+            if (::wakeWord.isInitialized && ::runner.isInitialized) {
+                val prefs = Prefs(this)
+                val quiet = QuietHours.isQuiet(prefs)
+                runCatching { maybeWeeklyRestart(prefs, quiet) }
+                runCatching { maybeAutoSensitivity(prefs) }
+                runCatching { maybePruneErrors() }
+                // Scheduled settings export to the folder picked in Setup; a no-op unless due.
+                runCatching { com.rusty.museecho.integrations.AutoExport.runIfDue(this) }
+            }
+            delay(HOUSEKEEPING_INTERVAL_MS)
         }
     }
 
@@ -684,7 +741,12 @@ class GadgetService : Service() {
         }
     }
 
-    /** Poll the Latitude's health once a minute; announce when it goes down. */
+    /**
+     * Poll the Latitude's health every three minutes (round-2
+     * lightweighting: it was a minute; a server going down is
+     * announced at most this much later, and nothing else rides the
+     * poll); announce when it goes down.
+     */
     private suspend fun watchServer() {
         var lastOverall: String? = null
         while (true) {
@@ -694,7 +756,7 @@ class GadgetService : Service() {
                 GadgetState.log("サーバーの状態： ${status.overall}")
             }
             lastOverall = status?.overall
-            delay(60_000)
+            delay(3 * 60_000L)
         }
     }
 
@@ -1245,9 +1307,19 @@ class GadgetService : Service() {
             GadgetState.setTalk(Talk.ERROR)
             return false
         }
+        // Talking over the previous turn's still-running transcription
+        // abandons it (round-2 lightweighting): the decode's result is
+        // discarded, never delivered, and this turn proceeds. The
+        // native decode in the :stt process can't be interrupted, but
+        // nothing waits for it anymore.
+        cancelTranscription()
         speaker.stop()
         wakeWord.pause()
-        val ok = recorder.start(endOnSilence = true, noiseFloor = wakeWord.noiseFloor) { scope.launch { stopTalking() } }
+        // When this note is headed for on-device transcription, its
+        // silence is dropped as it records (see LiveTrimmedNote); the
+        // audio fallback then sends that same trimmed note.
+        val trimLive = Prefs(this).transcribeOnDevice && SenseVoiceModel.usable(this)
+        val ok = recorder.start(endOnSilence = true, noiseFloor = wakeWord.noiseFloor, trimLive = trimLive) { scope.launch { stopTalking() } }
         if (!ok) {
             wakeWord.resume()
             GadgetState.setReply("マイクを開けませんでした")
@@ -1267,13 +1339,13 @@ class GadgetService : Service() {
 
     fun stopTalking() {
         if (GadgetState.talk.value != Talk.LISTENING) return
-        val wav = recorder.stop()
+        val pcm = recorder.stopPcm()
         recorder.summary?.let { GadgetState.log(it); recorder.summary = null }
         val wasFollowUp = GadgetState.followUp.value
         val wasHandsFree = GadgetState.handsFree.value
         GadgetState.setFollowUp(false)
         wakeWord.resume()
-        if (wav == null) {
+        if (pcm == null) {
             // A hands-free wake nobody spoke after (and not an unanswered
             // follow-up — that one followed a real conversation): most
             // likely the room tripped the phrase. A run of them earns a
@@ -1286,7 +1358,7 @@ class GadgetService : Service() {
         // Somebody actually spoke: the streak of empty wakes is broken.
         val prefs = Prefs(this)
         if (prefs.falseWakeEvents.isNotEmpty()) prefs.falseWakeEvents = ""
-        sendVoiceTurn(wav)
+        sendVoiceTurn(pcm)
     }
 
     /**
@@ -1296,50 +1368,80 @@ class GadgetService : Service() {
      * first transcribed here, on the device, and sent as a text turn:
      * Muse's server-side transcription hears the user's Japanese as
      * English, and the on-device model's Japanese text never goes
-     * through it. The transcription runs on a background thread behind
-     * the usual WAITING state, on SenseVoice's own recogniser —
+     * through it. The transcription runs behind the usual WAITING
+     * state, in the :stt process on SenseVoice's own recogniser —
      * nothing is shared with the Vosk wake listener, whose model and
      * recognisers are separate; the listener is still paused for the
      * duration of the decode so the two never fight over the CPU (or
      * the microphone), and re-applied afterwards through the usual
-     * path. Any failure — setting off, no model, low memory, a
-     * transcription error, an empty transcript — falls back to sending
-     * the audio exactly as before, so a turn is never lost to the
-     * transcription attempt. ([VoiceTurnRoute] decides.)
+     * path. Any failure — setting off, no verified model, a model
+     * download in progress, low memory, a transcription error, an
+     * empty transcript — falls back to sending the audio exactly as
+     * before, so a turn is never lost to the transcription attempt.
+     * ([VoiceTurnRoute] decides.)
      */
-    private fun sendVoiceTurn(wav: ByteArray) {
+    private fun sendVoiceTurn(pcm: ByteArray) {
         val enabled = Prefs(this).transcribeOnDevice
-        if (!enabled || !SenseVoiceModel.present(this)) {
-            talk(null, wav)
+        if (!enabled || !SenseVoiceModel.usable(this)) {
+            // Not usable (yet): if the files are there but unverified,
+            // start the background check so a later turn can transcribe.
+            if (enabled && SenseVoiceModel.present(this)) SenseVoiceModel.ensureVerification(this)
+            talk(null, VoiceRecorder.wav(pcm))
             return
         }
         enterWaiting()
         GadgetState.setTranscribing(true)
-        scope.launch {
+        transcribeJob = scope.launch {
             try {
                 wakeWord.pause()
                 val heard = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     runCatching {
-                        SenseVoice.transcribe(this@GadgetService, wav.copyOfRange(44, wav.size), recorder.lastFrameRms())
+                        SenseVoice.transcribe(this@GadgetService, pcm, recorder.lastFrameRms())
                     }.getOrNull()
                 }
+                // A newer turn started over this decode (see
+                // cancelTranscription): the transcript is discarded.
+                if (!isActive) return@launch
                 when (VoiceTurnRoute.decide(modelPresent = true, transcript = heard, enabled = enabled)) {
                     VoiceTurnRoute.Send.TEXT -> talk(VoiceTurnRoute.textToSend(heard), null)
-                    VoiceTurnRoute.Send.AUDIO -> talk(null, wav)
+                    VoiceTurnRoute.Send.AUDIO -> talk(null, VoiceRecorder.wav(pcm))
                 }
             } finally {
-                GadgetState.setTranscribing(false)
-                wakeWord.resume()
-                applyWakeWord()
+                // Only the still-current transcription job restores
+                // the wake listener; a superseded one leaves that to
+                // the turn that replaced it.
+                if (transcribeJob === currentCoroutineContext()[Job]) {
+                    transcribeJob = null
+                    GadgetState.setTranscribing(false)
+                    wakeWord.resume()
+                    applyWakeWord()
+                }
             }
         }
     }
 
     /**
+     * Abandon the previous turn's running transcription (see
+     * [startTalking]): cancel its job and tell the :stt process, so
+     * the decode's result is discarded on both sides. The wake
+     * listener is deliberately NOT resumed here — the new turn is
+     * about to pause it again for its own recording.
+     */
+    private fun cancelTranscription() {
+        val job = transcribeJob ?: return
+        transcribeJob = null
+        job.cancel()
+        SenseVoice.cancelCurrent()
+        GadgetState.setTranscribing(false)
+    }
+
+    /**
      * Build the SenseVoice recogniser ahead of the first note (it is
-     * then kept resident; see SenseVoice). Called once the service is
-     * up and again when the model download completes, so the download
-     * is followed by a ready recogniser rather than a slow first note.
+     * then kept resident in the :stt process; see SenseVoice). Called
+     * once the service is up, when the model download completes, and
+     * when the model's background verification passes, so the first
+     * usable note is followed by a ready recogniser rather than a
+     * slow first note.
      */
     fun preloadSenseVoice() {
         scope.launch {
@@ -1349,10 +1451,15 @@ class GadgetService : Service() {
         }
     }
 
-    /** System memory pressure: hand the SenseVoice recogniser's memory back (see [SenseVoiceMemory]). */
+    /**
+     * System memory pressure: ask the :stt process to hand the
+     * SenseVoice recogniser's memory back (see [SenseVoiceMemory]).
+     * When on-device transcription is off this touches nothing — the
+     * :stt process was never started and no recogniser code has run.
+     */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        SenseVoice.releaseForTrim(level)
+        if (Prefs(this).transcribeOnDevice) SenseVoice.releaseForTrim(level)
     }
 
     /**
@@ -2242,7 +2349,13 @@ class GadgetService : Service() {
             return null
         }
         if (!micAllowed()) return "ウェイクワードにはマイクの許可が必要です"
-        val error = wakeWord.start(prefs.wakePhrase, prefs.wakeSensitivity, prefs.wakePhrase2, prefs.wakeLowMemory)
+        // The listener's low-memory shape (smaller buffers, model
+        // unloaded on stop — see WakeMemory) is the user's setting,
+        // and automatic on a low-RAM device like the Echo, where the
+        // memory matters whether or not the setting was ever found.
+        val lowMem = prefs.wakeLowMemory ||
+            (getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+        val error = wakeWord.start(prefs.wakePhrase, prefs.wakeSensitivity, prefs.wakePhrase2, lowMem)
         if (error != null) GadgetState.log("ウェイクワード： $error")
         return error
     }
@@ -2558,6 +2671,10 @@ class GadgetService : Service() {
         const val PAIRING_WINDOW_MS = 10 * 60_000L
         const val RING_MAX_MS = 2 * 60_000L
         const val RECONNECT_KICK_MS = 5 * 60_000L
+        /** The first automatic update check waits this long after launch (see onCreate). */
+        const val STARTUP_UPDATE_DELAY_MS = 15_000L
+        /** Housekeeping cadence: the slow half of the old watchdog (see housekeeping()). */
+        const val HOUSEKEEPING_INTERVAL_MS = 3 * 60_000L
         /** Auto sensitivity waits this long after start for the noise floor to settle. */
         const val AUTO_SENS_WARMUP_MS = 3 * 60_000L
         /** …and re-checks the room at most this often after that. */

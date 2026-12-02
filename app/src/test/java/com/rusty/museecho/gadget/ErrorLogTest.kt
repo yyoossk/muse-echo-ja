@@ -2,6 +2,7 @@ package com.rusty.museecho.gadget
 
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,6 +50,22 @@ class ErrorLogTest {
         // Nothing stale left: a second pass drops nothing.
         assertEquals(0, log.pruneOld(now))
         file.delete()
+    }
+
+    @Test
+    fun duplicatesWithinTheWindowAreRecognised() {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+        val t0 = fmt.parse("2026-11-30 12:00:00")!!.time
+        val first = "2026-11-30 12:00:00  同じエラー"
+        val again = "2026-11-30 12:00:05  同じエラー"
+        val different = "2026-11-30 12:00:05  別のエラー"
+        assertTrue(ErrorLog.isDuplicate(first, again, t0 + 5_000L))
+        assertFalse(ErrorLog.isDuplicate(first, different, t0 + 5_000L))
+        // Outside the window the same text is a new occurrence.
+        assertFalse(ErrorLog.isDuplicate(first, again, t0 + ErrorLog.DEDUPE_WINDOW_MS + 1_000L))
+        // No previous entry, or an undatable one: never a duplicate.
+        assertFalse(ErrorLog.isDuplicate(null, again, t0))
+        assertFalse(ErrorLog.isDuplicate("日付のない記録", again, t0))
     }
 
     @Test

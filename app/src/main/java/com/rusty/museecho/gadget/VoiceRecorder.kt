@@ -3,7 +3,6 @@ package com.rusty.museecho.gadget
 import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
@@ -14,6 +13,16 @@ import kotlin.concurrent.thread
  *
  * [onLevel] hears every buffer's level (0..1) as it is read, for the
  * home screen's mic waveform; it adds no capture of its own.
+ *
+ * Round-2 lightweighting shape: the read buffers, the RMS array and
+ * the note's byte store are all fields reused across notes (see
+ * [PcmBuffer]) instead of per-note allocations, and the finished note
+ * leaves through [stopPcm] as raw PCM — the WAV header is only built
+ * when the note is actually sent as audio, so the transcription path
+ * no longer pays for the wrap (and the copies it took) just to strip
+ * it again. With [start]'s trimLive the silence is dropped as it is
+ * recorded (see [LiveTrimmedNote]) and the stored note is the trimmed
+ * one; without it the note is stored whole, exactly as before.
  */
 class VoiceRecorder(
     private val onLevel: (Float) -> Unit = {},
@@ -26,7 +35,13 @@ class VoiceRecorder(
     @Volatile
     private var recording = false
     private var worker: Thread? = null
-    private val pcm = ByteArrayOutputStream()
+
+    /** The note's bytes, kept across notes (its capacity is the largest note so far). */
+    private val pcm = PcmBuffer()
+
+    /** Read buffers, allocated once and reused by every note's worker. */
+    private val readBuf = ShortArray(RATE / 20)
+    private val readBytes = ByteBuffer.allocate(RATE / 20 * 2).order(ByteOrder.LITTLE_ENDIAN)
 
     /** Whether speech was heard in a hands-free note (set while recording). */
     @Volatile
@@ -51,24 +66,37 @@ class VoiceRecorder(
      * (The recogniser's own feature extraction cannot overlap this
      * way — SenseVoice's offline API consumes a finished waveform —
      * so the conversion to float samples still happens at decode
-     * time, on the trimmed audio only.)
+     * time, on the trimmed audio only.) The array itself is a field,
+     * grown by doubling and reused across notes.
      */
-    private val frameRmsList = mutableListOf<Double>()
+    private var rmsBuf = DoubleArray(256)
+    private var rmsCount = 0
 
-    /** [frameRmsList] as of the last [stop]: the finished note's energy map. */
+    /** The live silence trim for the current note, when [start] was asked for it. */
+    private var liveNote: LiveTrimmedNote? = null
+
+    /** [rmsBuf] as of the last [stopPcm]: the finished note's energy map. */
     @Volatile
     private var stoppedFrameRms = DoubleArray(0)
 
-    /** The energy map of the most recently stopped note (see [frameRmsList]); empty if none. */
+    /** The energy map of the most recently stopped note (see the rmsBuf doc); empty if none. */
     fun lastFrameRms(): DoubleArray = stoppedFrameRms
+
+    private fun addRms(value: Double) {
+        if (rmsCount == rmsBuf.size) rmsBuf = rmsBuf.copyOf(rmsBuf.size * 2)
+        rmsBuf[rmsCount++] = value
+    }
 
     /**
      * Start recording. [onLimit] fires when the note should end on its own:
      * at [MAX_SECONDS], or with [endOnSilence] once speech has been followed
      * by [SILENCE_MS] of quiet (or nothing was said within [NO_SPEECH_MS]).
+     * [trimLive] drops silence as it is recorded (see [LiveTrimmedNote]);
+     * callers pass it when the note is headed for on-device transcription,
+     * whose fallback audio is then the trimmed note as well.
      */
     @SuppressLint("MissingPermission") // checked by the caller before start()
-    fun start(endOnSilence: Boolean = false, noiseFloor: Double = 60.0, onLimit: () -> Unit): Boolean {
+    fun start(endOnSilence: Boolean = false, noiseFloor: Double = 60.0, trimLive: Boolean = false, onLimit: () -> Unit): Boolean {
         val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (minBuf <= 0) return false
         // The same MicInput fallback as the wake listener: on some HALs
@@ -78,14 +106,15 @@ class VoiceRecorder(
         val source = opened.source
         var sourceNoted = false
         synchronized(pcm) { pcm.reset() }
-        frameRmsList.clear()
+        rmsCount = 0
+        liveNote = if (trimLive) LiveTrimmedNote() else null
         stoppedFrameRms = DoubleArray(0)
         spoke = !endOnSilence
         recording = true
         record.startRecording()
         worker = thread(name = "voice-note") {
-            val buf = ShortArray(RATE / 20)
-            val bytes = ByteBuffer.allocate(buf.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+            val buf = readBuf
+            val bytes = readBytes
             val started = System.currentTimeMillis()
             var heardSpeech = false
             var quietSince = 0L
@@ -108,12 +137,18 @@ class VoiceRecorder(
                     level = peak / 32768f
                     onLevel(level)
                     // The buffer's energy, measured as it arrives (see
-                    // frameRmsList): the transcription's silence
+                    // the rmsBuf doc): the transcription's silence
                     // analysis reuses this instead of re-scanning.
                     var sumSq = 0.0
                     for (i in 0 until n) sumSq += buf[i].toDouble() * buf[i]
                     val rms = kotlin.math.sqrt(sumSq / n)
-                    frameRmsList.add(rms)
+                    val live = liveNote
+                    if (live != null) {
+                        live.writeFrame(bytes.array(), n * 2, rms)
+                    } else {
+                        addRms(rms)
+                        synchronized(pcm) { pcm.write(bytes.array(), 0, n * 2) }
+                    }
                     if (!sourceNoted && peak > 0) {
                         // Real input on this source: remember it so the
                         // next recording (and the wake listener) start here.
@@ -144,12 +179,12 @@ class VoiceRecorder(
                             onLimit()
                         }
                     }
-                    synchronized(pcm) {
-                        pcm.write(bytes.array(), 0, n * 2)
-                        if (pcm.size() >= MAX_SECONDS * RATE * 2) {
-                            recording = false
-                            onLimit()
-                        }
+                    // The duration cap is a clock check, not a byte
+                    // count: with the live trim the stored bytes grow
+                    // slower than real time, and the cap is about time.
+                    if (System.currentTimeMillis() - started >= MAX_SECONDS * 1000L) {
+                        recording = false
+                        onLimit()
                     }
                 }
             } finally {
@@ -165,21 +200,39 @@ class VoiceRecorder(
         return true
     }
 
-    /** Stops and returns the note as WAV, or null if it was too short, or (hands-free) nobody spoke. */
-    fun stop(): ByteArray? {
+    /**
+     * Stops and returns the note as raw PCM (16 kHz mono PCM16, no WAV
+     * header), or null if it was too short, or (hands-free) nobody
+     * spoke. This is the primary exit: [stop] wraps it for callers
+     * that want the WAV directly.
+     */
+    fun stopPcm(): ByteArray? {
         recording = false
         if (worker != Thread.currentThread()) worker?.join(1000)
         worker = null
-        stoppedFrameRms = frameRmsList.toDoubleArray()
-        val data = synchronized(pcm) { pcm.toByteArray() }
+        val live = liveNote
+        liveNote = null
+        val data: ByteArray
+        if (live != null) {
+            val (pcmBytes, rmsArr) = live.finish()
+            data = pcmBytes
+            stoppedFrameRms = rmsArr
+        } else {
+            stoppedFrameRms = rmsBuf.copyOf(rmsCount)
+            data = synchronized(pcm) { pcm.toByteArray() }
+        }
         if (!shouldSend(spoke, data.size)) return null
-        return wav(data)
+        return data
     }
+
+    /** Stops and returns the note as WAV, or null under the same rules as [stopPcm]. */
+    fun stop(): ByteArray? = stopPcm()?.let { wav(it) }
 
     fun cancel() {
         recording = false
         worker?.join(1000)
         worker = null
+        liveNote = null
     }
 
     companion object {
@@ -196,7 +249,7 @@ class VoiceRecorder(
          * was actually heard during it, and it is at least [MIN_MS]
          * long. A note that captured nothing spoken is never sent.
          * Every recording path (wake word, talk button, follow-up,
-         * barge-in, max-duration cutoff) ends in [stop], so this is
+         * barge-in, max-duration cutoff) ends in [stopPcm], so this is
          * the single gate they all share.
          */
         fun shouldSend(spoke: Boolean, pcmBytes: Int): Boolean =

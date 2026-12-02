@@ -55,4 +55,27 @@ class SenseVoiceModelTest {
         File(dir, SenseVoiceModel.TOKENS_FILE).mkdirs()
         assertFalse(SenseVoiceModel.presentIn(dir))
     }
+
+    @Test
+    fun unverifiedUntilTheStampMatches() {
+        val dir = tempDir()
+        dir.write(SenseVoiceModel.MODEL_FILE)
+        dir.write(SenseVoiceModel.TOKENS_FILE)
+        // No stamp: the background SHA-256 check has not passed (yet).
+        assertFalse(SenseVoiceModel.verifiedIn(dir))
+        File(dir, SenseVoiceModel.VERIFIED_FILE).writeText(SenseVoiceModel.stampOf(dir))
+        assertTrue(SenseVoiceModel.verifiedIn(dir))
+    }
+
+    @Test
+    fun aReplacedFileInvalidatesTheStamp() {
+        val dir = tempDir()
+        dir.write(SenseVoiceModel.MODEL_FILE)
+        dir.write(SenseVoiceModel.TOKENS_FILE)
+        File(dir, SenseVoiceModel.VERIFIED_FILE).writeText(SenseVoiceModel.stampOf(dir))
+        assertTrue(SenseVoiceModel.verifiedIn(dir))
+        // Different bytes under the same name: size (part of the stamp) changes.
+        File(dir, SenseVoiceModel.MODEL_FILE).writeText("longer content")
+        assertFalse(SenseVoiceModel.verifiedIn(dir))
+    }
 }
