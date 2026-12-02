@@ -1,0 +1,78 @@
+package com.rusty.museecho.gadget
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/**
+ * The decoded-image cache's eviction policy (round-3
+ * lightweighting): least-recently-used entries go first, a value
+ * bigger than the whole cache is never held, evictHalf sheds the
+ * cold half, and the trim-stage mapping releases images before
+ * everything.
+ */
+class LruByteCacheTest {
+    private fun cache(cap: Long) = LruByteCache<String, ByteArray>(cap) { it.size.toLong() }
+
+    @Test
+    fun evictsLeastRecentlyUsedFirst() {
+        val c = cache(10)
+        c.put("a", ByteArray(4))
+        c.put("b", ByteArray(4))
+        c.get("a") // a is now warmer than b
+        c.put("c", ByteArray(4)) // 12 > 10: b (coldest) goes
+        assertNull(c["b"])
+        assertEquals(4, c["a"]!!.size)
+        assertEquals(4, c["c"]!!.size)
+        assertEquals(8L, c.bytes)
+    }
+
+    @Test
+    fun oversizeValueIsNotCached() {
+        val c = cache(10)
+        c.put("big", ByteArray(11))
+        assertNull(c["big"])
+        assertEquals(0L, c.bytes)
+    }
+
+    @Test
+    fun replacingAKeyCountsOnce() {
+        val c = cache(10)
+        c.put("a", ByteArray(6))
+        c.put("a", ByteArray(3))
+        assertEquals(3L, c.bytes)
+        assertEquals(1, c.size)
+    }
+
+    @Test
+    fun evictHalfShedsTheColdHalf() {
+        val c = cache(100)
+        c.put("a", ByteArray(25))
+        c.put("b", ByteArray(25))
+        c.put("c", ByteArray(25))
+        c.put("d", ByteArray(25))
+        c.evictHalf()
+        assertEquals(50L, c.bytes)
+        assertNull(c["a"])
+        assertNull(c["b"])
+    }
+
+    @Test
+    fun clearEmpties() {
+        val c = cache(100)
+        c.put("a", ByteArray(10))
+        c.clear()
+        assertEquals(0L, c.bytes)
+        assertNull(c["a"])
+    }
+
+    @Test
+    fun trimStagesReleaseImagesFirst() {
+        assertEquals(MemoryStages.STAGE_NONE, MemoryStages.stageFor(MemoryStages.TRIM_RUNNING_LOW))
+        assertEquals(MemoryStages.STAGE_IMAGES, MemoryStages.stageFor(MemoryStages.TRIM_UI_HIDDEN))
+        assertEquals(MemoryStages.STAGE_IMAGES, MemoryStages.stageFor(MemoryStages.TRIM_BACKGROUND))
+        assertEquals(MemoryStages.STAGE_ALL, MemoryStages.stageFor(MemoryStages.TRIM_RUNNING_CRITICAL))
+        assertEquals(MemoryStages.STAGE_ALL, MemoryStages.stageFor(MemoryStages.TRIM_MODERATE))
+        assertEquals(MemoryStages.STAGE_ALL, MemoryStages.stageFor(MemoryStages.TRIM_COMPLETE))
+    }
+}

@@ -92,10 +92,6 @@ object SenseVoiceModel {
     @Volatile
     var onVerified: (() -> Unit)? = null
 
-    private val verifyExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "sense-voice-verify").apply { isDaemon = true }
-    }
-
     @Volatile
     private var verifyRunning = false
 
@@ -115,7 +111,10 @@ object SenseVoiceModel {
         if (verifiedIn(modelDir)) return true
         if (verifyRunning) return false
         verifyRunning = true
-        verifyExecutor.execute {
+        // The shared app pool (round-3 lightweighting): verification
+        // used to own a private executor thread for the app's whole
+        // lifetime; now it borrows the pool everything else uses.
+        AppExecutors.scheduler.execute {
             try {
                 val ok = runCatching {
                     sha256Hex(File(modelDir, MODEL_FILE)) == MODEL_SHA256 &&
@@ -207,61 +206,11 @@ object SenseVoiceModel {
             }
             if (control.isCancelled) throw DownloadCancelledException()
 
-            // The model itself, resumable like the wake-word model's zip.
-            if (existing < MODEL_BYTES) {
-                val req = Request.Builder().url(MODEL_URL)
-                    .header("User-Agent", "MuseEcho-JA (SenseVoice model download)")
-                    .apply { DownloadResume.rangeHeader(existing)?.let { header("Range", it) } }
-                    .build()
-                val call = http.newCall(req)
-                control.attach(call)
-                try {
-                    call.execute().use { resp ->
-                        when {
-                            // The kept file already is the whole model (a
-                            // previous attempt downloaded it but didn't
-                            // get to install).
-                            resp.code == 416 && existing > 0L -> onProgress(100)
-                            !resp.isSuccessful -> return@withContext "ダウンロードに失敗しました（HTTP ${resp.code}）"
-                            else -> {
-                                val body = resp.body ?: return@withContext "ダウンロードに失敗しました（応答が空でした）"
-                                val append = existing > 0L && DownloadResume.appends(resp.code)
-                                val eta = DownloadEta(MODEL_BYTES)
-                                var lastDetail: String? = null
-                                body.byteStream().use { input ->
-                                    java.io.FileOutputStream(modelPart, append).use { out ->
-                                        val buf = ByteArray(64 * 1024)
-                                        var done = if (append) existing else 0L
-                                        var lastPct = -1
-                                        while (true) {
-                                            if (control.isCancelled) throw DownloadCancelledException()
-                                            val n = input.read(buf)
-                                            if (n < 0) break
-                                            out.write(buf, 0, n)
-                                            done += n
-                                            val pct = (done * 100 / MODEL_BYTES).toInt().coerceIn(0, 100)
-                                            if (pct != lastPct) {
-                                                lastPct = pct
-                                                onProgress(pct)
-                                            }
-                                            eta.sample(done, System.currentTimeMillis())?.let { d ->
-                                                if (d != lastDetail) {
-                                                    lastDetail = d
-                                                    onDetail(d)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } finally {
-                    control.detach(call)
-                }
-            } else {
-                onProgress(100)
-            }
+            // The model itself: parallel ranged segments (round-3
+            // lightweighting, see fetchModel), resumable across
+            // attempts like the wake-word model's zip.
+            val fetchProblem = fetchModel(modelPart, control, onProgress, onDetail)
+            if (fetchProblem != null) return@withContext fetchProblem
             if (control.isCancelled) throw DownloadCancelledException()
 
             // What arrived must be exactly the hosted size; anything
@@ -274,6 +223,7 @@ object SenseVoiceModel {
             if (modelPart.length() != MODEL_BYTES || tokensPart.length() != TOKENS_BYTES) {
                 modelPart.delete()
                 tokensPart.delete()
+                segmentStateFile(modelPart).delete()
                 return@withContext "モデルの検証に失敗しました（ダウンロードしたファイルが一致しませんでした）"
             }
 
@@ -307,6 +257,311 @@ object SenseVoiceModel {
                 tokensPart.delete()
             }
         }
+    }
+
+    /** The sidecar progress file for [modelPart]'s parallel download (see [DownloadSegments]). */
+    private fun segmentStateFile(modelPart: File): File = File(modelPart.path + ".segments")
+
+    /** Thrown when the host answers a ranged request with a full-body 200: ranges are being ignored. */
+    private class RangeRefusedException : Exception("range refused")
+
+    /**
+     * Fetch the model file into [modelPart] with
+     * [DownloadSegments.SEGMENT_COUNT] parallel ranged connections
+     * (round-3 lightweighting: one connection to the CDN left the
+     * pipe mostly idle, and this download is minutes long on the
+     * Echo). Null on success (the staged file then holds exactly
+     * [MODEL_BYTES]), else the error message.
+     *
+     * Resume shape: the staged file is preallocated to full size
+     * and each segment writes only its own range, so progress is
+     * the sidecar state ([segmentStateFile]) — per-segment byte
+     * counts — never the file's length. A legacy single-stream
+     * partial (a true prefix) converts into segment counts exactly
+     * (see [DownloadSegments.doneFromPrefix]). A staged file at
+     * full length with NO state file is a finished download whose
+     * install never ran (the pre-parallel behaviour), and is taken
+     * as complete — its bytes still face the SHA-256 check before
+     * any use, like everything else.
+     *
+     * If the host refuses ranges (a 200 to a ranged request), the
+     * whole parallel attempt is abandoned and the previous
+     * single-stream resumable fetch runs instead: parallel is an
+     * optimisation, never a new way to fail.
+     */
+    private fun fetchModel(modelPart: File, control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit): String? {
+        val segments = DownloadSegments.plan(MODEL_BYTES)
+        val stateFile = segmentStateFile(modelPart)
+        val stagedLength = if (modelPart.isFile) modelPart.length() else 0L
+        var done: LongArray? = null
+        if (stateFile.isFile && stagedLength == MODEL_BYTES) {
+            done = runCatching { DownloadSegments.decodeState(stateFile.readText(), segments) }.getOrNull()
+        }
+        if (done == null) {
+            when {
+                stagedLength == MODEL_BYTES -> {
+                    onProgress(100)
+                    return null
+                }
+                stagedLength in 1 until MODEL_BYTES -> {
+                    // A legacy prefix partial: convert and preallocate.
+                    done = DownloadSegments.doneFromPrefix(segments, stagedLength)
+                    runCatching {
+                        java.io.RandomAccessFile(modelPart, "rw").use { it.setLength(MODEL_BYTES) }
+                        stateFile.writeText(DownloadSegments.encodeState(done))
+                    }.onFailure {
+                        stateFile.delete()
+                        return fetchModelSingle(modelPart, stagedLength, control, onProgress, onDetail)
+                    }
+                }
+                else -> {
+                    if (stagedLength > MODEL_BYTES) modelPart.delete()
+                    done = LongArray(segments.size)
+                    runCatching {
+                        java.io.RandomAccessFile(modelPart, "rw").use { it.setLength(MODEL_BYTES) }
+                        stateFile.writeText(DownloadSegments.encodeState(done))
+                    }.onFailure {
+                        stateFile.delete()
+                        modelPart.delete()
+                        return fetchModelSingle(modelPart, 0L, control, onProgress, onDetail)
+                    }
+                }
+            }
+        }
+        val doneCounts: LongArray = done ?: LongArray(segments.size)
+        val progress = ParallelProgress(doneCounts, segments, onProgress, onDetail)
+        progress.emit(force = true)
+        if (DownloadSegments.complete(segments, doneCounts)) {
+            stateFile.delete()
+            onProgress(100)
+            return null
+        }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(segments.size) { r ->
+            Thread(r, "sense-voice-dl").apply { isDaemon = true }
+        }
+        try {
+            val futures = segments.indices
+                .filter { doneCounts[it] < segments[it].size }
+                .map { i ->
+                    pool.submit<String?> {
+                        fetchSegment(modelPart, stateFile, segments, doneCounts, i, control, progress)
+                    }
+                }
+            var problem: String? = null
+            var refused = false
+            for (f in futures) {
+                try {
+                    f.get()?.let { if (problem == null) problem = it }
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    when (val cause = e.cause) {
+                        is DownloadCancelledException -> throw cause
+                        is RangeRefusedException -> refused = true
+                        else -> if (problem == null) problem = "ダウンロードに失敗しました： ${cause?.message ?: "通信エラー"}"
+                    }
+                }
+            }
+            if (control.isCancelled) throw DownloadCancelledException()
+            if (refused) {
+                // The host ignores ranges: drop the parallel staging
+                // and take the single-stream path from nothing.
+                GadgetState.log("並列ダウンロードが使えないため、通常のダウンロードに切り替えます")
+                stateFile.delete()
+                modelPart.delete()
+                return fetchModelSingle(modelPart, 0L, control, onProgress, onDetail)
+            }
+            if (problem != null) return problem
+            return if (DownloadSegments.complete(segments, doneCounts)) {
+                stateFile.delete()
+                onProgress(100)
+                null
+            } else {
+                "ダウンロードに失敗しました（途中で止まりました）"
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    /** Aggregate progress for the parallel fetch: percent + ETA over all segments, emitted from any segment thread. */
+    private class ParallelProgress(
+        private val done: LongArray,
+        private val segments: List<DownloadSegments.Segment>,
+        private val onProgress: (Int) -> Unit,
+        private val onDetail: (String) -> Unit,
+    ) {
+        private val eta = DownloadEta(MODEL_BYTES)
+        private var lastPct = -1
+        private var lastDetail: String? = null
+
+        @Synchronized
+        fun emit(force: Boolean = false) {
+            val total = DownloadSegments.totalDone(segments, done)
+            val pct = (total * 100 / MODEL_BYTES).toInt().coerceIn(0, 100)
+            if (force || pct != lastPct) {
+                lastPct = pct
+                onProgress(pct)
+            }
+            eta.sample(total, System.currentTimeMillis())?.let { d ->
+                if (d != lastDetail) {
+                    lastDetail = d
+                    onDetail(d)
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetch segment [index] of the parallel plan into its range of
+     * [modelPart], resuming from the segment's done count. Null when
+     * the segment is fully present (or the attempt simply ends —
+     * the caller judges completeness), an error message on an HTTP
+     * failure. Throws [DownloadCancelledException] on cancel and
+     * [RangeRefusedException] when the host ignores the Range.
+     */
+    private fun fetchSegment(
+        modelPart: File,
+        stateFile: File,
+        segments: List<DownloadSegments.Segment>,
+        done: LongArray,
+        index: Int,
+        control: DownloadControl,
+        progress: ParallelProgress,
+    ): String? {
+        val segment = segments[index]
+        while (true) {
+            val have = synchronized(done) { done[index] }
+            if (have >= segment.size) return null
+            if (control.isCancelled) throw DownloadCancelledException()
+            val req = Request.Builder().url(MODEL_URL)
+                .header("User-Agent", "MuseEcho-JA (SenseVoice model download)")
+                .header("Range", DownloadSegments.rangeHeader(segment, have))
+                .build()
+            val call = http.newCall(req)
+            control.attach(call)
+            try {
+                call.execute().use { resp ->
+                    when {
+                        resp.code == 200 -> throw RangeRefusedException()
+                        !DownloadResume.appends(resp.code) ->
+                            return "ダウンロードに失敗しました（HTTP ${resp.code}）"
+                        else -> {
+                            val body = resp.body ?: return "ダウンロードに失敗しました（応答が空でした）"
+                            java.io.RandomAccessFile(modelPart, "rw").use { raf ->
+                                raf.seek(segment.start + have)
+                                body.byteStream().use { input ->
+                                    val buf = ByteArray(64 * 1024)
+                                    var lastPersist = have
+                                    while (true) {
+                                        if (control.isCancelled) throw DownloadCancelledException()
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        raf.write(buf, 0, n)
+                                        val nowDone = synchronized(done) {
+                                            done[index] += n
+                                            done[index]
+                                        }
+                                        if (nowDone - lastPersist >= 1024 * 1024) {
+                                            lastPersist = nowDone
+                                            persistState(stateFile, segments, done)
+                                        }
+                                        progress.emit()
+                                    }
+                                }
+                            }
+                            persistState(stateFile, segments, done)
+                        }
+                    }
+                }
+            } catch (e: DownloadCancelledException) {
+                persistState(stateFile, segments, done)
+                throw e
+            } catch (e: RangeRefusedException) {
+                throw e
+            } catch (e: Exception) {
+                persistState(stateFile, segments, done)
+                if (control.isCancelled) throw DownloadCancelledException()
+                return "ダウンロードに失敗しました： ${e.message ?: "通信エラー"}"
+            } finally {
+                control.detach(call)
+            }
+            // The stream ended; loop to resume the segment's rest
+            // (a short read is a dropped connection, not an error),
+            // unless it is complete — the while condition decides.
+            // A pass that moved nothing means the host is feeding
+            // empty bodies: stop instead of spinning.
+            if (synchronized(done) { done[index] } == have) {
+                return "ダウンロードに失敗しました（応答が空でした）"
+            }
+        }
+    }
+
+    /** Persist the parallel progress sidecar (best-effort: losing it costs a re-fetch, never correctness). */
+    private fun persistState(stateFile: File, segments: List<DownloadSegments.Segment>, done: LongArray) {
+        val snapshot = synchronized(done) { done.copyOf() }
+        runCatching { stateFile.writeText(DownloadSegments.encodeState(snapshot)) }
+    }
+
+    /**
+     * The pre-parallel single-stream resumable fetch, kept as the
+     * fallback for hosts that refuse ranged requests (see
+     * [fetchModel]). [existing] is the staged prefix length.
+     */
+    private fun fetchModelSingle(modelPart: File, existing: Long, control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit): String? {
+        if (existing >= MODEL_BYTES) {
+            onProgress(100)
+            return null
+        }
+        val req = Request.Builder().url(MODEL_URL)
+            .header("User-Agent", "MuseEcho-JA (SenseVoice model download)")
+            .apply { DownloadResume.rangeHeader(existing)?.let { header("Range", it) } }
+            .build()
+        val call = http.newCall(req)
+        control.attach(call)
+        try {
+            call.execute().use { resp ->
+                when {
+                    // The kept file already is the whole model (a
+                    // previous attempt downloaded it but didn't
+                    // get to install).
+                    resp.code == 416 && existing > 0L -> onProgress(100)
+                    !resp.isSuccessful -> return "ダウンロードに失敗しました（HTTP ${resp.code}）"
+                    else -> {
+                        val body = resp.body ?: return "ダウンロードに失敗しました（応答が空でした）"
+                        val append = existing > 0L && DownloadResume.appends(resp.code)
+                        val eta = DownloadEta(MODEL_BYTES)
+                        var lastDetail: String? = null
+                        body.byteStream().use { input ->
+                            java.io.FileOutputStream(modelPart, append).use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                var doneBytes = if (append) existing else 0L
+                                var lastPct = -1
+                                while (true) {
+                                    if (control.isCancelled) throw DownloadCancelledException()
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    doneBytes += n
+                                    val pct = (doneBytes * 100 / MODEL_BYTES).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        onProgress(pct)
+                                    }
+                                    eta.sample(doneBytes, System.currentTimeMillis())?.let { d ->
+                                        if (d != lastDetail) {
+                                            lastDetail = d
+                                            onDetail(d)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            control.detach(call)
+        }
+        return null
     }
 
     /** Fetch [url] into [target] in one go (no resume); null on success, else the error message. */

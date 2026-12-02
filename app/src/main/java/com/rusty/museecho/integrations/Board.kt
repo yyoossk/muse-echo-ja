@@ -1,5 +1,6 @@
 package com.rusty.museecho.integrations
 
+import com.rusty.museecho.gadget.AppExecutors
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -36,16 +37,87 @@ open class JsonFileState<T>(private val file: File, private val serializer: kotl
     }
     val value: StateFlow<T> get() = _value.asStateFlow()
 
+    /** True when the in-memory value is newer than the file (a coalesced write is pending). */
+    @Volatile
+    private var dirty = false
+
+    /** The pending coalesced write on the shared scheduler, if one is scheduled. */
+    private var pendingWrite: java.util.concurrent.ScheduledFuture<*>? = null
+
+    init {
+        register(this)
+    }
+
+    /**
+     * Change the value. The StateFlow updates immediately; the file
+     * write is coalesced (round-3 lightweighting): a burst of
+     * updates — a conversation turn touches the history, the glance
+     * line and the notes within a second — used to be a full JSON
+     * encode + file write + rename EACH, on the caller's thread.
+     * Now the first update schedules one write after
+     * [WRITE_DEBOUNCE_MS] on the shared background pool, later
+     * updates in the window just move the value, and the write
+     * encodes whatever is current when it runs. [flush] forces the
+     * write out (service shutdown flushes every store, so a clean
+     * stop loses nothing); only a hard process kill inside the
+     * debounce window can lose the last fraction of a second of
+     * board state.
+     */
     @Synchronized
     fun update(transform: (T) -> T): T {
         val next = transform(_value.value)
         _value.value = next
-        runCatching {
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(json.encodeToString(serializer, next))
-            tmp.renameTo(file)
+        dirty = true
+        if (pendingWrite == null) {
+            pendingWrite = AppExecutors.scheduler.schedule({
+                flush()
+            }, WRITE_DEBOUNCE_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         }
         return next
+    }
+
+    /** Write the current value to the file now, if it is newer than the file. */
+    @Synchronized
+    fun flush() {
+        pendingWrite?.cancel(false)
+        pendingWrite = null
+        if (!dirty) return
+        dirty = false
+        val snapshot = _value.value
+        runCatching {
+            val tmp = File(file.path + ".tmp")
+            tmp.writeText(json.encodeToString(serializer, snapshot))
+            tmp.renameTo(file)
+        }
+    }
+
+    companion object {
+        /** How long a store's file write waits for a burst to settle (see [update]). */
+        const val WRITE_DEBOUNCE_MS = 1_500L
+
+        private val instances =
+            java.util.Collections.synchronizedList(mutableListOf<java.lang.ref.WeakReference<JsonFileState<*>>>())
+
+        private fun register(store: JsonFileState<*>) {
+            // A new store for a file a live store already manages:
+            // force the older store's coalesced write out first, so
+            // the new store's first (lazy) read sees the latest
+            // value rather than a debounce-stale file.
+            val live = synchronized(instances) { instances.mapNotNull { it.get() } }
+            live.filter { it.file.absolutePath == store.file.absolutePath }
+                .forEach { runCatching { it.flush() } }
+            instances.add(java.lang.ref.WeakReference(store))
+        }
+
+        /** Flush every live store (service shutdown: no board state is lost on a clean stop). */
+        fun flushAll() {
+            val live = synchronized(instances) {
+                instances.mapNotNull { it.get() }.also {
+                    instances.removeAll { ref -> ref.get() == null }
+                }
+            }
+            live.forEach { runCatching { it.flush() } }
+        }
     }
 }
 

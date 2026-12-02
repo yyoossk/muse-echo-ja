@@ -309,7 +309,10 @@ fun MuseEchoApp(actions: UiActions) {
         LaunchedEffect(showSetup) { if (showSetup) GadgetState.noteAction("設定を開く") }
         var showKeyboard by remember { mutableStateOf(false) }
         var showHistory by remember { mutableStateOf(false) }
-        val micOff by GadgetState.micOff.collectAsState()
+        // The reduce-animations setting (round-3 lightweighting):
+        // read at the root because the screen switcher below is the
+        // root's own transition.
+        val reduceAnimations by GadgetState.reduceAnimations.collectAsState()
 
         var showQuick by remember { mutableStateOf(false) }
         val density = androidx.compose.ui.platform.LocalDensity.current
@@ -348,8 +351,16 @@ fun MuseEchoApp(actions: UiActions) {
             androidx.compose.animation.AnimatedContent(
                 targetState = screen,
                 transitionSpec = {
-                    (fadeIn(tween(450)) + androidx.compose.animation.scaleIn(tween(450), initialScale = 0.96f)) togetherWith
-                        (fadeOut(tween(300)) + androidx.compose.animation.scaleOut(tween(300), targetScale = 1.02f))
+                    // Reduced animations (the setting): instant cuts
+                    // instead of the fade/scale — on the Echo's GPU
+                    // the transition is real work per frame.
+                    if (reduceAnimations) {
+                        androidx.compose.animation.EnterTransition.None togetherWith
+                            androidx.compose.animation.ExitTransition.None
+                    } else {
+                        (fadeIn(tween(450)) + androidx.compose.animation.scaleIn(tween(450), initialScale = 0.96f)) togetherWith
+                            (fadeOut(tween(300)) + androidx.compose.animation.scaleOut(tween(300), targetScale = 1.02f))
+                    }
                 },
                 label = "screen",
             ) { s ->
@@ -363,21 +374,7 @@ fun MuseEchoApp(actions: UiActions) {
             // The status chips stop short of the icons on the right (their width varies), and the laptop
             // chip shrinks with an ellipsis rather than running into them.
             var iconsWidth by remember { mutableStateOf(0) }
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            Row(
-                Modifier.align(Alignment.TopStart).padding(14.dp).padding(end = with(density) { iconsWidth.toDp() } + 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                StatusTray(actions)
-                MicWaveStrip()
-                // Mic on/off, beside the status chips and the
-                // waveform it gates: off stops the wake word and
-                // voice notes (GadgetService.setMicOff).
-                IconButton(onClick = { actions.setMicOff(!micOff) }) {
-                    Icon(if (micOff) Icons.Filled.MicOff else Icons.Filled.Mic, if (micOff) "マイクをオンにする" else "マイクをオフにする",
-                        tint = if (micOff) Palette.coral else Palette.muted)
-                }
-            }
+            StatusRow(actions, iconsWidth, Modifier.align(Alignment.TopStart))
             UpdateChip(Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp), actions)
             Row(Modifier.align(Alignment.TopEnd).padding(6.dp).onSizeChanged { iconsWidth = it.width }) {
                 // Guest Wi-Fi: a QR code visitors can scan to join.
@@ -1365,6 +1362,39 @@ private fun TextScreen(s: Screen.Text, onDismiss: () -> Unit) {
                 Text(s.body, color = ink, fontSize = if (s.body.length < 120) 30.sp else 22.sp, lineHeight = if (s.body.length < 120) 38.sp else 30.sp,
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Serif)
             }
+        }
+    }
+}
+
+/**
+ * The top-left status cluster: connection chips, the mic waveform
+ * and the mic on/off button.
+ *
+ * It is its own composable on purpose (round-3 lightweighting):
+ * the mic-off state changes far more often than the screen around
+ * it, and it used to be collected by the root — every flip
+ * recomposed the whole screen tree. Now only this cluster
+ * recomposes for it. (The waveform and the captions were already
+ * leaf-scoped the same way: MicWaveStrip collects
+ * GadgetState.micWave itself, and Captions collects the caption
+ * flows in its own composable.)
+ */
+@Composable
+private fun StatusRow(actions: UiActions, iconsWidth: Int, modifier: Modifier = Modifier) {
+    val micOff by GadgetState.micOff.collectAsState()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    Row(
+        modifier.padding(14.dp).padding(end = with(density) { iconsWidth.toDp() } + 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        StatusTray(actions)
+        MicWaveStrip()
+        // Mic on/off, beside the status chips and the
+        // waveform it gates: off stops the wake word and
+        // voice notes (GadgetService.setMicOff).
+        IconButton(onClick = { actions.setMicOff(!micOff) }) {
+            Icon(if (micOff) Icons.Filled.MicOff else Icons.Filled.Mic, if (micOff) "マイクをオンにする" else "マイクをオフにする",
+                tint = if (micOff) Palette.coral else Palette.muted)
         }
     }
 }

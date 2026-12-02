@@ -187,6 +187,18 @@ object GadgetState {
     }
 
     /**
+     * The 「画面の切り替えアニメーションを減らす」 setting, mirrored
+     * from Prefs (round-3 lightweighting): the root screen switcher
+     * reads it to cut its transitions to instant changes.
+     */
+    private val _reduceAnimations = MutableStateFlow(false)
+    val reduceAnimations: StateFlow<Boolean> = _reduceAnimations.asStateFlow()
+
+    fun setReduceAnimations(on: Boolean) {
+        _reduceAnimations.value = on
+    }
+
+    /**
      * What the microphone is hearing, as a rolling waveform for the home
      * screen (see [MicWaveform]): the wake-word listener and the note
      * recorder push every buffer they already read, so the strip costs
@@ -1038,6 +1050,20 @@ object GadgetState {
         android.util.Log.i("MuseEcho", line)
         val stamped = "${timeFormat.format(Date())}  $line"
         _log.update { (it + stamped).takeLast(120) }
+    }
+
+    /**
+     * [log] with the message built only when it will be used
+     * (round-3 lightweighting): call sites that format or assemble a
+     * string per event — a wake-word confidence line per utterance,
+     * per-buffer diagnostics — pass the builder instead, so a line
+     * nobody reads costs a lambda, not a formatted string. (The
+     * on-screen log itself is always live in this app, so the win
+     * is at the call sites whose builders run in loops, not a
+     * disabled-log fast path.)
+     */
+    inline fun logLazy(build: () -> String) {
+        log(build())
     }
 
     /** Empty the on-screen log (the Setup panel's 「ログを消す」 button). */

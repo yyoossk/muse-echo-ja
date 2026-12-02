@@ -104,6 +104,26 @@ object SenseVoice {
             bound = false
             failAllPending()
         }
+
+        // The binding is kept for the process's lifetime and reused
+        // across notes (round-3 lightweighting): bind/unbind per note
+        // paid a process start (or at least a service handshake) for
+        // every transcription. Death of the :stt process surfaces as
+        // onServiceDisconnected above (and, on newer Android, as
+        // onBindingDied): both drop the handle, pending requests
+        // fail into the audio fallback, and the next transcription
+        // rebinds through ensureBound.
+        override fun onBindingDied(name: ComponentName?) {
+            remote = null
+            bound = false
+            failAllPending()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            remote = null
+            bound = false
+            failAllPending()
+        }
     }
 
     /**
@@ -115,7 +135,7 @@ object SenseVoice {
      * the speech crosses to :stt (through a cache file — the audio
      * is far too big for a Binder transaction).
      */
-    fun transcribe(context: Context, pcm16le: ByteArray, frameRms: DoubleArray? = null): String {
+    fun transcribe(context: Context, pcm16le: ByteArray, frameRms: DoubleArray? = null, ambientRms: Double = 0.0): String {
         val ctx = context.applicationContext
         if (!SenseVoiceModel.usable(ctx)) {
             // Files on the device but not (yet) verified: kick the
@@ -131,7 +151,13 @@ object SenseVoice {
                 release()
                 return ""
             }
-            val trimmed = VoiceTrim.trim(pcm16le, precomputedRms = frameRms)
+            // The trim's speech floor follows the room (round-3
+            // lightweighting): the caller's ambient reading — the
+            // wake listener's learned floor — when it has one, else
+            // the note's own leading frames.
+            val ambient = if (ambientRms > 0.0) ambientRms
+                else NoiseCalibrator.ambientOf(frameRms ?: VoiceTrim.frameRms(pcm16le))
+            val trimmed = VoiceTrim.trim(pcm16le, VoiceTrim.FRAME_SAMPLES, frameRms, NoiseCalibrator.speechFloor(ambient))
             val id = nextId.incrementAndGet()
             val target = File(ctx.cacheDir, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX)
             return try {
@@ -145,6 +171,111 @@ object SenseVoice {
         } finally {
             HeavyWorkGate.endTranscription()
         }
+    }
+
+    // -- Streamed transcription (round-3: recording/recognition overlap) --------
+
+    /**
+     * Open a streamed transcription for the note that is about to be
+     * recorded, or null when transcription can't run (model not
+     * usable, a download holding the gate, low memory, no :stt
+     * process) — the caller then records as usual and the note takes
+     * the one-shot path (or audio) at stop time, unchanged.
+     *
+     * The stream holds the heavy-work gate's transcription claim
+     * from here to [StreamSession.finish]/[StreamSession.abort]:
+     * the decode work starts during the recording, so the claim
+     * does too (a download starting meanwhile waits, as it does for
+     * a one-shot decode).
+     */
+    fun openStream(context: Context): StreamSession? {
+        val ctx = context.applicationContext
+        if (!SenseVoiceModel.usable(ctx)) {
+            if (SenseVoiceModel.present(ctx)) SenseVoiceModel.ensureVerification(ctx)
+            return null
+        }
+        if (!HeavyWorkGate.beginTranscription()) return null
+        try {
+            if (memoryLow(ctx)) {
+                release()
+                HeavyWorkGate.endTranscription()
+                return null
+            }
+            if (!ensureBound(ctx)) {
+                HeavyWorkGate.endTranscription()
+                return null
+            }
+            return StreamSession(ctx, nextId.incrementAndGet())
+        } catch (e: Exception) {
+            HeavyWorkGate.endTranscription()
+            return null
+        }
+    }
+
+    /** Send one sealed segment of stream [id] to the :stt process for immediate decoding. */
+    internal fun streamPart(ctx: Context, id: Int, seq: Int, pcm: ByteArray): Boolean {
+        val target = File(ctx.cacheDir, SttProtocol.FILE_PREFIX + id + "-" + seq + SttProtocol.FILE_SUFFIX)
+        return try {
+            target.outputStream().use { it.write(pcm) }
+            val msg = Message.obtain(null, SttProtocol.MSG_STREAM_PART)
+            msg.data = Bundle().apply {
+                putInt(SttProtocol.KEY_ID, id)
+                putString(SttProtocol.KEY_PATH, target.absolutePath)
+            }
+            val sent = send(msg)
+            if (!sent) target.delete()
+            sent
+        } catch (e: Exception) {
+            target.delete()
+            false
+        }
+    }
+
+    /**
+     * Finish stream [id] with the note's remaining tail (possibly
+     * empty) and wait for the joined transcript; "" on any failure,
+     * exactly like [transcribe]. The caller owns the gate claim and
+     * ends it after this returns.
+     */
+    internal fun streamFinish(ctx: Context, id: Int, tail: ByteArray): String {
+        val p = Pending()
+        pending[id] = p
+        val msg = Message.obtain(null, SttProtocol.MSG_STREAM_FINISH)
+        var target: File? = null
+        msg.data = Bundle().apply {
+            putInt(SttProtocol.KEY_ID, id)
+            if (tail.isNotEmpty()) {
+                val f = File(ctx.cacheDir, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX)
+                val written = runCatching { f.outputStream().use { it.write(tail) }; true }.getOrDefault(false)
+                if (!written) {
+                    // The tail couldn't be staged: fail the whole
+                    // transcription so the caller sends the full note
+                    // as audio rather than a partial transcript.
+                    pending.remove(id)
+                    f.delete()
+                    return ""
+                }
+                target = f
+                putString(SttProtocol.KEY_PATH, f.absolutePath)
+            }
+        }
+        msg.replyTo = replies
+        if (!send(msg)) {
+            pending.remove(id)
+            target?.delete()
+            return ""
+        }
+        val done = p.latch.await(TRANSCRIBE_WAIT_MS, TimeUnit.MILLISECONDS)
+        pending.remove(id)
+        target?.delete()
+        return if (done) p.text.orEmpty() else ""
+    }
+
+    /** Abandon stream [id] without a finish: the :stt side drops it whole. */
+    internal fun streamAbort(id: Int) {
+        val msg = Message.obtain(null, SttProtocol.MSG_CANCEL)
+        msg.data = Bundle().apply { putIntArray(SttProtocol.KEY_IDS, intArrayOf(id)) }
+        send(msg)
     }
 
     /**
@@ -253,5 +384,87 @@ object SenseVoice {
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
         return SenseVoiceMemory.shouldFallback(info.availMem, info.lowMemory)
+    }
+}
+
+/**
+ * One streamed transcription (see [SenseVoice.openStream]): the
+ * note's sealed segments are offered as they are recorded
+ * ([offer]), so by the time recording stops, everything but the
+ * tail has already been decoded in the :stt process; [finish]
+ * sends only the tail and waits for the joined text.
+ *
+ * The session also keeps every segment it was offered, so the
+ * caller can reassemble the complete note ([fullPcm]) for the
+ * audio fallback — the segments were drained out of the recorder,
+ * and a failed transcription must still be able to send the whole
+ * note as audio, exactly as the one-shot path does.
+ *
+ * A session is single-use and confined to the voice-turn flow:
+ * [offer] from the recorder's worker thread, [finish]/[abort]
+ * from the turn's background job. [finish] and [abort] each end
+ * the heavy-work gate claim the session opened with; calling
+ * neither leaks the claim, so the caller must always call one.
+ */
+class StreamSession internal constructor(
+    private val ctx: Context,
+    val id: Int,
+) {
+    private val segments = mutableListOf<ByteArray>()
+    private var seq = 0
+    private var closed = false
+
+    @Volatile
+    private var broken = false
+
+    /** A sealed segment of the note being recorded: forwarded to the :stt process at once. */
+    fun offer(segment: ByteArray) {
+        if (closed || segment.isEmpty()) return
+        synchronized(segments) { segments.add(segment) }
+        if (!SenseVoice.streamPart(ctx, id, seq++, segment)) broken = true
+    }
+
+    /** The complete note — every offered segment plus the [tail] the recorder returned at stop. */
+    fun fullPcm(tail: ByteArray): ByteArray {
+        val all = synchronized(segments) { segments.toList() }
+        if (all.isEmpty()) return tail
+        var size = tail.size
+        for (s in all) size += s.size
+        val out = ByteArray(size)
+        var pos = 0
+        for (s in all) {
+            System.arraycopy(s, 0, out, pos, s.size)
+            pos += s.size
+        }
+        System.arraycopy(tail, 0, out, pos, tail.size)
+        return out
+    }
+
+    /**
+     * Send the tail and wait for the transcript; "" on any failure
+     * (a part that couldn't be sent, a dead :stt process, a
+     * timeout) — the caller sends [fullPcm] as audio. Ends the
+     * session's gate claim either way.
+     */
+    fun finish(tail: ByteArray): String {
+        if (closed) return ""
+        closed = true
+        try {
+            if (broken) return ""
+            return SenseVoice.streamFinish(ctx, id, tail)
+        } finally {
+            HeavyWorkGate.endTranscription()
+        }
+    }
+
+    /** Abandon the stream (the note was discarded — nobody spoke). Ends the gate claim. */
+    fun abort() {
+        if (closed) return
+        closed = true
+        try {
+            SenseVoice.streamAbort(id)
+        } finally {
+            HeavyWorkGate.endTranscription()
+        }
     }
 }

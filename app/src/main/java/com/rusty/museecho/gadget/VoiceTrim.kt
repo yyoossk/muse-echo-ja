@@ -59,9 +59,18 @@ object VoiceTrim {
     }
 
     /** Which frames carry speech, by the adaptive threshold (see [SPEECH_RMS_MIN] / [PEAK_RATIO]). */
-    fun speechMask(rms: DoubleArray): BooleanArray {
+    fun speechMask(rms: DoubleArray): BooleanArray = speechMask(rms, SPEECH_RMS_MIN)
+
+    /**
+     * Which frames carry speech, with the fixed part of the threshold
+     * replaced by [speechFloor] — the room-calibrated floor from
+     * [NoiseCalibrator] (round-3 lightweighting). The peak-relative
+     * part is unchanged, and a [speechFloor] at the default
+     * reproduces [speechMask] exactly.
+     */
+    fun speechMask(rms: DoubleArray, speechFloor: Double): BooleanArray {
         val peak = rms.maxOrNull() ?: 0.0
-        val threshold = maxOf(SPEECH_RMS_MIN, peak * PEAK_RATIO)
+        val threshold = maxOf(speechFloor, peak * PEAK_RATIO)
         return BooleanArray(rms.size) { rms[it] >= threshold }
     }
 
@@ -73,13 +82,22 @@ object VoiceTrim {
      * [precomputedRms] is used only when its frame count matches [pcm]
      * at [frameSamples]; anything else is recomputed here.
      */
-    fun trim(pcm: ByteArray, frameSamples: Int = FRAME_SAMPLES, precomputedRms: DoubleArray? = null): ByteArray {
+    fun trim(pcm: ByteArray, frameSamples: Int = FRAME_SAMPLES, precomputedRms: DoubleArray? = null): ByteArray =
+        trim(pcm, frameSamples, precomputedRms, SPEECH_RMS_MIN)
+
+    /**
+     * [trim] with a room-calibrated speech floor (see
+     * [NoiseCalibrator]): in a quiet room the floor drops below
+     * [SPEECH_RMS_MIN] and more of the room tone around the words is
+     * cut before decoding. The default floor reproduces [trim].
+     */
+    fun trim(pcm: ByteArray, frameSamples: Int, precomputedRms: DoubleArray?, speechFloor: Double): ByteArray {
         val totalSamples = pcm.size / 2
         if (totalSamples == 0 || frameSamples <= 0) return pcm
         val frameCount = (totalSamples + frameSamples - 1) / frameSamples
         val rms = precomputedRms?.takeIf { it.size == frameCount } ?: frameRms(pcm, frameSamples)
         if (rms.isEmpty()) return pcm
-        val speech = speechMask(rms)
+        val speech = speechMask(rms, speechFloor)
         val first = speech.indexOfFirst { it }
         if (first < 0) return pcm
         val last = speech.indexOfLast { it }

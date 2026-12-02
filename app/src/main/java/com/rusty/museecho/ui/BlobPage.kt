@@ -173,7 +173,7 @@ private fun AlbumThumb(shot: AlbumShot, actions: UiActions) {
                 // not at a fixed sample that still leaves a phone
                 // photo at megapixels (see decodeSampledFile).
                 runCatching {
-                    com.rusty.museecho.gadget.EchoCommands.decodeSampledFile(f, 480, 480)?.asImageBitmap()
+                    com.rusty.museecho.gadget.ImageCache.cached(f, 480, 480)?.asImageBitmap()
                 }.getOrNull()
             }
         }
@@ -185,7 +185,7 @@ private fun AlbumThumb(shot: AlbumShot, actions: UiActions) {
         actions.albumFile(shot)?.let { f ->
             // The full view is the 960×480 screen: decode to at most
             // twice that instead of the photo's full resolution.
-            com.rusty.museecho.gadget.EchoCommands.decodeSampledFile(
+            com.rusty.museecho.gadget.ImageCache.cached(
                 f,
                 com.rusty.museecho.gadget.EchoCommands.SCREEN_W * 2,
                 com.rusty.museecho.gadget.EchoCommands.SCREEN_H * 2,

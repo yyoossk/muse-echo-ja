@@ -66,4 +66,27 @@ object VoiceChunks {
     /** The note's text from its chunks' texts: blanks dropped, joined in order (Japanese needs no separator). */
     fun joinTexts(parts: List<String>): String =
         parts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("").trim()
+
+    /** Sealed frames (see LiveTrimmedNote) needed before a head segment is worth handing over: 3 s. */
+    const val MIN_SEAL_FRAMES = 60
+
+    /**
+     * How many of the [sealedFrames] final frames at a note's head
+     * to hand to the recogniser now (round-3 lightweighting, the
+     * recording/recognition overlap): nothing below
+     * [MIN_SEAL_FRAMES] (a shorter head isn't worth a decode of its
+     * own), the whole sealed head when it fits in one chunk, and
+     * otherwise the first [splitRanges] cut of the sealed head —
+     * the quietest frame near the 15 s mark, the same seam the
+     * post-stop path would have chosen, so a streamed note is cut
+     * exactly where an unstreamed one is. [sealedRms] is the sealed
+     * head's per-frame energy map.
+     */
+    fun sealDrainFrames(sealedFrames: Int, sealedRms: DoubleArray, frameSamples: Int): Int {
+        if (sealedFrames < MIN_SEAL_FRAMES || frameSamples <= 0) return 0
+        val sealedSamples = sealedFrames * frameSamples
+        if (sealedSamples <= MAX_CHUNK_SAMPLES) return sealedFrames
+        val first = splitRanges(sealedSamples, sealedRms, frameSamples).firstOrNull() ?: return sealedFrames
+        return (first.second / frameSamples).coerceIn(1, sealedFrames)
+    }
 }

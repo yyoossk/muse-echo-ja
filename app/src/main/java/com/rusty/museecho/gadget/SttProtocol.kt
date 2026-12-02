@@ -26,6 +26,21 @@ object SttProtocol {
     const val MSG_CANCEL = 4
     const val MSG_RESULT = 5
 
+    /**
+     * Streamed transcription (round-3 lightweighting): a long note's
+     * sealed head is decoded while recording continues. The client
+     * sends one [MSG_STREAM_PART] per sealed segment (each with its
+     * own cache file, same as [MSG_TRANSCRIBE]), then one
+     * [MSG_STREAM_FINISH] whose file — when present — holds the
+     * note's remaining tail; the service decodes the parts in
+     * arrival order on its single decode thread and answers the
+     * FINISH with one [MSG_RESULT] carrying the joined text.
+     * [MSG_CANCEL] drops a stream whole, exactly like a one-shot
+     * request.
+     */
+    const val MSG_STREAM_PART = 6
+    const val MSG_STREAM_FINISH = 7
+
     const val KEY_ID = "id"
     const val KEY_PATH = "path"
     const val KEY_IDS = "ids"

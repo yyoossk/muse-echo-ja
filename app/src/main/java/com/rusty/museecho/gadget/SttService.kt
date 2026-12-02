@@ -38,6 +38,9 @@ class SttService : Service() {
     private val thread = HandlerThread("stt-decode").apply { start() }
     private val cancelled = CancelTracker()
 
+    /** In-flight streamed transcriptions (see [SttProtocol.MSG_STREAM_PART]). */
+    private val streams = SttStreams()
+
     private val handler = object : Handler(thread.looper) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
@@ -47,29 +50,68 @@ class SttService : Service() {
                     val replyTo = msg.replyTo
                     var text = ""
                     if (path != null && !cancelled.isCancelled(id)) {
-                        val file = File(path)
-                        text = runCatching {
-                            SenseVoiceEngine.transcribe(applicationContext, file.readBytes())
-                        }.getOrDefault("")
-                        runCatching { file.delete() }
+                        text = decodeFile(path)
                     } else if (path != null) {
                         runCatching { File(path).delete() }
                     }
-                    if (replyTo != null && id >= 0) {
-                        val reply = Message.obtain(null, SttProtocol.MSG_RESULT)
-                        reply.data = Bundle().apply {
-                            putInt(SttProtocol.KEY_ID, id)
-                            putString(SttProtocol.KEY_TEXT, text)
+                    replyResult(replyTo, id, text)
+                }
+                SttProtocol.MSG_STREAM_PART -> {
+                    val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
+                    val path = msg.data.getString(SttProtocol.KEY_PATH)
+                    if (id >= 0 && path != null) {
+                        if (streams.isOpen(id) || (!cancelled.isCancelled(id) && streams.begin(id))) {
+                            streams.addPart(id, decodeFile(path))
+                        } else {
+                            runCatching { File(path).delete() }
                         }
-                        runCatching { replyTo.send(reply) }
                     }
+                }
+                SttProtocol.MSG_STREAM_FINISH -> {
+                    val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
+                    val path = msg.data.getString(SttProtocol.KEY_PATH)
+                    val replyTo = msg.replyTo
+                    var text: String? = null
+                    if (id >= 0 && !cancelled.isCancelled(id)) {
+                        val tail = if (path != null) decodeFile(path) else ""
+                        text = streams.finish(id, tail)
+                    } else if (path != null) {
+                        runCatching { File(path).delete() }
+                    }
+                    // A stream that never opened (or was cancelled)
+                    // finishes as a failed transcription: "" — the
+                    // client sends the note as audio, as always.
+                    replyResult(replyTo, id, text ?: "")
                 }
                 SttProtocol.MSG_PRELOAD -> runCatching { SenseVoiceEngine.preload(applicationContext) }
                 SttProtocol.MSG_RELEASE -> SenseVoiceEngine.release()
                 SttProtocol.MSG_CANCEL -> {
-                    msg.data.getIntArray(SttProtocol.KEY_IDS)?.forEach { cancelled.mark(it) }
+                    msg.data.getIntArray(SttProtocol.KEY_IDS)?.forEach {
+                        cancelled.mark(it)
+                        streams.cancel(it)
+                    }
                 }
             }
+        }
+
+        /** Decode the PCM in the cache file at [path], deleting it afterwards (the client's copy-out covers losses). */
+        private fun decodeFile(path: String): String {
+            val file = File(path)
+            val text = runCatching {
+                SenseVoiceEngine.transcribe(applicationContext, file.readBytes())
+            }.getOrDefault("")
+            runCatching { file.delete() }
+            return text
+        }
+
+        private fun replyResult(replyTo: Messenger?, id: Int, text: String) {
+            if (replyTo == null || id < 0) return
+            val reply = Message.obtain(null, SttProtocol.MSG_RESULT)
+            reply.data = Bundle().apply {
+                putInt(SttProtocol.KEY_ID, id)
+                putString(SttProtocol.KEY_TEXT, text)
+            }
+            runCatching { replyTo.send(reply) }
         }
     }
 

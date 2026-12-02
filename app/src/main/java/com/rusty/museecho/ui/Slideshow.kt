@@ -88,7 +88,7 @@ private suspend fun loadSlide(file: File): Slide? = withContext(Dispatchers.IO) 
     // slide is never shown larger, and the file's bytes are not held
     // whole on the way (see EchoCommands.decodeSampledFile).
     val bmp = runCatching {
-        com.rusty.museecho.gadget.EchoCommands.decodeSampledFile(
+        com.rusty.museecho.gadget.ImageCache.cached(
             file, com.rusty.museecho.gadget.EchoCommands.SCREEN_W, com.rusty.museecho.gadget.EchoCommands.SCREEN_H)
     }.getOrNull() ?: return@withContext null
     val ratio = bmp.width.toFloat() / bmp.height

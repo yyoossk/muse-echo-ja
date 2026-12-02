@@ -75,6 +75,25 @@ class VoiceRecorder(
     /** The live silence trim for the current note, when [start] was asked for it. */
     private var liveNote: LiveTrimmedNote? = null
 
+    /**
+     * Where sealed head segments of the live-trimmed note go while
+     * recording continues (round-3 lightweighting): the transcription
+     * stream's offer sink, armed by GadgetService for the notes it
+     * streams. Null = no streaming; the note is kept whole, as before.
+     */
+    @Volatile
+    var sealedConsumer: ((ByteArray) -> Unit)? = null
+
+    /** Bytes handed to [sealedConsumer] during the current note (the rest is still in the live note). */
+    private var drainedBytes = 0
+
+    /**
+     * A microphone opened ahead of the next note (see [prepare]),
+     * with its audio effects already attached. Consumed by [start].
+     */
+    private var prepared: MicInput.Opened? = null
+    private var preparedEffects: AudioEffects.Attached? = null
+
     /** [rmsBuf] as of the last [stopPcm]: the finished note's energy map. */
     @Volatile
     private var stoppedFrameRms = DoubleArray(0)
@@ -95,23 +114,101 @@ class VoiceRecorder(
      * callers pass it when the note is headed for on-device transcription,
      * whose fallback audio is then the trimmed note as well.
      */
+    /**
+     * Open the microphone ahead of the next note (round-3
+     * lightweighting), so [start] skips the open — the source trial
+     * and initialisation are the talk path's fixed setup latency,
+     * paid here, between turns, instead. Called after a turn ends;
+     * deliberately NOT called before the wake listener's first open
+     * at service start, so the listener wins the microphone on
+     * single-record HALs. A failed open is a silent no-op: [start]
+     * opens fresh, exactly as it did before this existed. The
+     * prepared record is initialised but not recording — it captures
+     * nothing and holds no audio until [start] consumes it.
+     * [releasePrepared] gives it back (the wake listener is about
+     * to (re)start, or the service is going away).
+     */
+    fun prepare() {
+        if (recording || prepared != null) return
+        val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (minBuf <= 0) return
+        val opened = MicInput.open(RATE, maxOf(minBuf, RATE), preferredSource(), log) ?: return
+        prepared = opened
+        preparedEffects = AudioEffects.attach(opened.record)
+    }
+
+    /** Release a record opened by [prepare] without using it. */
+    fun releasePrepared() {
+        preparedEffects?.release()
+        preparedEffects = null
+        prepared?.record?.let { runCatching { it.release() } }
+        prepared = null
+    }
+
     @SuppressLint("MissingPermission") // checked by the caller before start()
     fun start(endOnSilence: Boolean = false, noiseFloor: Double = 60.0, trimLive: Boolean = false, onLimit: () -> Unit): Boolean {
         val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (minBuf <= 0) return false
         // The same MicInput fallback as the wake listener: on some HALs
         // VOICE_RECOGNITION alone won't open, or opens but stays silent.
-        val opened = MicInput.open(RATE, maxOf(minBuf, RATE), preferredSource(), log) ?: return false
+        // A record prepared ahead of this note (see prepare) is used
+        // first; its effects come with it.
+        val preOpened = prepared
+        prepared = null
+        val preEffects = preparedEffects
+        preparedEffects = null
+        val opened = preOpened ?: MicInput.open(RATE, maxOf(minBuf, RATE), preferredSource(), log)
+            ?: run {
+                preEffects?.release()
+                return false
+            }
         val record = opened.record
         val source = opened.source
+        // Platform audio effects (round-3 lightweighting): noise
+        // suppression / gain / echo cancellation computed by the
+        // audio HAL where it offers them. Best-effort — an absent
+        // effect changes nothing, and setup can never fail the note.
+        val effects = preEffects ?: AudioEffects.attach(record)
         var sourceNoted = false
         synchronized(pcm) { pcm.reset() }
         rmsCount = 0
-        liveNote = if (trimLive) LiveTrimmedNote() else null
+        drainedBytes = 0
+        // The live trim's speech floor follows the room (round-3
+        // lightweighting): [noiseFloor] is the wake listener's
+        // learned ambient level, calibrated by NoiseCalibrator. The
+        // post-stop trim in SenseVoice uses the same calibration of
+        // the same reading, so the two stages agree on what speech
+        // is and the live stage never drops what the later one
+        // would have kept at the same floor.
+        liveNote = if (trimLive) LiveTrimmedNote(speechRmsMin = NoiseCalibrator.speechFloor(noiseFloor)) else null
         stoppedFrameRms = DoubleArray(0)
         spoke = !endOnSilence
         recording = true
-        record.startRecording()
+        // A prepared record can have gone stale while it waited (the
+        // audio server restarted): if it won't start, fall back to a
+        // fresh open, once — the note must not die with the shortcut.
+        var activeRecord = record
+        var activeSource = source
+        var activeEffects = effects
+        try {
+            activeRecord.startRecording()
+        } catch (e: Exception) {
+            activeEffects.release()
+            runCatching { activeRecord.release() }
+            if (preOpened == null) return false
+            val fresh = MicInput.open(RATE, maxOf(minBuf, RATE), preferredSource(), log) ?: return false
+            activeRecord = fresh.record
+            activeSource = fresh.source
+            activeEffects = AudioEffects.attach(activeRecord)
+            try {
+                activeRecord.startRecording()
+            } catch (e2: Exception) {
+                activeEffects.release()
+                runCatching { activeRecord.release() }
+                return false
+            }
+        }
+        val streamSink = sealedConsumer
         worker = thread(name = "voice-note") {
             val buf = readBuf
             val bytes = readBytes
@@ -126,7 +223,7 @@ class VoiceRecorder(
             var reason = "button"
             try {
                 while (recording) {
-                    val n = record.read(buf, 0, buf.size)
+                    val n = activeRecord.read(buf, 0, buf.size)
                     if (n <= 0) continue
                     bytes.clear()
                     var peak = 0
@@ -145,6 +242,21 @@ class VoiceRecorder(
                     val live = liveNote
                     if (live != null) {
                         live.writeFrame(bytes.array(), n * 2, rms)
+                        // The overlap (round-3 lightweighting): once
+                        // the live note's head is final — speech the
+                        // still-growing tail can no longer change —
+                        // hand it to the transcription stream, so its
+                        // decode runs while the user is still talking
+                        // instead of all of it starting at the stop.
+                        if (streamSink != null) {
+                            val sealed = live.sealedFrameCount()
+                            val drain = VoiceChunks.sealDrainFrames(sealed, live.sealedRms(sealed), VoiceTrim.FRAME_SAMPLES)
+                            if (drain > 0) {
+                                val (segPcm, _) = live.drainSealed(drain)
+                                drainedBytes += segPcm.size
+                                streamSink(segPcm)
+                            }
+                        }
                     } else {
                         addRms(rms)
                         synchronized(pcm) { pcm.write(bytes.array(), 0, n * 2) }
@@ -153,8 +265,8 @@ class VoiceRecorder(
                         // Real input on this source: remember it so the
                         // next recording (and the wake listener) start here.
                         sourceNoted = true
-                        log("マイク入力を確認しました（音源： ${MicInput.sourceName(source)}）")
-                        if (preferredSource() != source) onWorkingSource(source)
+                        log("マイク入力を確認しました（音源： ${MicInput.sourceName(activeSource)}）")
+                        if (preferredSource() != activeSource) onWorkingSource(activeSource)
                     }
                     if (endOnSilence) {
                         val now = System.currentTimeMillis()
@@ -188,8 +300,9 @@ class VoiceRecorder(
                     }
                 }
             } finally {
-                record.stop()
-                record.release()
+                activeEffects.release()
+                runCatching { activeRecord.stop() }
+                activeRecord.release()
                 level = 0f
                 if (endOnSilence) {
                     summary = "ハンズフリーのメモ： ノイズ床 %.0f、最大 %.0f、発話しきい値 %.0f、%s で終了（%.1f 秒）"
@@ -205,6 +318,12 @@ class VoiceRecorder(
      * header), or null if it was too short, or (hands-free) nobody
      * spoke. This is the primary exit: [stop] wraps it for callers
      * that want the WAV directly.
+     *
+     * When a [sealedConsumer] was armed for this note, the returned
+     * bytes are the note's TAIL — its sealed head already left
+     * through the consumer while recording — and the send gate
+     * judges head + tail together. The consumer's owner reassembles
+     * the whole note when it needs it (the audio fallback).
      */
     fun stopPcm(): ByteArray? {
         recording = false
@@ -221,7 +340,10 @@ class VoiceRecorder(
             stoppedFrameRms = rmsBuf.copyOf(rmsCount)
             data = synchronized(pcm) { pcm.toByteArray() }
         }
-        if (!shouldSend(spoke, data.size)) return null
+        // The send gate judges the whole note: with streaming, part
+        // of it already left through the sealed consumer and [data]
+        // is only the tail (see drainedBytes).
+        if (!shouldSend(spoke, drainedBytes + data.size)) return null
         return data
     }
 

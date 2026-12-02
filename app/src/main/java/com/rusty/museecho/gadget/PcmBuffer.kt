@@ -36,6 +36,23 @@ class PcmBuffer(initialCapacity: Int = 32_768) {
         if (newSize < size) size = maxOf(newSize, 0)
     }
 
+    /**
+     * Drop the first [count] bytes, shifting the rest down in place
+     * (round-3 lightweighting: the live-trimmed note hands its sealed
+     * head to the recogniser while recording continues — the head
+     * leaves the buffer without a copy of the whole note). The
+     * capacity is kept, like everywhere else here.
+     */
+    fun dropFront(count: Int) {
+        val n = count.coerceIn(0, size)
+        if (n == 0) return
+        System.arraycopy(buf, n, buf, 0, size - n)
+        size -= n
+    }
+
+    /** The first [count] bytes as a fresh array (the sealed head leaving; see [dropFront]). */
+    fun head(count: Int): ByteArray = buf.copyOf(count.coerceIn(0, size))
+
     /** Empty the buffer, keeping its capacity for the next note. */
     fun reset() {
         size = 0

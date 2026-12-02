@@ -67,6 +67,15 @@ class GadgetService : Service() {
     /** The running on-device transcription of the previous turn, if any (see sendVoiceTurn). */
     private var transcribeJob: kotlinx.coroutines.Job? = null
 
+    /**
+     * The current note's streaming transcription session (round-3
+     * lightweighting, see [StreamSession]): opened when a note that
+     * will be transcribed starts recording, fed the note's sealed
+     * head segments while recording continues, and finished with the
+     * tail when recording stops. Null for notes that go as audio.
+     */
+    private var noteStream: StreamSession? = null
+
     /** Screen on/off watcher: while the display is off, UI-bound state updates pause (see GadgetState). */
     private var screenReceiver: android.content.BroadcastReceiver? = null
     lateinit var timers: com.rusty.museecho.integrations.Timers
@@ -175,6 +184,7 @@ class GadgetService : Service() {
         history = com.rusty.museecho.integrations.History(java.io.File(filesDir, "history.json"))
         glance = com.rusty.museecho.integrations.Glance(java.io.File(filesDir, "glance.json"))
         GadgetState.setMicOff(Prefs(this).micOff)
+        GadgetState.setReduceAnimations(Prefs(this).reduceAnimations)
         GadgetState.setServerPill(Prefs(this).showServerPill)
         GadgetState.setBlobEnergy(Prefs(this).blobEnergy)
         GadgetState.setClockFace(Prefs(this).clockFace)
@@ -386,7 +396,12 @@ class GadgetService : Service() {
         stopPairing(null)
         stopChime()
         recorder.cancel()
+        recorder.releasePrepared()
         wakeWord.release()
+        // Board stores coalesce their file writes (round-3
+        // lightweighting); a clean stop flushes whatever is still
+        // pending so nothing is lost.
+        com.rusty.museecho.integrations.JsonFileState.flushAll()
         scope.cancel()
         commands.release()
         speaker.shutdown()
@@ -1319,8 +1334,22 @@ class GadgetService : Service() {
         // silence is dropped as it records (see LiveTrimmedNote); the
         // audio fallback then sends that same trimmed note.
         val trimLive = Prefs(this).transcribeOnDevice && SenseVoiceModel.usable(this)
+        // Streaming transcription (round-3 lightweighting): the
+        // note's final head segments are decoded in the :stt process
+        // while recording continues, so most of the decode is done
+        // by the time the user stops talking. Opening can decline
+        // (download running, low memory, service unreachable) — the
+        // note then takes the ordinary after-the-fact path.
+        noteStream?.abort()
+        noteStream = null
+        val stream = if (trimLive) SenseVoice.openStream(this) else null
+        noteStream = stream
+        recorder.sealedConsumer = stream?.let { s -> { segment -> s.offer(segment) } }
         val ok = recorder.start(endOnSilence = true, noiseFloor = wakeWord.noiseFloor, trimLive = trimLive) { scope.launch { stopTalking() } }
         if (!ok) {
+            recorder.sealedConsumer = null
+            stream?.abort()
+            if (noteStream === stream) noteStream = null
             wakeWord.resume()
             GadgetState.setReply("マイクを開けませんでした")
             GadgetState.setTalk(Talk.ERROR)
@@ -1341,11 +1370,22 @@ class GadgetService : Service() {
         if (GadgetState.talk.value != Talk.LISTENING) return
         val pcm = recorder.stopPcm()
         recorder.summary?.let { GadgetState.log(it); recorder.summary = null }
+        // The note's stream (if one was opened) leaves with the
+        // note: finished by sendVoiceTurn when there is a note,
+        // abandoned when there isn't.
+        val stream = noteStream
+        noteStream = null
+        recorder.sealedConsumer = null
+        // Pre-create the recorder for the next turn while the wake
+        // listener is still paused (round-3 lightweighting), so the
+        // next talk starts without recorder setup latency.
+        recorder.prepare()
         val wasFollowUp = GadgetState.followUp.value
         val wasHandsFree = GadgetState.handsFree.value
         GadgetState.setFollowUp(false)
         wakeWord.resume()
         if (pcm == null) {
+            stream?.abort()
             // A hands-free wake nobody spoke after (and not an unanswered
             // follow-up — that one followed a real conversation): most
             // likely the room tripped the phrase. A run of them earns a
@@ -1358,7 +1398,7 @@ class GadgetService : Service() {
         // Somebody actually spoke: the streak of empty wakes is broken.
         val prefs = Prefs(this)
         if (prefs.falseWakeEvents.isNotEmpty()) prefs.falseWakeEvents = ""
-        sendVoiceTurn(pcm)
+        sendVoiceTurn(pcm, stream)
     }
 
     /**
@@ -1380,13 +1420,17 @@ class GadgetService : Service() {
      * before, so a turn is never lost to the transcription attempt.
      * ([VoiceTurnRoute] decides.)
      */
-    private fun sendVoiceTurn(pcm: ByteArray) {
+    private fun sendVoiceTurn(pcm: ByteArray, stream: StreamSession? = null) {
         val enabled = Prefs(this).transcribeOnDevice
         if (!enabled || !SenseVoiceModel.usable(this)) {
             // Not usable (yet): if the files are there but unverified,
             // start the background check so a later turn can transcribe.
+            // (Reassemble before aborting: the sealed segments are
+            // part of the note the audio fallback sends.)
+            val whole = stream?.fullPcm(pcm) ?: pcm
+            stream?.abort()
             if (enabled && SenseVoiceModel.present(this)) SenseVoiceModel.ensureVerification(this)
-            talk(null, VoiceRecorder.wav(pcm))
+            talk(null, VoiceRecorder.wav(whole))
             return
         }
         enterWaiting()
@@ -1396,7 +1440,17 @@ class GadgetService : Service() {
                 wakeWord.pause()
                 val heard = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     runCatching {
-                        SenseVoice.transcribe(this@GadgetService, pcm, recorder.lastFrameRms())
+                        when {
+                            // The note streamed: its head was
+                            // decoded during the recording; only the
+                            // tail is decoded now, and the fallback
+                            // audio is the reassembled whole note.
+                            stream != null -> stream.finish(pcm)
+                            else -> SenseVoice.transcribe(
+                                this@GadgetService, pcm, recorder.lastFrameRms(),
+                                ambientRms = wakeWord.noiseFloor.toDouble(),
+                            )
+                        }
                     }.getOrNull()
                 }
                 // A newer turn started over this decode (see
@@ -1404,9 +1458,16 @@ class GadgetService : Service() {
                 if (!isActive) return@launch
                 when (VoiceTurnRoute.decide(modelPresent = true, transcript = heard, enabled = enabled)) {
                     VoiceTurnRoute.Send.TEXT -> talk(VoiceTurnRoute.textToSend(heard), null)
-                    VoiceTurnRoute.Send.AUDIO -> talk(null, VoiceRecorder.wav(pcm))
+                    // A streamed note's fallback audio is the
+                    // reassembled whole (segments + tail), not the
+                    // tail the recorder handed back.
+                    VoiceTurnRoute.Send.AUDIO -> talk(null, VoiceRecorder.wav(stream?.fullPcm(pcm) ?: pcm))
                 }
             } finally {
+                // Safety net: if this job was superseded before it
+                // could finish the stream, the claim still ends here
+                // (a no-op when finish already ran).
+                stream?.abort()
                 // Only the still-current transcription job restores
                 // the wake listener; a superseded one leaves that to
                 // the turn that replaced it.
@@ -1459,7 +1520,17 @@ class GadgetService : Service() {
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (Prefs(this).transcribeOnDevice) SenseVoice.releaseForTrim(level)
+        // Staged release (round-3 lightweighting): light pressure
+        // sheds the decoded-image cache first — pure CPU to rebuild —
+        // and only real pressure also hands the recogniser back.
+        when (MemoryStages.stageFor(level)) {
+            MemoryStages.STAGE_ALL -> {
+                ImageCache.clear()
+                if (Prefs(this).transcribeOnDevice) SenseVoice.releaseForTrim(level)
+            }
+            MemoryStages.STAGE_IMAGES -> ImageCache.evictHalf()
+            else -> if (Prefs(this).transcribeOnDevice) SenseVoice.releaseForTrim(level)
+        }
     }
 
     /**
@@ -2257,7 +2328,7 @@ class GadgetService : Service() {
                     if (darkSince == 0L) darkSince = now
                     if (wasDark != true && now - darkSince >= 60_000) {
                         GadgetState.setRoomDark(true)
-                        GadgetState.log("部屋が暗くなりました（%.0f ルクス）".format(lux))
+                        GadgetState.logLazy { "部屋が暗くなりました（%.0f ルクス）".format(lux) }
                         DayLog.mark("lights_off")
                         noteLightsOff()
                         onRoomDark()
@@ -2269,7 +2340,7 @@ class GadgetService : Service() {
                     if (lux > LIGHT_LUX && wasDark != false) {
                         GadgetState.setRoomDark(false)
                         if (wasDark == true) {
-                            GadgetState.log("明かりがつきました（%.0f ルクス）".format(lux))
+                            GadgetState.logLazy { "明かりがつきました（%.0f ルクス）".format(lux) }
                             DayLog.mark("lights_on")
                             onLightsOn()
                         }
@@ -2278,7 +2349,11 @@ class GadgetService : Service() {
             }
             override fun onAccuracyChanged(s: android.hardware.Sensor?, accuracy: Int) {}
         }
-        sensors.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+        // Sampled every five seconds, not at the default rate
+        // (round-3 lightweighting): the dark/bright decisions hold
+        // their state for a full minute, so the default cadence was
+        // waking the sensor hub hundreds of times for nothing.
+        sensors.registerListener(listener, sensor, 5_000_000)
         lightListener = listener
         // No fresh reading after a restart: start from the last one (if it's from the last 12 hours).
         scope.launch {
@@ -2288,7 +2363,7 @@ class GadgetService : Service() {
             if (GadgetState.lux < 0f && last >= 0f && System.currentTimeMillis() - prefs.getLong("last_lux_at", 0L) < 12 * 3600_000L) {
                 GadgetState.lux = last
                 if (last > LIGHT_LUX && litSince == 0L) litSince = System.currentTimeMillis()
-                GadgetState.log("光センサー： 前回の値（%.0f ルクス）から開始します".format(last))
+                GadgetState.logLazy { "光センサー： 前回の値（%.0f ルクス）から開始します".format(last) }
             }
         }
     }
@@ -2340,6 +2415,9 @@ class GadgetService : Service() {
     /** (Re)apply the wake-word setting; returns an error message if it can't run. */
     fun applyWakeWord(): String? {
         val prefs = Prefs(this)
+        // Mic off means no turn can start: the pre-created recorder
+        // (round-3 lightweighting) goes back too.
+        if (prefs.micOff) recorder.releasePrepared()
         if (WakePause.isActive(prefs.wakePauseUntil, System.currentTimeMillis())) {
             wakeWord.stop()
             return null
@@ -3023,6 +3101,19 @@ class Prefs(context: Context) {
     var transcribeOnDevice: Boolean
         get() = prefs.getBoolean("transcribe_on_device", TRANSCRIBE_ON_DEVICE_DEFAULT)
         set(v) = prefs.edit().putBoolean("transcribe_on_device", v).apply()
+
+    /**
+     * Reduce screen-transition animations (round-3 lightweighting):
+     * on the Echo's GPU a cross-fade between screens is real work,
+     * so the user can trade it for instant cuts. Default off — the
+     * animations stay unless the device feels slow. Device-local
+     * like the transcription switch: it is about this screen, not
+     * about the account, so it stays out of the settings backup's
+     * carried set (see EchoBackup's keep-local list).
+     */
+    var reduceAnimations: Boolean
+        get() = prefs.getBoolean("reduce_animations", false)
+        set(v) = prefs.edit().putBoolean("reduce_animations", v).apply()
 
     /** Weather location; defaults to Jacksonville, FL (Sofa's setting). */
     var weatherLat: Double

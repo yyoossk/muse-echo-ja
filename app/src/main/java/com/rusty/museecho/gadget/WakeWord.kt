@@ -149,7 +149,11 @@ class WakeWord(
         val detector = DeadInputDetector()
         // Volume gate: in a quiet room Vosk sees nothing at all. Recent chunks
         // are kept so the start of the phrase isn't clipped when sound begins.
-        val preRoll = ArrayDeque<ByteArray>()
+        // The pre-roll is a ring of pre-allocated buffers (round-3
+        // lightweighting): it used to copyOf every 100 ms chunk it
+        // heard, all day — the ring allocates once, here, and the
+        // steady-state listen loop allocates nothing per buffer.
+        val preRoll = ChunkRing(WakeMemory.preRollChunks(lowMemory), chunk.size)
         var feedUntil = 0L
         try {
             while (running) {
@@ -233,14 +237,15 @@ class WakeWord(
                 if (level >= maxOf(sensitivity.gateRms, noiseFloor * sensitivity.overFloor)) {
                     if (now >= feedUntil) {
                         // Waking from quiet: replay the pre-roll first.
+                        // acceptWaveForm consumes each buffer before
+                        // the next push can reuse its slot.
                         rec.reset()
-                        preRoll.forEach { rec.acceptWaveForm(it, it.size) }
+                        preRoll.forEachInOrder { buf, len -> rec.acceptWaveForm(buf, len) }
                     }
                     feedUntil = now + HOLD_MS
                 }
                 if (now >= feedUntil) {
-                    preRoll.addLast(chunk.copyOf(n))
-                    if (preRoll.size > WakeMemory.preRollChunks(lowMemory)) preRoll.removeFirst()
+                    preRoll.push(chunk, n)
                     continue
                 }
                 preRoll.clear()

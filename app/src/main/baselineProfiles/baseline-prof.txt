@@ -1,0 +1,29 @@
+# Baseline profile (round-3 lightweighting), hand-authored for the
+# paths every launch walks: the activity and service coming up, the
+# first screens composing, and the voice-turn plumbing. Compiled by
+# AGP into assets/dexopt/baseline.prof and installed by
+# profileinstaller, so these classes/methods are AOT-compiled at
+# install time instead of being interpreted/JITed on first use.
+# Rules are class and method descriptors; a rule that matches
+# nothing is ignored, so entries are safe across small refactors.
+
+Lcom/rusty/museecho/MainActivity;
+Lcom/rusty/museecho/gadget/GadgetService;
+Lcom/rusty/museecho/gadget/GadgetState;
+Lcom/rusty/museecho/gadget/Prefs;
+Lcom/rusty/museecho/ui/MuseEchoAppKt;
+Lcom/rusty/museecho/ui/SetupPanelKt;
+Lcom/rusty/museecho/gadget/VoiceRecorder;
+Lcom/rusty/museecho/gadget/WakeWord;
+Lcom/rusty/museecho/gadget/SenseVoice;
+Lcom/rusty/museecho/gadget/SenseVoiceModel;
+Lcom/rusty/museecho/gadget/LiveTrimmedNote;
+Lcom/rusty/museecho/gadget/VoiceTrim;
+Lcom/rusty/museecho/integrations/BoardKt;
+
+HSPLcom/rusty/museecho/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/rusty/museecho/gadget/GadgetService;->onCreate()V
+HSPLcom/rusty/museecho/gadget/GadgetService;->onStartCommand(Landroid/content/Intent;II)I
+HSPLcom/rusty/museecho/gadget/GadgetService;->startTalking(Z)Z
+HSPLcom/rusty/museecho/gadget/GadgetService;->stopTalking()V
+HSPLcom/rusty/museecho/gadget/GadgetService;->applyWakeWord()Ljava/lang/String;

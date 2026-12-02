@@ -849,11 +849,10 @@ private fun forecastProp(weather: WeatherNow?): HeldItem? {
 private suspend fun loadDreamPhoto(file: java.io.File): androidx.compose.ui.graphics.ImageBitmap? =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         runCatching {
-            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            android.graphics.BitmapFactory.decodeFile(file.path, bounds)
-            var sample = 1
-            while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 128) sample *= 2
-            val bmp = android.graphics.BitmapFactory.decodeFile(file.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+            // The decode goes through the shared cache (round-3
+            // lightweighting): the dream crop is cut from the same
+            // display-sized decode the slideshow uses.
+            val bmp = com.rusty.museecho.gadget.ImageCache.cached(file, 256, 256)
                 ?: return@runCatching null
             val side = minOf(bmp.width, bmp.height)
             android.graphics.Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side).asImageBitmap()

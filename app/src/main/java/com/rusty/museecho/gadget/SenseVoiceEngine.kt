@@ -85,6 +85,23 @@ object SenseVoiceConfig {
  */
 object SenseVoiceEngine {
     private val lock = Any()
+
+    /**
+     * Use/release exclusion for the resident recogniser (round-3
+     * lightweighting): decodes hold the read side for their whole
+     * run, [release] takes the write side, so a memory-pressure
+     * release can never free the native recogniser out from under
+     * a decode in flight (a use-after-release in native code is a
+     * crash, not an exception). The swap path inside [recognizer]
+     * already released the old recogniser before building its
+     * replacement — the two are never resident at once — and this
+     * lock extends the same guarantee across threads: a rebuild
+     * triggered by a file-stamp change also waits for any decode
+     * still using the old one, because [recognizer] is only ever
+     * called with the read side held.
+     */
+    private val useLock = java.util.concurrent.locks.ReentrantReadWriteLock()
+
     private var recognizer: OfflineRecognizer? = null
 
     /** (model length, model mtime, tokens length, threads) of the files [recognizer] was built from. */
@@ -112,6 +129,15 @@ object SenseVoiceEngine {
             release()
             return ""
         }
+        useLock.readLock().lock()
+        try {
+            return transcribeLocked(context, pcm16le)
+        } finally {
+            useLock.readLock().unlock()
+        }
+    }
+
+    private fun transcribeLocked(context: Context, pcm16le: ByteArray): String {
         val seconds = pcm16le.size / 2 / VoiceRecorder.RATE
         val rec = recognizer(context, SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), seconds)) ?: return ""
         lastUsedMs = System.currentTimeMillis()
@@ -161,16 +187,28 @@ object SenseVoiceEngine {
         if (!SenseVoiceModel.present(context)) return
         if (memoryLow(context)) return
         val threads = SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), SenseVoiceConfig.LONG_NOTE_SECONDS)
-        if (recognizer(context, threads) != null) lastUsedMs = System.currentTimeMillis()
+        useLock.readLock().lock()
+        try {
+            if (recognizer(context, threads) != null) lastUsedMs = System.currentTimeMillis()
+        } finally {
+            useLock.readLock().unlock()
+        }
     }
 
     /** Release the resident recogniser (memory pressure / long idle / tight memory). */
     fun release() {
-        synchronized(lock) {
-            runCatching { recognizer?.release() }
-            recognizer = null
-            stamp = null
-            lastUsedMs = 0L
+        // The write side waits for any decode still using the
+        // recogniser (see useLock), then frees it.
+        useLock.writeLock().lock()
+        try {
+            synchronized(lock) {
+                runCatching { recognizer?.release() }
+                recognizer = null
+                stamp = null
+                lastUsedMs = 0L
+            }
+        } finally {
+            useLock.writeLock().unlock()
         }
     }
 
@@ -216,6 +254,11 @@ object SenseVoiceEngine {
             val s = stamp
             s != null && s[0] == now[0] && s[1] == now[1] && s[2] == now[2]
         }?.let { return it }
+        // Swap (round-3 audit): the old recogniser is released
+        // BEFORE its replacement is built, so the two are never
+        // resident at once — a rebuild pays one model's memory,
+        // never two. Callers hold useLock's read side, so no decode
+        // can be using the old one here either.
         runCatching { recognizer?.release() }
         recognizer = null
         stamp = null

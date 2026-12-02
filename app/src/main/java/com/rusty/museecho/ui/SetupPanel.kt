@@ -680,6 +680,12 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                         transcribeOn = it
                         prefs.transcribeOnDevice = it
                     }
+                    var reduceAnim by remember { mutableStateOf(prefs.reduceAnimations) }
+                    ToggleRow("画面の切り替えアニメーションを減らす", "オンにすると画面の切り替えがアニメーションなしになります。動きが重いときにどうぞ。この端末だけの設定です", reduceAnim) {
+                        reduceAnim = it
+                        prefs.reduceAnimations = it
+                        GadgetState.setReduceAnimations(it)
+                    }
                     var svProgress by remember { mutableStateOf<Int?>(null) }
                     var svDetail by remember { mutableStateOf<String?>(null) }
                     var svMessage by remember { mutableStateOf<String?>(null) }

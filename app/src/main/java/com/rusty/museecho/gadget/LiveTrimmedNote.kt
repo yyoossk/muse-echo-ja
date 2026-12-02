@@ -64,6 +64,51 @@ class LiveTrimmedNote(
     /** Frames stored so far (note plus the pre-speech pad). */
     val frameCount: Int get() = rms.size + pendingRms.size
 
+    /**
+     * How many leading stored frames are FINAL (round-3
+     * lightweighting, the recording/recognition overlap): frames
+     * that no later frame can change. Everything stored except the
+     * current trailing quiet run qualifies — appends only ever add
+     * to the tail, [finish]'s truncation only ever cuts the tail
+     * run, and a run stops being "current" the moment a speech
+     * frame lands after it, frozen as it stands. The pre-speech pad
+     * is final too once speech has started (it sits ahead of the
+     * first speech frame, behind nothing mutable). Zero before any
+     * speech: nothing is stored yet but the held pad, and the pad
+     * is still being rolled.
+     */
+    fun sealedFrameCount(): Int {
+        if (!seenSpeech) return 0
+        return (rms.size - silenceRun).coerceAtLeast(0)
+    }
+
+    /** The RMS of the first [frames] stored frames (the sealed head's energy map). */
+    fun sealedRms(frames: Int): DoubleArray =
+        rms.subList(0, frames.coerceIn(0, rms.size)).toDoubleArray()
+
+    /**
+     * Remove and return the first [frames] stored frames — (PCM,
+     * their RMS) — which the caller must have established are
+     * sealed (see [sealedFrameCount]). The note continues from
+     * what remains, with its run bookkeeping untouched: the drained
+     * frames all sit ahead of the current tail run, whose frames
+     * are never part of a drain.
+     */
+    fun drainSealed(frames: Int): Pair<ByteArray, DoubleArray> {
+        val n = frames.coerceIn(0, rms.size)
+        if (n == 0) return ByteArray(0) to DoubleArray(0)
+        var bytes = 0
+        for (i in 0 until n) bytes += frameLens[i]
+        val headPcm = pcm.head(bytes)
+        val headRms = sealedRms(n)
+        pcm.dropFront(bytes)
+        repeat(n) {
+            rms.removeAt(0)
+            frameLens.removeAt(0)
+        }
+        return headPcm to headRms
+    }
+
     fun writeFrame(frame: ByteArray, length: Int, frameRmsValue: Double) {
         val speech = frameRmsValue >= speechRmsMin
         if (!seenSpeech) {
