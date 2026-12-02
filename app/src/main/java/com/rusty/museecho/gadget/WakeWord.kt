@@ -54,6 +54,40 @@ class WakeWord(
     private var model: Model? = null
 
     /**
+     * The last ~1 s of audio the listener heard, kept apart from the
+     * gate's pre-roll (which is consumed by the recognizer itself):
+     * the pre-roll handoff for a wake-started note (round-4
+     * lightweighting — see GadgetService's pre-roll note). Written
+     * only by the listener thread, read from the service thread, so
+     * both sides hold [recentLock]; the ring itself is created by
+     * [listen] with the chunk size it reads.
+     */
+    private val recentLock = Object()
+
+    @Volatile
+    private var recentRing: ChunkRing? = null
+
+    /**
+     * The last ~1 s of heard audio (16 kHz mono PCM16), oldest first,
+     * or empty when the listener hasn't run. Mostly the wake phrase
+     * itself plus whatever was said right around it — the caller
+     * decides what it may be used for (never the transcribed text:
+     * the phrase must not end up in the note's words).
+     */
+    fun recentAudio(): ByteArray {
+        val ring = recentRing ?: return ByteArray(0)
+        val parts = synchronized(recentLock) { ring.snapshot() }
+        if (parts.isEmpty()) return ByteArray(0)
+        val out = ByteArray(parts.sumOf { it.size })
+        var pos = 0
+        for (p in parts) {
+            System.arraycopy(p, 0, out, pos, p.size)
+            pos += p.size
+        }
+        return out
+    }
+
+    /**
      * The room's background level (RMS), learned from the quiet stretches the
      * listener hears; hands-free notes measure speech against it.
      */
@@ -154,6 +188,10 @@ class WakeWord(
         // heard, all day — the ring allocates once, here, and the
         // steady-state listen loop allocates nothing per buffer.
         val preRoll = ChunkRing(WakeMemory.preRollChunks(lowMemory), chunk.size)
+        // The handoff ring (see recentAudio): the last ~1 s heard,
+        // whatever the gate did with it.
+        val recent = ChunkRing(RECENT_CHUNKS, chunk.size)
+        recentRing = recent
         var feedUntil = 0L
         try {
             while (running) {
@@ -229,12 +267,13 @@ class WakeWord(
                     }
                 }
                 val level = rms(chunk, n)
+                synchronized(recentLock) { recent.push(chunk, n) }
                 onLevel(level)
                 if (level > maxOf(LOUD_RMS, noiseFloor * 12)) onLoud()
                 // Track the floor: fall fast toward quiet, rise slowly with steady noise (a fan, a TV).
                 noiseFloor = if (level < noiseFloor) noiseFloor * 0.7 + level * 0.3 else noiseFloor * 0.995 + level * 0.005
                 noiseFloor = noiseFloor.coerceIn(5.0, 2_000.0)
-                if (level >= maxOf(sensitivity.gateRms, noiseFloor * sensitivity.overFloor)) {
+                if (WakeGate.isLoud(level, sensitivity.gateRms, noiseFloor, sensitivity.overFloor)) {
                     if (now >= feedUntil) {
                         // Waking from quiet: replay the pre-roll first.
                         // acceptWaveForm consumes each buffer before
@@ -456,6 +495,9 @@ class WakeWord(
         const val HOLD_MS = 2_500L
         const val DEFAULT_FLOOR = 60.0
         const val PRE_ROLL_CHUNKS = 8
+
+        /** 100 ms chunks in the handoff ring: ~1 s of heard audio (see recentAudio). */
+        const val RECENT_CHUNKS = 10
 
         /** Common Japanese words for the grammar, so speech that isn't the phrase doesn't get forced into it. */
         val DISTRACTORS = listOf("はい", "いいえ", "うん", "あの", "えっと", "今日", "明日", "昨日", "天気", "音楽", "テレビ",

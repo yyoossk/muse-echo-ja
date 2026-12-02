@@ -87,6 +87,14 @@ class LiveTrimmedNote(
         rms.subList(0, frames.coerceIn(0, rms.size)).toDoubleArray()
 
     /**
+     * Quiet frames currently at the stored tail (the run the speaker
+     * is pausing in, capped at [keptSilenceFrames] once the run has
+     * been compressed). The stream-batch policy reads this as the
+     * pause-boundary signal: a run this long means a phrase ended.
+     */
+    fun trailingSilenceFrames(): Int = if (seenSpeech) silenceRun else 0
+
+    /**
      * Remove and return the first [frames] stored frames — (PCM,
      * their RMS) — which the caller must have established are
      * sealed (see [sealedFrameCount]). The note continues from

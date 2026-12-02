@@ -4,12 +4,17 @@ import android.app.ActivityManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
+import android.os.PowerManager
+import android.os.Process
+import android.os.SharedMemory
 import java.io.File
 
 /**
@@ -23,16 +28,23 @@ import java.io.File
  * recogniser is gone, the note falls back to audio as always.
  *
  * Protocol: [SttProtocol]. Transcription requests arrive with the
- * path of a cache file holding the (already silence-trimmed) PCM —
- * audio is far too big for a Binder transaction — and are worked
- * strictly one at a time on this service's single decode thread:
- * there is one recogniser, and a second would double the model.
+ * note's (already silence-trimmed) PCM out of band — a shared-memory
+ * region on API 27+, else a cache file, because the audio is far
+ * too big for a Binder transaction — and are worked strictly one at
+ * a time on this service's single decode thread: there is one
+ * recogniser, and a second would double the model.
  *
  * The idle release lives here too (a per-minute ticker asking
  * [SenseVoiceEngine] whether the resident recogniser has sat unused
  * past [SenseVoiceMemory]'s bound for the current memory situation),
  * because the state it watches — the recogniser and its last use —
- * lives in this process.
+ * lives in this process. The same ticker runs the process's memory
+ * self-watch (round 4): over [SttMemoryWatch]'s high watermark the
+ * recogniser is released, and a process still over the critical
+ * mark after that exits so the next note rebinds to a fresh one.
+ * Thermal state is watched here too: the engine reads it when it
+ * builds a recogniser (thread cap), and a CRITICAL status releases
+ * the resident recogniser so the device can cool.
  */
 class SttService : Service() {
     private val thread = HandlerThread("stt-decode").apply { start() }
@@ -41,42 +53,43 @@ class SttService : Service() {
     /** In-flight streamed transcriptions (see [SttProtocol.MSG_STREAM_PART]). */
     private val streams = SttStreams()
 
+    /** The memory self-watch already released the recogniser once (see [SttMemoryWatch]). */
+    @Volatile
+    private var releasedForMemory = false
+
     private val handler = object : Handler(thread.looper) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
                 SttProtocol.MSG_TRANSCRIBE -> {
                     val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
-                    val path = msg.data.getString(SttProtocol.KEY_PATH)
                     val replyTo = msg.replyTo
                     var text = ""
-                    if (path != null && !cancelled.isCancelled(id)) {
-                        text = decodeFile(path)
-                    } else if (path != null) {
-                        runCatching { File(path).delete() }
+                    if (!cancelled.isCancelled(id)) {
+                        payloadBytes(msg.data)?.let { text = decodeBytes(id, it) }
+                    } else {
+                        discardPayload(msg.data)
                     }
                     replyResult(replyTo, id, text)
                 }
                 SttProtocol.MSG_STREAM_PART -> {
                     val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
-                    val path = msg.data.getString(SttProtocol.KEY_PATH)
-                    if (id >= 0 && path != null) {
+                    if (id >= 0) {
                         if (streams.isOpen(id) || (!cancelled.isCancelled(id) && streams.begin(id))) {
-                            streams.addPart(id, decodeFile(path))
+                            payloadBytes(msg.data)?.let { streams.addPart(id, decodeBytes(id, it)) }
                         } else {
-                            runCatching { File(path).delete() }
+                            discardPayload(msg.data)
                         }
                     }
                 }
                 SttProtocol.MSG_STREAM_FINISH -> {
                     val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
-                    val path = msg.data.getString(SttProtocol.KEY_PATH)
                     val replyTo = msg.replyTo
                     var text: String? = null
                     if (id >= 0 && !cancelled.isCancelled(id)) {
-                        val tail = if (path != null) decodeFile(path) else ""
+                        val tail = payloadBytes(msg.data)?.let { decodeBytes(id, it) } ?: ""
                         text = streams.finish(id, tail)
-                    } else if (path != null) {
-                        runCatching { File(path).delete() }
+                    } else {
+                        discardPayload(msg.data)
                     }
                     // A stream that never opened (or was cancelled)
                     // finishes as a failed transcription: "" — the
@@ -94,15 +107,52 @@ class SttService : Service() {
             }
         }
 
-        /** Decode the PCM in the cache file at [path], deleting it afterwards (the client's copy-out covers losses). */
-        private fun decodeFile(path: String): String {
+        /**
+         * The request's audio: the shared-memory region when one was
+         * sent (mapped read-only, copied out, closed), else the
+         * cache file's bytes (the file is deleted either way — the
+         * client's own cleanup covers paths where it never got here).
+         */
+        @Suppress("DEPRECATION")
+        private fun payloadBytes(data: Bundle): ByteArray? {
+            val shm = runCatching { data.getParcelable<SharedMemory>(SttProtocol.KEY_SHM) }.getOrNull()
+            if (shm != null) {
+                val bytes = runCatching {
+                    val buf = shm.mapReadOnly()
+                    try {
+                        ByteArray(buf.remaining()).also { buf.get(it) }
+                    } finally {
+                        SharedMemory.unmap(buf)
+                    }
+                }.getOrNull()
+                runCatching { shm.close() }
+                return bytes
+            }
+            val path = data.getString(SttProtocol.KEY_PATH) ?: return null
             val file = File(path)
-            val text = runCatching {
-                SenseVoiceEngine.transcribe(applicationContext, file.readBytes())
-            }.getOrDefault("")
+            val bytes = runCatching { file.readBytes() }.getOrNull()
             runCatching { file.delete() }
-            return text
+            return bytes
         }
+
+        /** Drop a request's audio without reading it (a cancelled request nobody will decode). */
+        @Suppress("DEPRECATION")
+        private fun discardPayload(data: Bundle) {
+            runCatching { data.getParcelable<SharedMemory>(SttProtocol.KEY_SHM) }?.getOrNull()
+                ?.let { runCatching { it.close() } }
+            data.getString(SttProtocol.KEY_PATH)?.let { runCatching { File(it).delete() } }
+        }
+
+        /**
+         * Decode [pcm] on the engine. Cancellation is consulted
+         * between the decode's chunks (round 4): a request the user
+         * talked over stops starting new chunks instead of running
+         * to the end for a result that will be thrown away.
+         */
+        private fun decodeBytes(id: Int, pcm: ByteArray): String =
+            runCatching {
+                SenseVoiceEngine.transcribe(applicationContext, pcm) { cancelled.isCancelled(id) }
+            }.getOrDefault("")
 
         private fun replyResult(replyTo: Messenger?, id: Int, text: String) {
             if (replyTo == null || id < 0) return
@@ -117,7 +167,7 @@ class SttService : Service() {
 
     private val messenger = Messenger(handler)
 
-    /** Per-minute: release the recogniser after its idle bound (see the class doc). */
+    /** Per-minute: idle release + the memory self-watch (see the class doc). */
     private val idleTicker = object : Runnable {
         override fun run() {
             val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -127,13 +177,70 @@ class SttService : Service() {
                 info.availMem
             } ?: Long.MAX_VALUE
             SenseVoiceEngine.releaseIfIdle(System.currentTimeMillis(), avail)
+            watchOwnMemory()
             handler.postDelayed(this, IDLE_TICK_MS)
+        }
+    }
+
+    /**
+     * The process's own footprint check (round 4): over the high
+     * watermark the recogniser is released; still over the critical
+     * mark at the next check after that, the process exits and the
+     * next note rebinds to a fresh one (pending notes fail over to
+     * audio, exactly as if the OS had reclaimed the process).
+     */
+    private fun watchOwnMemory() {
+        val pssBytes = Debug.getPss() * 1024L
+        when (SttMemoryWatch.decide(pssBytes, releasedForMemory)) {
+            SttMemoryWatch.Action.RELEASE -> {
+                SenseVoiceEngine.release()
+                releasedForMemory = true
+            }
+            SttMemoryWatch.Action.RESTART -> Process.killProcess(Process.myPid())
+            SttMemoryWatch.Action.NONE -> {
+                if (pssBytes < SttMemoryWatch.HIGH_PSS_BYTES) releasedForMemory = false
+            }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        sweepStaleStagingFiles()
+        watchThermal()
         handler.postDelayed(idleTicker, IDLE_TICK_MS)
+    }
+
+    /**
+     * Crash leftovers (round 4): staging files neither side cleaned
+     * up because a process died mid-note. Only files older than
+     * [SttFileSweep.STALE_MS] go — a live note's file is seconds old.
+     */
+    private fun sweepStaleStagingFiles() {
+        val now = System.currentTimeMillis()
+        runCatching {
+            cacheDir.listFiles()?.forEach { f ->
+                if (SttFileSweep.isStagingName(f.name) && SttFileSweep.isStale(f.lastModified(), now)) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    /**
+     * Thermal state (round 4): the engine caps its decode threads by
+     * it at build time, and a CRITICAL reading releases the resident
+     * recogniser outright so the device can cool down.
+     */
+    private fun watchThermal() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        SenseVoiceEngine.thermalStatus = pm.currentThermalStatus
+        runCatching {
+            pm.addThermalStatusListener({ r -> handler.post(r) }, PowerManager.OnThermalStatusChangedListener { status ->
+                SenseVoiceEngine.thermalStatus = status
+                if (ThermalPolicy.shouldRelease(status)) SenseVoiceEngine.release()
+            })
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder

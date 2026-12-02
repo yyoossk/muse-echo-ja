@@ -15,14 +15,23 @@ class BootReceiver : BroadcastReceiver() {
         val keepAlive = intent.action == ACTION_KEEPALIVE
         if (keepAlive && GadgetService.instance != null) return
         if (keepAlive || intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            // Why this start happened rides along (round-4
+            // lightweighting): a boot / keep-alive start defers the
+            // heavy init a user-initiated start does eagerly.
+            val entry = if (keepAlive) {
+                com.rusty.museecho.gadget.PreloadTiming.Entry.KEEPALIVE
+            } else {
+                com.rusty.museecho.gadget.PreloadTiming.Entry.BOOT
+            }
             // With the wake word on, start through the activity: Android 11 only
             // lets a service started from the foreground use the microphone.
             if (com.rusty.museecho.gadget.Prefs(context).wakeWordEnabled) {
                 context.startActivity(Intent(context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    .putExtra(MainActivity.EXTRA_BOOT, true))
+                    .putExtra(MainActivity.EXTRA_BOOT, true)
+                    .putExtra(MainActivity.EXTRA_ENTRY, entry.name))
             } else {
-                GadgetService.start(context)
+                GadgetService.start(context, entry = entry)
             }
         }
     }

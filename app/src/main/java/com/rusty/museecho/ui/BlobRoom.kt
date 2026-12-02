@@ -48,18 +48,18 @@ import androidx.compose.ui.graphics.drawscope.rotate
  */
 @Composable
 internal fun BlobRoom(blob: Offset, radius: Float, modifier: Modifier = Modifier) {
-    val items by GadgetState.room.collectAsState()
-    val quiet by GadgetState.quiet.collectAsState()
-    val weatherNow by GadgetState.weather.collectAsState()
+    val items by GadgetState.room.collectAsStateWhileVisible()
+    val quiet by GadgetState.quiet.collectAsStateWhileVisible()
+    val weatherNow by GadgetState.weather.collectAsStateWhileVisible()
     if (items.isEmpty() || blob == Offset.Unspecified) return
     val sky = remember(weatherNow) { WindowWeather.of(weatherNow?.summary) }
     val month0 = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH)
     val autumn = month0 in 8..10
     // Rain, snow, a storm or falling leaves move ~10 times a second; otherwise once a minute
     // is plenty for the sky and the lamp.
-    val friendsData by GadgetState.friends.collectAsState()
-    val garden by GadgetState.garden.collectAsState()
-    val theme by GadgetState.roomTheme.collectAsState()
+    val friendsData by GadgetState.friends.collectAsStateWhileVisible()
+    val garden by GadgetState.garden.collectAsStateWhileVisible()
+    val theme by GadgetState.roomTheme.collectAsStateWhileVisible()
     // A goldfish swims all the time; otherwise only weather and leaves need frames.
     val moving = ((sky != WindowWeather.NONE || autumn) && Decor.WINDOW.name in items) && !quiet
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -74,12 +74,12 @@ internal fun BlobRoom(blob: Offset, radius: Float, modifier: Modifier = Modifier
     val month = cal.get(java.util.Calendar.MONTH)
     val t = (now % 3_600_000L) / 1000f
     // Things a friend moved slide over (and back).
-    val shifts by GadgetState.roomShift.collectAsState()
+    val shifts by GadgetState.roomShift.collectAsStateWhileVisible()
     val moved = MOVABLE.associateWith { d ->
         androidx.compose.animation.core.animateFloatAsState(shifts[d.name] ?: 0f, androidx.compose.animation.core.tween(1400), label = d.name).value
     }
-    val postcards by GadgetState.friends.collectAsState()
-    val snowman by GadgetState.snowman.collectAsState()
+    val postcards by GadgetState.friends.collectAsStateWhileVisible()
+    val snowman by GadgetState.snowman.collectAsStateWhileVisible()
     Canvas(modifier) {
         val has = { d: Decor -> d.name in items }
         val u = radius / 110f // one "dp" of the blob's 220 dp box
@@ -434,8 +434,8 @@ private fun DrawScope.drawGarden(at: Offset, u: Float, stage: Int, dim: Float, t
 /** Tap the bookshelf for the books read so far, with the reader's one-line reviews. */
 @Composable
 internal fun BookshelfTapTarget(blob: Offset, half: Float) {
-    val data by GadgetState.friends.collectAsState()
-    val items by GadgetState.room.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
+    val items by GadgetState.room.collectAsStateWhileVisible()
     if (blob == Offset.Unspecified || half <= 0f || Decor.BOOKSHELF.name !in items) return
     // A treasure hunt uses the shelf as a hiding spot.
     if (data.treasure?.let { !it.found && it.date == java.time.LocalDate.now().toString() } == true) return
@@ -454,7 +454,7 @@ internal fun BookshelfTapTarget(blob: Offset, half: Float) {
 /** What Puff brought Rusty back from a trip today: a little gift by its feet; tap to see it. */
 @Composable
 internal fun SouvenirBadge(blob: Offset, half: Float) {
-    val sv by GadgetState.souvenir.collectAsState()
+    val sv by GadgetState.souvenir.collectAsStateWhileVisible()
     val s = sv?.takeIf { it.date == java.time.LocalDate.now().toString() } ?: return
     if (blob == Offset.Unspecified || half <= 0f) return
     val u = half / 110f
@@ -467,8 +467,8 @@ internal fun SouvenirBadge(blob: Offset, half: Float) {
 /** The window: tap for the constellations Puff and its friends have named. */
 @Composable
 internal fun WindowTapTarget(blob: Offset, half: Float) {
-    val data by GadgetState.friends.collectAsState()
-    val items by GadgetState.room.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
+    val items by GadgetState.room.collectAsStateWhileVisible()
     if (blob == Offset.Unspecified || half <= 0f || Decor.WINDOW.name !in items || data.constellations.isEmpty()) return
     if (data.treasure?.let { !it.found && it.date == java.time.LocalDate.now().toString() } == true) return
     val u = half / 110f

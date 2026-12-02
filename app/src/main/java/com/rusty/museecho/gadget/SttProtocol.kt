@@ -5,10 +5,11 @@ package com.rusty.museecho.gadget
  * lightweighting): decoding runs in a separate ":stt" process
  * ([SttService]) so a decode stall or OOM there cannot weigh down —
  * or take down — the main app process. The main process sends the
- * (already silence-trimmed) PCM through a cache file, because a long
- * note is megabytes and Binder transactions are not; the file's path
- * and a request id are all that cross, and the transcript text is all
- * that comes back.
+ * (already silence-trimmed) PCM out of band, because a long note is
+ * megabytes and Binder transactions are not: as a shared-memory
+ * region on API 27+ (round 4), else as a cache file whose path
+ * crosses; a request id is all else that crosses, and the
+ * transcript text is all that comes back.
  *
  * The constants and the cancellation bookkeeping are pure and
  * unit-tested; the Messenger plumbing lives in [SenseVoice] (client)
@@ -45,6 +46,16 @@ object SttProtocol {
     const val KEY_PATH = "path"
     const val KEY_IDS = "ids"
     const val KEY_TEXT = "text"
+
+    /**
+     * The audio itself, as an android.os.SharedMemory parcelable
+     * (round-4 lightweighting): on API 27+ the note's PCM rides a
+     * shared-memory region instead of a cache file — no flash write,
+     * no file to clean up. [KEY_PATH] remains the fallback for older
+     * devices and for any failure setting the region up; a message
+     * carries one or the other, never both.
+     */
+    const val KEY_SHM = "shm"
 
     /** Cache-file name prefix for the PCM handed to the :stt process. */
     const val FILE_PREFIX = "stt-note-"

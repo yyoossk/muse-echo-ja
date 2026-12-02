@@ -61,7 +61,7 @@ internal fun Modifier.pressable(enabled: Boolean = true, onClick: () -> Unit): M
 /** The popup when the volume or brightness changes: a big icon and a level bar, gone after a moment. */
 @Composable
 internal fun LevelOverlay(modifier: Modifier = Modifier) {
-    val popup by GadgetState.levelPopup.collectAsState()
+    val popup by GadgetState.levelPopup.collectAsStateWhileVisible()
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(popup?.atMs) {
         if (popup == null) return@LaunchedEffect
@@ -115,9 +115,9 @@ internal fun ChunkySlider(value: Float, onChange: (Float) -> Unit, modifier: Mod
  */
 @Composable
 internal fun Spotlight() {
-    val talk by GadgetState.talk.collectAsState()
-    val speaking by GadgetState.speaking.collectAsState()
-    val page by GadgetState.idlePage.collectAsState()
+    val talk by GadgetState.talk.collectAsStateWhileVisible()
+    val speaking by GadgetState.speaking.collectAsStateWhileVisible()
+    val page by GadgetState.idlePage.collectAsStateWhileVisible()
     val on = talk == Talk.LISTENING || talk == Talk.SENDING || talk == Talk.WAITING || speaking
     val a by animateFloatAsState(if (on) 1f else 0f, tween(if (on) 500 else 900), label = "spotlight")
     if (a <= 0.01f) return
@@ -179,8 +179,8 @@ internal fun TroubleCard(kind: Trouble, name: String) {
 /** When nothing's happening for a minute, the corners darken very slightly and breathe. */
 @Composable
 internal fun Vignette() {
-    val asleep by GadgetState.asleep.collectAsState()
-    val talk by GadgetState.talk.collectAsState()
+    val asleep by GadgetState.asleep.collectAsStateWhileVisible()
+    val talk by GadgetState.talk.collectAsStateWhileVisible()
     var idle by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {

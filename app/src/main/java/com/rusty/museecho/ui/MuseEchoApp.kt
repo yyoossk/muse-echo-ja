@@ -27,6 +27,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -263,7 +265,7 @@ interface UiActions {
 /** Whether guest mode is on right now (turns itself off on time, even with nothing else changing). */
 @Composable
 internal fun rememberGuest(): Boolean {
-    val until by GadgetState.guestUntil.collectAsState()
+    val until by GadgetState.guestUntil.collectAsStateWhileVisible()
     var on by remember(until) { mutableStateOf(until > System.currentTimeMillis()) }
     LaunchedEffect(until) {
         val left = until - System.currentTimeMillis()
@@ -278,8 +280,8 @@ internal fun rememberGuest(): Boolean {
 @Composable
 fun MuseEchoApp(actions: UiActions) {
     // The chosen colour theme, applied before anything draws.
-    val themeName by GadgetState.theme.collectAsState()
-    val desktopColors by GadgetState.desktopColors.collectAsState()
+    val themeName by GadgetState.theme.collectAsStateWhileVisible()
+    val desktopColors by GadgetState.desktopColors.collectAsStateWhileVisible()
     // Read here, in composition (a read only inside SideEffect wouldn't recompose on a change).
     val colors = remember(themeName, desktopColors) {
         val t = AppTheme.of(themeName)
@@ -287,10 +289,10 @@ fun MuseEchoApp(actions: UiActions) {
     }
     androidx.compose.runtime.SideEffect { Palette.theme = colors }
     MaterialTheme(colorScheme = darkColorScheme(primary = Palette.violet, background = Palette.night, surface = Palette.card)) {
-        val screen by GadgetState.screen.collectAsState()
+        val screen by GadgetState.screen.collectAsStateWhileVisible()
         // The accents lean toward the weather (bluer in rain, golden in sun, cool white in snow).
-        val weatherNowRoot by GadgetState.weather.collectAsState()
-        val looksRoot by GadgetState.looks.collectAsState()
+        val weatherNowRoot by GadgetState.weather.collectAsStateWhileVisible()
+        val looksRoot by GadgetState.looks.collectAsStateWhileVisible()
         LaunchedEffect(weatherNowRoot?.summary, looksRoot.weatherAccents) {
             Palette.weatherTint = if (!looksRoot.weatherAccents) null else weatherNowRoot?.summary?.lowercase()?.let { w ->
                 when {
@@ -312,7 +314,7 @@ fun MuseEchoApp(actions: UiActions) {
         // The reduce-animations setting (round-3 lightweighting):
         // read at the root because the screen switcher below is the
         // root's own transition.
-        val reduceAnimations by GadgetState.reduceAnimations.collectAsState()
+        val reduceAnimations by GadgetState.reduceAnimations.collectAsStateWhileVisible()
 
         var showQuick by remember { mutableStateOf(false) }
         val density = androidx.compose.ui.platform.LocalDensity.current
@@ -338,7 +340,7 @@ fun MuseEchoApp(actions: UiActions) {
                 }
             },
         ) {
-            val bgName by GadgetState.background.collectAsState()
+            val bgName by GadgetState.background.collectAsStateWhileVisible()
             // Parallax: the background drifts slower than the pages when you swipe, the ambience a little faster.
             androidx.compose.animation.Crossfade(targetState = AppBackground.of(bgName), animationSpec = tween(800), label = "bg",
                 modifier = Modifier.graphicsLayer { translationX = -PagerScroll.pos * 34.dp.toPx(); scaleX = 1.09f; scaleY = 1.09f }) { bg ->
@@ -378,7 +380,7 @@ fun MuseEchoApp(actions: UiActions) {
             UpdateChip(Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp), actions)
             Row(Modifier.align(Alignment.TopEnd).padding(6.dp).onSizeChanged { iconsWidth = it.width }) {
                 // Guest Wi-Fi: a QR code visitors can scan to join.
-                val guestWifi by GadgetState.guestWifi.collectAsState()
+                val guestWifi by GadgetState.guestWifi.collectAsStateWhileVisible()
                 if (guestWifi) {
                     val ctxQr = androidx.compose.ui.platform.LocalContext.current
                     IconButton(onClick = { showWifiQr(ctxQr) }) { Icon(Icons.Filled.Wifi, "ゲストWi-Fiコード", tint = Palette.muted) }
@@ -425,8 +427,8 @@ fun MuseEchoApp(actions: UiActions) {
             IdleFrameWatcher(actions)
             Slideshow(actions)
             RingScreen(actions)
-            val asleep by GadgetState.asleep.collectAsState()
-            val nightScene by GadgetState.nightScene.collectAsState()
+            val asleep by GadgetState.asleep.collectAsStateWhileVisible()
+            val nightScene by GadgetState.nightScene.collectAsStateWhileVisible()
             AnimatedVisibility(asleep, enter = fadeIn(tween(1200)), exit = fadeOut(tween(400))) {
                 NightScreen(NightScene.of(nightScene), actions)
             }
@@ -438,7 +440,7 @@ fun MuseEchoApp(actions: UiActions) {
             }
             AnimatedVisibility(showSetup, enter = panelIn, exit = panelOut) { SetupPanel(actions, onClose = { showSetup = false }) }
             QuickPanel(showQuick) { showQuick = false }
-            val padOpen by GadgetState.timePad.collectAsState()
+            val padOpen by GadgetState.timePad.collectAsStateWhileVisible()
             TimePad(padOpen, actions) { GadgetState.setTimePad(false) }
             VisitorPrompt(actions)
             // GitHub auto-update for this fork: checked once per launch, silent when offline.
@@ -446,17 +448,17 @@ fun MuseEchoApp(actions: UiActions) {
             // One-time offer to fetch the wake-word model (no more adb push).
             WakeModelGate(actions)
             // Warm evenings: a faint orange wash from around sunset to sunrise (touches pass through).
-            val warmth by GadgetState.warmth.collectAsState()
+            val warmth by GadgetState.warmth.collectAsStateWhileVisible()
             val warmNow by androidx.compose.animation.core.animateFloatAsState(warmth, tween(4000), label = "warm")
             if (warmNow > 0.01f) Box(Modifier.fillMaxSize().background(Color(0xFFFF8A3D).copy(alpha = 0.11f * warmNow)))
             // The night light: a soft warm glow over everything (fades in and out).
-            val nightLight by GadgetState.nightLight.collectAsState()
+            val nightLight by GadgetState.nightLight.collectAsStateWhileVisible()
             val nightGlow by androidx.compose.animation.core.animateFloatAsState(if (nightLight) 1f else 0f, tween(1200), label = "nightLight")
             if (nightGlow > 0.01f) Box(Modifier.fillMaxSize().background(Color(0xFFFF9A4D).copy(alpha = 0.22f * nightGlow)))
             // Awake in the dark at night: everything turns dim red.
-            val quietNow by GadgetState.quiet.collectAsState()
-            val darkRoom by GadgetState.roomDark.collectAsState()
-            val asleepNow by GadgetState.asleep.collectAsState()
+            val quietNow by GadgetState.quiet.collectAsStateWhileVisible()
+            val darkRoom by GadgetState.roomDark.collectAsStateWhileVisible()
+            val asleepNow by GadgetState.asleep.collectAsStateWhileVisible()
             LaunchedEffect(quietNow, darkRoom, asleepNow) { Palette.nightRed = quietNow && darkRoom == true && !asleepNow }
             Vignette()
             EdgeGlow()
@@ -465,7 +467,7 @@ fun MuseEchoApp(actions: UiActions) {
             CleaningOverlay()
             // The offline 「画面を消して」: black over everything until a
             // tap (or the voice command, which never stops listening).
-            val screenOff by GadgetState.screenOff.collectAsState()
+            val screenOff by GadgetState.screenOff.collectAsStateWhileVisible()
             if (screenOff) {
                 Box(Modifier.fillMaxSize().background(Color.Black).clickable { GadgetState.setScreenOff(false) })
             }
@@ -475,14 +477,14 @@ fun MuseEchoApp(actions: UiActions) {
 
 @Composable
 private fun IdleFace(actions: UiActions) {
-    val link by GadgetState.link.collectAsState()
-    val micOff by GadgetState.micOff.collectAsState()
-    val name by GadgetState.museName.collectAsState()
+    val link by GadgetState.link.collectAsStateWhileVisible()
+    val micOff by GadgetState.micOff.collectAsStateWhileVisible()
+    val name by GadgetState.museName.collectAsStateWhileVisible()
     val now = rememberNow()
 
-    val note by actions.notes().collectAsState()
-    val glanceLine by actions.glance().collectAsState()
-    val weather by GadgetState.weather.collectAsState()
+    val note by actions.notes().collectAsStateWhileVisible()
+    val glanceLine by actions.glance().collectAsStateWhileVisible()
+    val weather by GadgetState.weather.collectAsStateWhileVisible()
     val hasNote = (note.items.isNotEmpty() || note.title.isNotEmpty()) && !rememberGuest()
     // Where the screen was last tapped, in the blob's own coordinates, so its eyes can look there.
     var rowCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
@@ -495,7 +497,7 @@ private fun IdleFace(actions: UiActions) {
     var blobCenter by remember { mutableStateOf(Offset.Unspecified) }
     var blobHalf by remember { mutableStateOf(0f) }
     val quickShowing = quickActionsShowing(actions)
-    val chipsShowing by GadgetState.blobCards.collectAsState()
+    val chipsShowing by GadgetState.blobCards.collectAsStateWhileVisible()
     Box(Modifier.fillMaxSize()) {
     // Its room, behind it here as well as on the Blob page.
     BlobRoom(blobCenter, blobHalf, Modifier.fillMaxSize())
@@ -584,15 +586,15 @@ private fun IdleFace(actions: UiActions) {
             }
         }, contentAlignment = Alignment.Center) {
             // Out at a friend's: the blob keeps running (its routines) but can't be seen; a window onto the visit instead.
-            val away = GadgetState.trip.collectAsState().value != null
+            val away = GadgetState.trip.collectAsStateWhileVisible().value != null
             Blob(Modifier.fillMaxSize().graphicsLayer { alpha = if (away) 0f else 1f }, actions, lookAt, lookAtMs, tapAt, tapAtMs)
             if (away) TripCard(actions, Modifier.fillMaxSize())
         }
         Spacer(Modifier.width(if (hasNote) 20.dp else 36.dp))
         Column(Modifier.weight(1f)) {
-            val faceName by GadgetState.clockFace.collectAsState()
+            val faceName by GadgetState.clockFace.collectAsStateWhileVisible()
             // "Good evening, Rusty" and the date, set above the clock.
-            val looks by GadgetState.looks.collectAsState()
+            val looks by GadgetState.looks.collectAsStateWhileVisible()
             val hourNow = java.util.Calendar.getInstance().apply { time = now }.get(java.util.Calendar.HOUR_OF_DAY)
             val greeting = when (hourNow) { in 5..11 -> "おはようございます"; in 12..16 -> "こんにちは"; in 17..21 -> "こんばんは"; else -> "こんばんは" }
             val who = looks.userName.trim()
@@ -627,7 +629,7 @@ private fun IdleFace(actions: UiActions) {
             }
             Spacer(Modifier.height(10.dp))
             // The how-to line fills the space only when there are no chips there.
-            val internetUp by GadgetState.internet.collectAsState()
+            val internetUp by GadgetState.internet.collectAsStateWhileVisible()
             // Brief reconnects don't count: only after 20 seconds without Pixel.
             var linkDownLong by remember { mutableStateOf(false) }
             LaunchedEffect(link) { linkDownLong = false; if (link != Link.CONNECTED) { delay(20_000); linkDownLong = true } }
@@ -662,8 +664,8 @@ private fun IdleFace(actions: UiActions) {
 /** Active weather alerts (National Weather Service), one chip each; tap for the details. */
 @Composable
 private fun AlertBanner() {
-    val all by GadgetState.alerts.collectAsState()
-    val closed by GadgetState.dismissedAlerts.collectAsState()
+    val all by GadgetState.alerts.collectAsStateWhileVisible()
+    val closed by GadgetState.dismissedAlerts.collectAsStateWhileVisible()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // Closing a chip only hides the banner; the blob keeps worrying while the alert lasts.
     val alerts = all.filter { it.id !in closed }
@@ -708,8 +710,8 @@ private fun AlertBanner() {
 private fun IdlePages(actions: UiActions) {
     // Guest mode leaves out the agenda page.
     val guest = rememberGuest()
-    val order by GadgetState.pageOrder.collectAsState()
-    val hidden by GadgetState.pagesHidden.collectAsState()
+    val order by GadgetState.pageOrder.collectAsStateWhileVisible()
+    val hidden by GadgetState.pagesHidden.collectAsStateWhileVisible()
     // The clock first, then the other pages in the chosen order, minus hidden ones and ones that
     // aren't set up (TV, laptop). Guest mode leaves out the schedule and the laptop pages.
     val pages = buildList {
@@ -739,11 +741,11 @@ private fun IdlePages(actions: UiActions) {
         if (lastSettled >= 0 && lastSettled != pager.settledPage) GadgetState.chirp(com.rusty.museecho.gadget.BlobSound.UI_WHOOSH)
         lastSettled = pager.settledPage
     }
-    val talk by GadgetState.talk.collectAsState()
+    val talk by GadgetState.talk.collectAsStateWhileVisible()
     // A voice command asked for a page ("天気予報を開いて"): go there instead
     // of the clock, and keep the request until the conversation settles so
     // the talk-state changes below don't bounce straight back.
-    val pageReq by GadgetState.pageRequest.collectAsState()
+    val pageReq by GadgetState.pageRequest.collectAsStateWhileVisible()
     LaunchedEffect(pageReq) {
         val req = pageReq ?: return@LaunchedEffect
         val idx = pages.indexOf(req.pageId)
@@ -787,9 +789,9 @@ private fun IdlePages(actions: UiActions) {
         }
     }
     // Badges on the page dots: something down on the homelab, a new letter for Puff, an event within the hour.
-    val server by GadgetState.server.collectAsState()
-    val world by GadgetState.friends.collectAsState()
-    val day by actions.agenda().collectAsState()
+    val server by GadgetState.server.collectAsStateWhileVisible()
+    val world by GadgetState.friends.collectAsStateWhileVisible()
+    val day by actions.agenda().collectAsStateWhileVisible()
     val nowMinute = java.util.Calendar.getInstance().let { it.get(java.util.Calendar.HOUR_OF_DAY) * 60 + it.get(java.util.Calendar.MINUTE) }
     val badges = buildMap {
         if (server?.overall == "down") put(2, Palette.coral)
@@ -823,8 +825,8 @@ private fun IdlePages(actions: UiActions) {
 
 @Composable
 private fun AgendaPage(actions: UiActions) {
-    val day by actions.agenda().collectAsState()
-    val name by GadgetState.museName.collectAsState()
+    val day by actions.agenda().collectAsStateWhileVisible()
+    val name by GadgetState.museName.collectAsStateWhileVisible()
     val today = SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(Date())
     val scroll = rememberScrollState()
     // A little blob keeps you company here, reading along as you scroll through the day.
@@ -861,7 +863,7 @@ private fun AgendaPage(actions: UiActions) {
         Column(Modifier.verticalScroll(scroll)) {
             if (day.items.isNotEmpty()) TodayTimeline(day.items, if (isToday) nowMin else null)
             // Schoolwork due soon.
-            val work by GadgetState.assignments.collectAsState()
+            val work by GadgetState.assignments.collectAsStateWhileVisible()
             if (work.isNotEmpty()) {
                 Text("もうすぐ", color = Palette.amber, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 14.dp, bottom = 2.dp))
@@ -1006,7 +1008,7 @@ private const val REPLY_CLEAR_MS = 30_000L
 /** The Latitude in detail: Kuma monitors with 24-hour uptime, disk, memory, load, battery, containers and the last backup. */
 @Composable
 private fun HomelabPage(actions: UiActions) {
-    val lab by GadgetState.homelab.collectAsState()
+    val lab by GadgetState.homelab.collectAsStateWhileVisible()
     var confirmRestart by remember { mutableStateOf<String?>(null) }
     var restartNote by remember { mutableStateOf<String?>(null) }
     var restarting by remember { mutableStateOf(emptySet<String>()) }
@@ -1175,7 +1177,7 @@ private fun ServerRack(containers: List<com.rusty.museecho.integrations.HomelabC
 /** Homelab health from the echo-hub: a dot by the status chip; tap for details. */
 @Composable
 private fun ServerLight(modifier: Modifier) {
-    val status by GadgetState.server.collectAsState()
+    val status by GadgetState.server.collectAsStateWhileVisible()
     val s = status ?: return
     var open by remember { mutableStateOf(false) }
     val down = s.monitors.filter { it.status == "down" }
@@ -1215,7 +1217,7 @@ private fun ServerLight(modifier: Modifier) {
 /** "Update ready" chip; tapping it downloads the build and opens Android's install confirmation. */
 @Composable
 private fun UpdateChip(modifier: Modifier, actions: UiActions) {
-    val update by GadgetState.update.collectAsState()
+    val update by GadgetState.update.collectAsStateWhileVisible()
     val u = update ?: return
     var msg by remember(u) { mutableStateOf<String?>(null) }
     Text(msg ?: "更新 ${u.versionName} の準備ができました。タップでインストール", color = Palette.night, fontSize = 13.sp,
@@ -1248,7 +1250,7 @@ private fun NoteCard(note: com.rusty.museecho.integrations.PinnedNote, actions: 
 
 @Composable
 private fun NowPlayingChip(modifier: Modifier, actions: UiActions) {
-    val playing by GadgetState.nowPlaying.collectAsState()
+    val playing by GadgetState.nowPlaying.collectAsStateWhileVisible()
     val title = playing ?: return
     Row(
         modifier.glass(RoundedCornerShape(50)).padding(start = 12.dp, end = 4.dp),
@@ -1265,10 +1267,16 @@ private fun NowPlayingChip(modifier: Modifier, actions: UiActions) {
     }
 }
 
+/** One display row of the history panel (round-4 lightweighting: keyed lazy rows). */
+private sealed class HistoryRow(val key: String) {
+    class Day(val label: String) : HistoryRow("day-$label")
+    class Entry(val e: com.rusty.museecho.integrations.Exchange, key: String) : HistoryRow(key)
+}
+
 /** Today's (and earlier) exchanges on the Echo, newest first. */
 @Composable
 private fun HistoryPanel(actions: UiActions, onClose: () -> Unit) {
-    val items by actions.history().collectAsState()
+    val items by actions.history().collectAsStateWhileVisible()
     val day = SimpleDateFormat("M月d日（E）", Locale.JAPANESE)
     val time = SimpleDateFormat("H:mm", Locale.JAPANESE)
     Box(Modifier.fillMaxSize().background(Palette.night)) {
@@ -1280,29 +1288,58 @@ private fun HistoryPanel(actions: UiActions, onClose: () -> Unit) {
             }
             if (items.isEmpty()) Body("まだ何もありません。", Palette.muted)
             // As a chat: what you said on the right, Pixel's answers on the left, days as little pills.
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Round-4 lightweighting: a keyed LazyColumn instead of a
+            // fully-composed scrolling column — only the visible rows
+            // compose, and a new exchange redraws just its own row
+            // instead of the whole list. The row keys are stable: an
+            // exchange's key is its timestamp plus its occurrence
+            // index among exchanges sharing that timestamp, counted
+            // over the chronological list, so appending an exchange
+            // never renames an existing row.
+            val rows = remember(items) {
+                val seen = HashMap<Long, Int>()
+                val keyed = items.map { e ->
+                    val n = seen.getOrDefault(e.at, 0)
+                    seen[e.at] = n + 1
+                    e to "ex-${e.at}-$n"
+                }
+                val out = ArrayList<HistoryRow>()
                 var lastDay = ""
-                items.asReversed().forEach { e ->
+                for ((e, key) in keyed.asReversed()) {
                     val d = day.format(Date(e.at))
                     if (d != lastDay) {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                            Text(d, color = Palette.muted, fontSize = 12.sp, modifier = Modifier.glass(RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp))
-                        }
+                        out.add(HistoryRow.Day(d))
                         lastDay = d
                     }
-                    val at = time.format(Date(e.at))
-                    if (e.heard.isNotEmpty()) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-                        Text(e.heard, color = Palette.ink, fontSize = 16.sp, lineHeight = 22.sp,
-                            modifier = Modifier.widthIn(max = 520.dp).background(Palette.violet.copy(alpha = 0.55f),
-                                RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)).padding(horizontal = 14.dp, vertical = 9.dp))
-                        Text(at, color = Palette.muted, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp, top = 2.dp))
-                    }
-                    if (e.reply.isNotBlank()) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
-                        Text(com.rusty.museecho.gadget.Markdown.toAnnotated(e.reply), color = Palette.ink, fontSize = 16.sp, lineHeight = 22.sp,
-                            modifier = Modifier.widthIn(max = 620.dp).glass(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp))
-                                .padding(horizontal = 14.dp, vertical = 9.dp))
-                        Text(listOfNotNull(e.source ?: GadgetState.museName.value, if (e.heard.isEmpty()) at else null).joinToString("  ·  "),
-                            color = Palette.muted, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp, top = 2.dp))
+                    out.add(HistoryRow.Entry(e, key))
+                }
+                out
+            }
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(rows, key = { it.key }) { row ->
+                    when (row) {
+                        is HistoryRow.Day -> Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                            Text(row.label, color = Palette.muted, fontSize = 12.sp, modifier = Modifier.glass(RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp))
+                        }
+                        is HistoryRow.Entry -> {
+                            val e = row.e
+                            val at = time.format(Date(e.at))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (e.heard.isNotEmpty()) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                                    Text(e.heard, color = Palette.ink, fontSize = 16.sp, lineHeight = 22.sp,
+                                        modifier = Modifier.widthIn(max = 520.dp).background(Palette.violet.copy(alpha = 0.55f),
+                                            RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)).padding(horizontal = 14.dp, vertical = 9.dp))
+                                    Text(at, color = Palette.muted, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp, top = 2.dp))
+                                }
+                                if (e.reply.isNotBlank()) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+                                    Text(com.rusty.museecho.gadget.Markdown.toAnnotated(e.reply), color = Palette.ink, fontSize = 16.sp, lineHeight = 22.sp,
+                                        modifier = Modifier.widthIn(max = 620.dp).glass(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp))
+                                            .padding(horizontal = 14.dp, vertical = 9.dp))
+                                    Text(listOfNotNull(e.source ?: GadgetState.museName.value, if (e.heard.isEmpty()) at else null).joinToString("  ·  "),
+                                        color = Palette.muted, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp, top = 2.dp))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1381,7 +1418,7 @@ private fun TextScreen(s: Screen.Text, onDismiss: () -> Unit) {
  */
 @Composable
 private fun StatusRow(actions: UiActions, iconsWidth: Int, modifier: Modifier = Modifier) {
-    val micOff by GadgetState.micOff.collectAsState()
+    val micOff by GadgetState.micOff.collectAsStateWhileVisible()
     val density = androidx.compose.ui.platform.LocalDensity.current
     Row(
         modifier.padding(14.dp).padding(end = with(density) { iconsWidth.toDp() } + 4.dp),
@@ -1407,12 +1444,12 @@ private fun StatusRow(actions: UiActions, iconsWidth: Int, modifier: Modifier = 
 private fun RowScope.StatusTray(actions: UiActions) {
     var open by remember { mutableStateOf(false) }
     LaunchedEffect(open) { if (open) { delay(10_000); open = false } }
-    val link by GadgetState.link.collectAsState()
-    val micOff by GadgetState.micOff.collectAsState()
-    val showPill by GadgetState.serverPill.collectAsState()
-    val server by GadgetState.server.collectAsState()
-    val laptop by GadgetState.laptopStatus.collectAsState()
-    val quiet by GadgetState.quiet.collectAsState()
+    val link by GadgetState.link.collectAsStateWhileVisible()
+    val micOff by GadgetState.micOff.collectAsStateWhileVisible()
+    val showPill by GadgetState.serverPill.collectAsStateWhileVisible()
+    val server by GadgetState.server.collectAsStateWhileVisible()
+    val laptop by GadgetState.laptopStatus.collectAsStateWhileVisible()
+    val quiet by GadgetState.quiet.collectAsStateWhileVisible()
     val guest = rememberGuest()
     val linkProblem = micOff || link != Link.CONNECTED
     val serverProblem = showPill && server?.overall?.let { it != "up" } == true
@@ -1440,10 +1477,10 @@ private fun RowScope.StatusTray(actions: UiActions) {
 
 @Composable
 private fun StatusChip(modifier: Modifier) {
-    val link by GadgetState.link.collectAsState()
-    val detail by GadgetState.linkDetail.collectAsState()
-    val name by GadgetState.museName.collectAsState()
-    val micOff by GadgetState.micOff.collectAsState()
+    val link by GadgetState.link.collectAsStateWhileVisible()
+    val detail by GadgetState.linkDetail.collectAsStateWhileVisible()
+    val name by GadgetState.museName.collectAsStateWhileVisible()
+    val micOff by GadgetState.micOff.collectAsStateWhileVisible()
     val (color, label) = if (micOff) Palette.coral to "マイクオフ" else when (link) {
         Link.CONNECTED -> Palette.teal to "${if (detail.isEmpty() || detail == "Muse") name else detail} に接続"
         Link.CONNECTING -> Palette.amber to "接続中"
@@ -1471,7 +1508,7 @@ private fun StatusChip(modifier: Modifier) {
  */
 @Composable
 private fun MicWaveStrip() {
-    val levels by GadgetState.micWave.collectAsState()
+    val levels by GadgetState.micWave.collectAsStateWhileVisible()
     var fresh by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -1509,17 +1546,17 @@ private const val MIC_WAVE_FRESH_MS = 800L
 
 @Composable
 private fun Captions(modifier: Modifier, actions: UiActions) {
-    val heard by GadgetState.heard.collectAsState()
-    val reply by GadgetState.reply.collectAsState()
-    val talk by GadgetState.talk.collectAsState()
-    val images by GadgetState.replyImages.collectAsState()
-    val source by GadgetState.replySource.collectAsState()
-    val followUp by GadgetState.followUp.collectAsState()
-    val handsFree by GadgetState.handsFree.collectAsState()
-    val page by GadgetState.idlePage.collectAsState()
-    val speaking by GadgetState.speaking.collectAsState()
-    val speechNotice by GadgetState.speechNotice.collectAsState()
-    val capScale by GadgetState.captionScale.collectAsState()
+    val heard by GadgetState.heard.collectAsStateWhileVisible()
+    val reply by GadgetState.reply.collectAsStateWhileVisible()
+    val talk by GadgetState.talk.collectAsStateWhileVisible()
+    val images by GadgetState.replyImages.collectAsStateWhileVisible()
+    val source by GadgetState.replySource.collectAsStateWhileVisible()
+    val followUp by GadgetState.followUp.collectAsStateWhileVisible()
+    val handsFree by GadgetState.handsFree.collectAsStateWhileVisible()
+    val page by GadgetState.idlePage.collectAsStateWhileVisible()
+    val speaking by GadgetState.speaking.collectAsStateWhileVisible()
+    val speechNotice by GadgetState.speechNotice.collectAsStateWhileVisible()
+    val capScale by GadgetState.captionScale.collectAsStateWhileVisible()
     // A voice that works again retires the "captions only" reason line.
     LaunchedEffect(speaking) { if (speaking) GadgetState.setSpeechNotice(null) }
     // On the agenda and homelab pages the caption sits smaller, and steps aside after a few
@@ -1613,7 +1650,7 @@ private fun Captions(modifier: Modifier, actions: UiActions) {
                     Text(it, color = Palette.amber, fontSize = (13f * capScale).sp, modifier = Modifier.padding(top = 6.dp))
                 }
                 // Where the voice is inside a long reply ("読み上げ： 3 / 8 文").
-                val speechProgress by GadgetState.speechProgress.collectAsState()
+                val speechProgress by GadgetState.speechProgress.collectAsStateWhileVisible()
                 if (speaking) {
                     speechProgress?.let {
                         Text("読み上げ： $it", color = Palette.muted, fontSize = (13f * capScale).sp, modifier = Modifier.padding(top = 4.dp))
@@ -1646,7 +1683,7 @@ private const val READ_MORE_CHARS = 220
 
 @Composable
 private fun CaptionButton(label: String, onClick: () -> Unit) {
-    val capScale by GadgetState.captionScale.collectAsState()
+    val capScale by GadgetState.captionScale.collectAsStateWhileVisible()
     Text(label, color = Palette.ink, fontSize = (14f * capScale).sp,
         modifier = Modifier.pressable(onClick = onClick).background(Palette.night.copy(alpha = 0.6f), RoundedCornerShape(50))
             .padding(horizontal = 14.dp, vertical = 7.dp))
@@ -1684,7 +1721,7 @@ private fun ReaderScreen(s: Screen.Reader, actions: UiActions) {
  */
 @Composable
 private fun ScheduleButton(modifier: Modifier, actions: UiActions) {
-    val capScale by GadgetState.captionScale.collectAsState()
+    val capScale by GadgetState.captionScale.collectAsStateWhileVisible()
     Row(
         modifier.glass(RoundedCornerShape(50)).pressable(onClick = actions::speakTodaySchedule)
             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1703,8 +1740,8 @@ private fun ScheduleButton(modifier: Modifier, actions: UiActions) {
  */
 @Composable
 private fun StopSpeechButton(modifier: Modifier, actions: UiActions) {
-    val speaking by GadgetState.speaking.collectAsState()
-    val capScale by GadgetState.captionScale.collectAsState()
+    val speaking by GadgetState.speaking.collectAsStateWhileVisible()
+    val capScale by GadgetState.captionScale.collectAsStateWhileVisible()
     AnimatedVisibility(speaking, modifier, enter = fadeIn(), exit = fadeOut()) {
         Row(
             Modifier.glass(RoundedCornerShape(50)).pressable(onClick = actions::stopSpeaking)
@@ -1722,8 +1759,8 @@ private fun StopSpeechButton(modifier: Modifier, actions: UiActions) {
  * being read to the next one, without losing the rest of the reply. */
 @Composable
 private fun SkipSpeechButton(modifier: Modifier, actions: UiActions) {
-    val speaking by GadgetState.speaking.collectAsState()
-    val capScale by GadgetState.captionScale.collectAsState()
+    val speaking by GadgetState.speaking.collectAsStateWhileVisible()
+    val capScale by GadgetState.captionScale.collectAsStateWhileVisible()
     AnimatedVisibility(speaking, modifier, enter = fadeIn(), exit = fadeOut()) {
         Row(
             Modifier.glass(RoundedCornerShape(50)).pressable(onClick = actions::skipSentence)
@@ -1744,7 +1781,7 @@ private fun SkipSpeechButton(modifier: Modifier, actions: UiActions) {
  */
 @Composable
 private fun BrightnessButton(modifier: Modifier, actions: UiActions) {
-    val capScale by GadgetState.captionScale.collectAsState()
+    val capScale by GadgetState.captionScale.collectAsStateWhileVisible()
     var level by remember { mutableStateOf(actions.brightnessLevel()) }
     Row(
         modifier.glass(RoundedCornerShape(50)).pressable(onClick = { level = actions.cycleBrightness() })
@@ -1759,8 +1796,8 @@ private fun BrightnessButton(modifier: Modifier, actions: UiActions) {
 
 @Composable
 private fun TalkButton(modifier: Modifier, actions: UiActions) {
-    val talk by GadgetState.talk.collectAsState()
-    val link by GadgetState.link.collectAsState()
+    val talk by GadgetState.talk.collectAsStateWhileVisible()
+    val link by GadgetState.link.collectAsStateWhileVisible()
     val listening = talk == Talk.LISTENING
     var level by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(listening) {
@@ -1770,7 +1807,7 @@ private fun TalkButton(modifier: Modifier, actions: UiActions) {
         }
         level = 0f
     }
-    val micOff by GadgetState.micOff.collectAsState()
+    val micOff by GadgetState.micOff.collectAsStateWhileVisible()
     // Works offline too: the Echo answers the basics itself.
     val enabled = (link != Link.NOT_PAIRED && !micOff) || listening
     val thinking = talk == Talk.SENDING || talk == Talk.WAITING
@@ -1852,7 +1889,7 @@ private fun TypeSheet(onSend: (String) -> Unit, onClose: () -> Unit) {
 /** Running timers and upcoming alarms, as small chips at the top; tap one to cancel it. */
 @Composable
 private fun TimerChips(modifier: Modifier, actions: UiActions) {
-    val items by actions.timers().collectAsState()
+    val items by actions.timers().collectAsStateWhileVisible()
     val now = rememberNow()
     // Alarms only show when they're within the next 12 hours, to keep the face calm.
     val shown = items.filter { !it.isAlarm || it.dueAtMs - now.time < 12 * 3600_000L }.take(3)
@@ -1888,16 +1925,16 @@ private fun TimerChips(modifier: Modifier, actions: UiActions) {
 /** Preset requests, tap to send; hidden while a conversation is on screen. */
 @Composable
 private fun QuickActionRow(modifier: Modifier, actions: UiActions) {
-    val list by actions.quickActions().collectAsState()
-    val talk by GadgetState.talk.collectAsState()
-    val heard by GadgetState.heard.collectAsState()
-    val reply by GadgetState.reply.collectAsState()
-    val link by GadgetState.link.collectAsState()
-    val screen by GadgetState.screen.collectAsState()
+    val list by actions.quickActions().collectAsStateWhileVisible()
+    val talk by GadgetState.talk.collectAsStateWhileVisible()
+    val heard by GadgetState.heard.collectAsStateWhileVisible()
+    val reply by GadgetState.reply.collectAsStateWhileVisible()
+    val link by GadgetState.link.collectAsStateWhileVisible()
+    val screen by GadgetState.screen.collectAsStateWhileVisible()
     // Only over the plain home screen: never on top of a picture, a text card or a reply.
     val show = !(list.isEmpty() || talk != Talk.IDLE || heard.isNotEmpty() || reply.isNotEmpty() || link != Link.CONNECTED ||
         screen !is Screen.Idle)
-    val asleep by GadgetState.asleep.collectAsState()
+    val asleep by GadgetState.asleep.collectAsStateWhileVisible()
     val appear = remember { List(8) { androidx.compose.animation.core.Animatable(0f) } }
     LaunchedEffect(show && !asleep) {
         if (!(show && !asleep)) { appear.forEach { it.snapTo(0f) }; return@LaunchedEffect }
@@ -1920,12 +1957,12 @@ private fun QuickActionRow(modifier: Modifier, actions: UiActions) {
 /** Whether the quick-action row is on screen (the blob's cards sit above it then). */
 @Composable
 private fun quickActionsShowing(actions: UiActions): Boolean {
-    val list by actions.quickActions().collectAsState()
-    val talk by GadgetState.talk.collectAsState()
-    val heard by GadgetState.heard.collectAsState()
-    val reply by GadgetState.reply.collectAsState()
-    val link by GadgetState.link.collectAsState()
-    val screen by GadgetState.screen.collectAsState()
+    val list by actions.quickActions().collectAsStateWhileVisible()
+    val talk by GadgetState.talk.collectAsStateWhileVisible()
+    val heard by GadgetState.heard.collectAsStateWhileVisible()
+    val reply by GadgetState.reply.collectAsStateWhileVisible()
+    val link by GadgetState.link.collectAsStateWhileVisible()
+    val screen by GadgetState.screen.collectAsStateWhileVisible()
     return !(list.isEmpty() || talk != Talk.IDLE || heard.isNotEmpty() || reply.isNotEmpty() || link != Link.CONNECTED ||
         screen !is Screen.Idle)
 }
@@ -1937,10 +1974,10 @@ private fun quickActionsShowing(actions: UiActions): Boolean {
  */
 @Composable
 private fun BlobCards() {
-    val cards by GadgetState.blobCards.collectAsState()
-    val heard by GadgetState.heard.collectAsState()
-    val reply by GadgetState.reply.collectAsState()
-    val talk by GadgetState.talk.collectAsState()
+    val cards by GadgetState.blobCards.collectAsStateWhileVisible()
+    val heard by GadgetState.heard.collectAsStateWhileVisible()
+    val reply by GadgetState.reply.collectAsStateWhileVisible()
+    val talk by GadgetState.talk.collectAsStateWhileVisible()
     val captions = heard.isNotEmpty() || reply.isNotEmpty() || talk != Talk.IDLE
     AnimatedVisibility(
         cards.isNotEmpty() && !captions,
@@ -1966,10 +2003,10 @@ private fun BlobCards() {
 /** The laptop's battery and what it's playing, beside the status chips while it's home (not in guest mode). */
 @Composable
 private fun LaptopChip(modifier: Modifier = Modifier, actions: UiActions) {
-    val st by GadgetState.laptopStatus.collectAsState()
+    val st by GadgetState.laptopStatus.collectAsStateWhileVisible()
     val guest = rememberGuest()
     // Still polled overnight (for the wind-down nudge), but the chip stays hidden then, as before.
-    val quiet by GadgetState.quiet.collectAsState()
+    val quiet by GadgetState.quiet.collectAsStateWhileVisible()
     val s = st
     AnimatedVisibility(s != null && !guest && !quiet, modifier, enter = fadeIn(), exit = fadeOut()) {
         if (s == null) return@AnimatedVisibility
@@ -2118,7 +2155,7 @@ private fun QuickPanel(open: Boolean, onClose: () -> Unit) {
 /** Shown while touches are locked for wiping the screen, with the seconds left. */
 @Composable
 private fun CleaningOverlay() {
-    val until by GadgetState.cleaningUntil.collectAsState()
+    val until by GadgetState.cleaningUntil.collectAsStateWhileVisible()
     var left by remember { mutableStateOf(0) }
     LaunchedEffect(until) {
         while (true) {
@@ -2141,7 +2178,7 @@ private fun CleaningOverlay() {
 /** The laptop's desktop notifications as quiet chips: each fades after 20 s; tap to read it in full. */
 @Composable
 private fun LaptopNotes() {
-    val notes by GadgetState.laptopNotes.collectAsState()
+    val notes by GadgetState.laptopNotes.collectAsStateWhileVisible()
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.animateContentSize()) {
         notes.forEach { n ->
             androidx.compose.runtime.key(n.id) {
@@ -2169,7 +2206,7 @@ private fun LaptopNotes() {
 /** A chip when the internet itself is down (Wi-Fi may still be up); the Echo answers offline meanwhile. */
 @Composable
 private fun InternetBanner() {
-    val internet by GadgetState.internet.collectAsState()
+    val internet by GadgetState.internet.collectAsStateWhileVisible()
     AnimatedVisibility(internet == false, enter = fadeIn() + androidx.compose.animation.expandVertically(),
         exit = fadeOut() + androidx.compose.animation.shrinkVertically()) {
         Text("📡 インターネットなし: オフラインで回答中", color = Palette.amber, fontSize = 14.sp,
@@ -2199,7 +2236,7 @@ private fun IdleFrameWatcher(actions: UiActions) {
 /** The photo frame: a slow crossfading slideshow with the clock; any tap ends it. */
 @Composable
 private fun Slideshow(actions: UiActions) {
-    val showing by GadgetState.frameShowing.collectAsState()
+    val showing by GadgetState.frameShowing.collectAsStateWhileVisible()
     AnimatedVisibility(showing, enter = fadeIn(tween(900)), exit = fadeOut(tween(600))) { SlideshowContent(actions) }
 }
 
@@ -2212,7 +2249,7 @@ private fun SlideshowContent(actions: UiActions) {
 /** Full-screen while a timer or alarm rings; any tap silences it. */
 @Composable
 private fun RingScreen(actions: UiActions) {
-    val ringingNow by actions.ringing().collectAsState()
+    val ringingNow by actions.ringing().collectAsStateWhileVisible()
     // Keep the last labels while it fades out.
     var ringing by remember { mutableStateOf(ringingNow) }
     if (ringingNow.isNotEmpty() && ringingNow != ringing) ringing = ringingNow
@@ -2262,7 +2299,7 @@ internal fun Mono(text: String, color: Color = Palette.muted) {
 /** A new phone joined the Wi-Fi: offer guest mode for 4 hours. Goes away by itself after 10 minutes. */
 @Composable
 private fun VisitorPrompt(actions: UiActions) {
-    val who by GadgetState.visitorPrompt.collectAsState()
+    val who by GadgetState.visitorPrompt.collectAsStateWhileVisible()
     val name = who ?: return
     LaunchedEffect(name) {
         delay(10 * 60_000L)

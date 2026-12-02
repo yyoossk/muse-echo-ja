@@ -248,9 +248,14 @@ class VoiceRecorder(
                         // hand it to the transcription stream, so its
                         // decode runs while the user is still talking
                         // instead of all of it starting at the stop.
+                        // The cadence is batched (round 4): a part
+                        // goes out at ~2 s of sealed speech or at a
+                        // pause boundary, not on every read buffer.
                         if (streamSink != null) {
                             val sealed = live.sealedFrameCount()
-                            val drain = VoiceChunks.sealDrainFrames(sealed, live.sealedRms(sealed), VoiceTrim.FRAME_SAMPLES)
+                            val drain = VoiceChunks.streamDrainFrames(
+                                sealed, live.sealedRms(sealed), VoiceTrim.FRAME_SAMPLES,
+                                live.trailingSilenceFrames())
                             if (drain > 0) {
                                 val (segPcm, _) = live.drainSealed(drain)
                                 drainedBytes += segPcm.size

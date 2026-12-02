@@ -55,14 +55,14 @@ import com.rusty.museecho.gadget.Screen
  */
 @Composable
 internal fun NeighbourhoodPage(actions: UiActions) {
-    val data by GadgetState.friends.collectAsState()
-    val visit by GadgetState.friend.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
+    val visit by GadgetState.friend.collectAsStateWhileVisible()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val weatherNow by GadgetState.weather.collectAsState()
+    val weatherNow by GadgetState.weather.collectAsStateWhileVisible()
     val sky = remember(weatherNow) { StreetWeather.of(weatherNow?.summary) }
     val month = java.time.LocalDate.now().monthValue
     // Rain, snow, falling leaves or blossom move ~10 times a second; otherwise twice a minute is plenty.
-    val preview by GadgetState.festivalPreview.collectAsState()
+    val preview by GadgetState.festivalPreview.collectAsStateWhileVisible()
     val hourNow = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
     val fest = preview?.takeIf { it.second > now }?.let { p -> FriendsBrain.Festival.entries.firstOrNull { it.name == p.first } }
         ?: FriendsBrain.festival(java.time.LocalDate.now(), hourNow)
@@ -82,9 +82,9 @@ internal fun NeighbourhoodPage(actions: UiActions) {
     val hour = java.util.Calendar.getInstance().apply { timeInMillis = now }.get(java.util.Calendar.HOUR_OF_DAY)
     val visiting = visit?.friendIds.orEmpty().toSet()
     val unread = data.letters.filter { !it.read && !it.fromBlob }
-    val garden by GadgetState.garden.collectAsState()
-    val blobName by GadgetState.blobName.collectAsState()
-    val weather by GadgetState.weather.collectAsState()
+    val garden by GadgetState.garden.collectAsStateWhileVisible()
+    val blobName by GadgetState.blobName.collectAsStateWhileVisible()
+    val weather by GadgetState.weather.collectAsStateWhileVisible()
     val today = java.time.LocalDate.now()
     // The street dresses up for the season.
     val decor = when {
@@ -143,7 +143,7 @@ internal fun NeighbourhoodPage(actions: UiActions) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.Bottom) {
                 // The blob's own house, with its mailbox: tap to read the newest unread letter.
-                val trip by GadgetState.trip.collectAsState()
+                val trip by GadgetState.trip.collectAsStateWhileVisible()
                 val tripTo = trip?.let { t -> data.friends.firstOrNull { it.id == t.friendId }?.shownName }
                 House(blobName.ifBlank { "ブロブ" }, Palette.violet.toArgb().toLong() and 0xFFFFFFFFL, 1.15f, if (tripTo != null) Where.OUT else Where.HOME,
                     if (tripTo != null) "${tripTo}の家" else if (unread.isNotEmpty()) "📬 新しい手紙 ${unread.size}通" else "家にいる",

@@ -168,11 +168,11 @@ internal enum class Glow(val color: Color) { HEADS_UP(Color(0xFFFFC266)), URGENT
 /** A soft coloured light creeping in from the screen edges, breathing slowly, instead of loud banners. */
 @Composable
 internal fun EdgeGlow() {
-    val alerts by GadgetState.alerts.collectAsState()
-    val closed by GadgetState.dismissedAlerts.collectAsState()
-    val internet by GadgetState.internet.collectAsState()
-    val server by GadgetState.server.collectAsState()
-    val asleep by GadgetState.asleep.collectAsState()
+    val alerts by GadgetState.alerts.collectAsStateWhileVisible()
+    val closed by GadgetState.dismissedAlerts.collectAsStateWhileVisible()
+    val internet by GadgetState.internet.collectAsStateWhileVisible()
+    val server by GadgetState.server.collectAsStateWhileVisible()
+    val asleep by GadgetState.asleep.collectAsStateWhileVisible()
     // Good news for a few seconds: the server's back.
     var good by remember { mutableStateOf(false) }
     var wasDown by remember { mutableStateOf(false) }

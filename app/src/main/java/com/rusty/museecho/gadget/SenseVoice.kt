@@ -5,12 +5,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.SharedMemory
+import android.system.OsConstants
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -44,7 +47,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * [transcribe] blocks its calling (background) thread while the
  * :stt process decodes; [cancelCurrent] unblocks it early when the
  * user starts a new turn over the decode — the native decode itself
- * can't be interrupted, but its result is discarded.
+ * can't be interrupted mid-chunk, but (round 4) the :stt side now
+ * checks the cancellation between chunks and stops starting new
+ * ones, and the result is discarded either way.
  */
 object SenseVoice {
     /** How long [transcribe] waits for the :stt process to come up. */
@@ -132,8 +137,9 @@ object SenseVoice {
      * recorder's per-buffer energy map of this very note, when it has
      * one: the silence trim below reuses it instead of re-scanning
      * the audio. The trim runs here, in the main process, so only
-     * the speech crosses to :stt (through a cache file — the audio
-     * is far too big for a Binder transaction).
+     * the speech crosses to :stt (out of band — shared memory, or a
+     * cache file on older devices; the audio is far too big for a
+     * Binder transaction).
      */
     fun transcribe(context: Context, pcm16le: ByteArray, frameRms: DoubleArray? = null, ambientRms: Double = 0.0): String {
         val ctx = context.applicationContext
@@ -159,18 +165,65 @@ object SenseVoice {
                 else NoiseCalibrator.ambientOf(frameRms ?: VoiceTrim.frameRms(pcm16le))
             val trimmed = VoiceTrim.trim(pcm16le, VoiceTrim.FRAME_SAMPLES, frameRms, NoiseCalibrator.speechFloor(ambient))
             val id = nextId.incrementAndGet()
-            val target = File(ctx.cacheDir, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX)
+            val staged = stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, trimmed)
+                ?: return ""
             return try {
-                target.outputStream().use { it.write(trimmed) }
-                requestTranscript(ctx, id, target)
+                requestTranscript(ctx, id, staged)
             } finally {
-                // The :stt side deletes the file after decoding; this
-                // delete covers every path where it never got there.
-                target.delete()
+                staged.close()
             }
         } finally {
             HeavyWorkGate.endTranscription()
         }
+    }
+
+    /**
+     * One request's audio staged for the trip to :stt (round 4):
+     * a shared-memory region when the device supports it, else a
+     * cache file. [fill] puts whichever it is into the message;
+     * [close] releases the client side once the message has been
+     * sent (the service holds its own reference from the parcel).
+     * For a file, close() deletes it — the :stt side deletes its own
+     * copy after decoding too, so every path is covered exactly as
+     * before; a staged file whose message was never sent is removed
+     * here instead of being left for the startup sweep.
+     */
+    private class Staged(val shm: SharedMemory?, val file: File?) {
+        fun fill(bundle: Bundle) {
+            val s = shm
+            val f = file
+            if (s != null) bundle.putParcelable(SttProtocol.KEY_SHM, s)
+            else if (f != null) bundle.putString(SttProtocol.KEY_PATH, f.absolutePath)
+        }
+
+        fun close() {
+            val s = shm
+            if (s != null) runCatching { s.close() }
+            else file?.delete()
+        }
+    }
+
+    /** Stage [bytes] under the cache name [fileName]; null when even the file staging failed. */
+    private fun stageAudio(ctx: Context, fileName: String, bytes: ByteArray): Staged? {
+        if (SttTransport.useSharedMemory(Build.VERSION.SDK_INT, bytes.size)) {
+            val shm = runCatching {
+                val s = SharedMemory.create("stt", bytes.size)
+                val buf = s.mapReadWrite()
+                try {
+                    buf.put(bytes)
+                } finally {
+                    SharedMemory.unmap(buf)
+                }
+                s.setProtect(OsConstants.PROT_READ)
+                s
+            }.getOrNull()
+            if (shm != null) return Staged(shm, null)
+        }
+        val f = File(ctx.cacheDir, fileName)
+        return runCatching {
+            f.outputStream().use { it.write(bytes) }
+            Staged(null, f)
+        }.getOrNull()
     }
 
     // -- Streamed transcription (round-3: recording/recognition overlap) --------
@@ -214,19 +267,25 @@ object SenseVoice {
 
     /** Send one sealed segment of stream [id] to the :stt process for immediate decoding. */
     internal fun streamPart(ctx: Context, id: Int, seq: Int, pcm: ByteArray): Boolean {
-        val target = File(ctx.cacheDir, SttProtocol.FILE_PREFIX + id + "-" + seq + SttProtocol.FILE_SUFFIX)
+        val staged = stageAudio(ctx, SttProtocol.FILE_PREFIX + id + "-" + seq + SttProtocol.FILE_SUFFIX, pcm)
+            ?: return false
         return try {
-            target.outputStream().use { it.write(pcm) }
             val msg = Message.obtain(null, SttProtocol.MSG_STREAM_PART)
             msg.data = Bundle().apply {
                 putInt(SttProtocol.KEY_ID, id)
-                putString(SttProtocol.KEY_PATH, target.absolutePath)
+                staged.fill(this)
             }
             val sent = send(msg)
-            if (!sent) target.delete()
+            // A shared-memory region is safe to release here (the
+            // service holds its own reference from the parcel); a
+            // staged FILE is the service's to delete after decoding,
+            // exactly as before — it goes only when the send failed
+            // and the service will never see it.
+            if (staged.shm != null) runCatching { staged.shm.close() }
+            else if (!sent) staged.file?.delete()
             sent
         } catch (e: Exception) {
-            target.delete()
+            staged.close()
             false
         }
     }
@@ -240,34 +299,29 @@ object SenseVoice {
     internal fun streamFinish(ctx: Context, id: Int, tail: ByteArray): String {
         val p = Pending()
         pending[id] = p
+        val staged = if (tail.isNotEmpty()) {
+            stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, tail) ?: run {
+                // The tail couldn't be staged: fail the whole
+                // transcription so the caller sends the full note
+                // as audio rather than a partial transcript.
+                pending.remove(id)
+                return ""
+            }
+        } else null
         val msg = Message.obtain(null, SttProtocol.MSG_STREAM_FINISH)
-        var target: File? = null
         msg.data = Bundle().apply {
             putInt(SttProtocol.KEY_ID, id)
-            if (tail.isNotEmpty()) {
-                val f = File(ctx.cacheDir, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX)
-                val written = runCatching { f.outputStream().use { it.write(tail) }; true }.getOrDefault(false)
-                if (!written) {
-                    // The tail couldn't be staged: fail the whole
-                    // transcription so the caller sends the full note
-                    // as audio rather than a partial transcript.
-                    pending.remove(id)
-                    f.delete()
-                    return ""
-                }
-                target = f
-                putString(SttProtocol.KEY_PATH, f.absolutePath)
-            }
+            staged?.fill(this)
         }
         msg.replyTo = replies
         if (!send(msg)) {
             pending.remove(id)
-            target?.delete()
+            staged?.close()
             return ""
         }
         val done = p.latch.await(TRANSCRIBE_WAIT_MS, TimeUnit.MILLISECONDS)
         pending.remove(id)
-        target?.delete()
+        staged?.close()
         return if (done) p.text.orEmpty() else ""
     }
 
@@ -332,14 +386,14 @@ object SenseVoice {
     /** Whether a transcription is currently claimed at the gate (the model download waits for it). */
     fun transcriptionInFlight(): Boolean = HeavyWorkGate.isTranscriptionActive()
 
-    private fun requestTranscript(ctx: Context, id: Int, file: File): String {
+    private fun requestTranscript(ctx: Context, id: Int, staged: Staged): String {
         if (!ensureBound(ctx)) return ""
         val p = Pending()
         pending[id] = p
         val msg = Message.obtain(null, SttProtocol.MSG_TRANSCRIBE)
         msg.data = Bundle().apply {
             putInt(SttProtocol.KEY_ID, id)
-            putString(SttProtocol.KEY_PATH, file.absolutePath)
+            staged.fill(this)
         }
         msg.replyTo = replies
         if (!send(msg)) {

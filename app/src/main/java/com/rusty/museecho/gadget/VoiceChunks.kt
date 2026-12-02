@@ -89,4 +89,42 @@ object VoiceChunks {
         val first = splitRanges(sealedSamples, sealedRms, frameSamples).firstOrNull() ?: return sealedFrames
         return (first.second / frameSamples).coerceIn(1, sealedFrames)
     }
+
+    /** Smallest stream part worth sending at all: 0.5 s of frames (round-4 cadence batching). */
+    const val MIN_PART_FRAMES = 10
+
+    /** Sealed frames to accumulate before a stream part is sent in the normal course: 2 s. */
+    const val BATCH_FRAMES = 40
+
+    /** Trailing quiet frames that mark a pause boundary: 0.5 s. */
+    const val PAUSE_FRAMES = 10
+
+    /**
+     * How many of the [sealedFrames] final frames to hand over as a
+     * stream part NOW (round-4 lightweighting, streaming cadence).
+     * Round 3 drained the sealed head the moment it reached
+     * [MIN_SEAL_FRAMES] and then again on nearly every read buffer
+     * after that — each drain a file write, an IPC and a decode
+     * start for a few frames of audio. Now a part is sent only when
+     * [BATCH_FRAMES] have accumulated, or at a pause boundary (the
+     * speaker paused: [trailingSilenceFrames] of quiet at the tail)
+     * with at least [MIN_PART_FRAMES] to send, so parts are ~2 s of
+     * speech or one phrase, never crumbs. The amount itself follows
+     * the same seam rule as [sealDrainFrames]: the whole head when
+     * it fits one chunk, else the first [splitRanges] cut.
+     */
+    fun streamDrainFrames(
+        sealedFrames: Int,
+        sealedRms: DoubleArray,
+        frameSamples: Int,
+        trailingSilenceFrames: Int,
+    ): Int {
+        if (sealedFrames < MIN_PART_FRAMES || frameSamples <= 0) return 0
+        val pauseBoundary = trailingSilenceFrames >= PAUSE_FRAMES
+        if (sealedFrames < BATCH_FRAMES && !pauseBoundary) return 0
+        val sealedSamples = sealedFrames * frameSamples
+        if (sealedSamples <= MAX_CHUNK_SAMPLES) return sealedFrames
+        val first = splitRanges(sealedSamples, sealedRms, frameSamples).firstOrNull() ?: return sealedFrames
+        return (first.second / frameSamples).coerceIn(1, sealedFrames)
+    }
 }

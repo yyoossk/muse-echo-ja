@@ -86,11 +86,11 @@ private val SECTION_INDEX: List<Pair<String, String>> = listOf(
 fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
-    val link by GadgetState.link.collectAsState()
-    val linkDetail by GadgetState.linkDetail.collectAsState()
-    val ble by GadgetState.ble.collectAsState()
-    val bleDetail by GadgetState.bleDetail.collectAsState()
-    val log by GadgetState.log.collectAsState()
+    val link by GadgetState.link.collectAsStateWhileVisible()
+    val linkDetail by GadgetState.linkDetail.collectAsStateWhileVisible()
+    val ble by GadgetState.ble.collectAsStateWhileVisible()
+    val bleDetail by GadgetState.bleDetail.collectAsStateWhileVisible()
+    val log by GadgetState.log.collectAsStateWhileVisible()
     // Re-read on each link change: pairing and token state live in files.
     val paired = remember(link, ble) { actions.isPaired() }
     var hasToken by remember(link, ble) { mutableStateOf(actions.hasToken()) }
@@ -120,7 +120,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     var nightOff by remember { mutableStateOf(prefs.nightOffMin) }
     var hubHost by remember { mutableStateOf(actions.hubHost()) }
     var updateMessage by remember { mutableStateOf<String?>(null) }
-    val pendingUpdate by GadgetState.update.collectAsState()
+    val pendingUpdate by GadgetState.update.collectAsStateWhileVisible()
     val photoCount = remember { actions.framePhotos().size }
     val savedActions = remember { actions.allDayQuickActions() }
     val qaLabels = remember { androidx.compose.runtime.mutableStateListOf(*Array(4) { savedActions.getOrNull(it)?.label.orEmpty() }) }
@@ -132,7 +132,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     // (from before Bluetooth was toggled or the stack recovered) can't
     // outlive its cause while the panel stays open.
     val bleOk = actions.blePairingSupported()
-    val museName by GadgetState.museName.collectAsState()
+    val museName by GadgetState.museName.collectAsStateWhileVisible()
     var nameField by remember { mutableStateOf(museName) }
     var laptopHost by remember { mutableStateOf(actions.laptopHost()) }
     var laptopToken by remember { mutableStateOf("") }
@@ -486,7 +486,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
 
                 Section("still", "静止") {
-                    val stillUntil by GadgetState.stillUntil.collectAsState()
+                    val stillUntil by GadgetState.stillUntil.collectAsStateWhileVisible()
                     val stillOn = stillUntil > System.currentTimeMillis()
                     Body(when {
                         !stillOn -> "${GadgetState.BlobCalled()} と友だちは、待機中に呼吸したり漂ったりそわそわします。しばらく止める:"
@@ -501,7 +501,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
 
                 Section("energy", "${GadgetState.BlobCalled()}の元気") {
                     val ctx = androidx.compose.ui.platform.LocalContext.current
-                    val energy by GadgetState.blobEnergy.collectAsState()
+                    val energy by GadgetState.blobEnergy.collectAsStateWhileVisible()
                     androidx.compose.material3.Slider(
                         value = energy,
                         onValueChange = { GadgetState.setBlobEnergy(it) },
@@ -1311,15 +1311,15 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
 
                 Section("theme", "テーマ") {
-                    val themeName by GadgetState.theme.collectAsState()
+                    val themeName by GadgetState.theme.collectAsStateWhileVisible()
                     ChoiceRow(options = AppTheme.entries.map { it.name to it.label }, selected = themeName) {
                         GadgetState.setTheme(it)
                         prefs.theme = it
                     }
                 }
                 Section("background", "背景") {
-                    val bgName by GadgetState.background.collectAsState()
-                    val themeName by GadgetState.theme.collectAsState()
+                    val bgName by GadgetState.background.collectAsStateWhileVisible()
+                    val themeName by GadgetState.theme.collectAsStateWhileVisible()
                     ChoiceRow(options = AppBackground.entries.map { it.name to it.label }, selected = bgName) {
                         GadgetState.setBackground(it)
                         prefs.background = it
@@ -1336,7 +1336,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
 
                 Section("home", "ホームと部屋") {
-                    val currentName by GadgetState.blobName.collectAsState()
+                    val currentName by GadgetState.blobName.collectAsStateWhileVisible()
                     var nameField by remember(currentName) { mutableStateOf(currentName) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(value = nameField, onValueChange = { nameField = it.take(16) }, singleLine = true,
@@ -1422,7 +1422,7 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
 
                 Section("night", "夜間画面") {
-                    val nightScene by GadgetState.nightScene.collectAsState()
+                    val nightScene by GadgetState.nightScene.collectAsStateWhileVisible()
                     ChoiceRow(options = NightScene.entries.map { it.name to it.label }, selected = nightScene) {
                         GadgetState.setNightScene(it)
                         prefs.nightScene = it
@@ -1582,7 +1582,7 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChang
 @Composable
 private fun ClockFacePicker() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val current by GadgetState.clockFace.collectAsState()
+    val current by GadgetState.clockFace.collectAsStateWhileVisible()
     var now by remember { mutableStateOf(java.util.Date()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -1620,8 +1620,8 @@ private fun ClockFacePicker() {
 @Composable
 private fun FrameClockPicker(actions: UiActions) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val current by GadgetState.frameClock.collectAsState()
-    val weather by GadgetState.weather.collectAsState()
+    val current by GadgetState.frameClock.collectAsStateWhileVisible()
+    val weather by GadgetState.weather.collectAsStateWhileVisible()
     var now by remember { mutableStateOf(java.util.Date()) }
     var photo by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     LaunchedEffect(Unit) {
@@ -1674,8 +1674,8 @@ private fun FrameClockPicker(actions: UiActions) {
 @Composable
 private fun PagesEditor() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val orderNames by GadgetState.pageOrder.collectAsState()
-    val hidden by GadgetState.pagesHidden.collectAsState()
+    val orderNames by GadgetState.pageOrder.collectAsStateWhileVisible()
+    val hidden by GadgetState.pagesHidden.collectAsStateWhileVisible()
     val order = HomePage.ordered(orderNames)
     fun save(newOrder: List<HomePage>, newHidden: Set<String>) {
         val p = com.rusty.museecho.gadget.Prefs(ctx)

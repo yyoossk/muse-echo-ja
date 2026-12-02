@@ -38,8 +38,8 @@ import kotlin.math.sin
  */
 @Composable
 internal fun AmbientLayer() {
-    val looks by GadgetState.looks.collectAsState()
-    val asleep by GadgetState.asleep.collectAsState()
+    val looks by GadgetState.looks.collectAsStateWhileVisible()
+    val asleep by GadgetState.asleep.collectAsStateWhileVisible()
     if (!looks.ambience || asleep) return
     val clock = rememberIconClock()
     val cal = java.util.Calendar.getInstance()

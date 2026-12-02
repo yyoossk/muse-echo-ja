@@ -1,24 +1,39 @@
-# Baseline profile (round-3 lightweighting), hand-authored for the
-# paths every launch walks: the activity and service coming up, the
-# first screens composing, and the voice-turn plumbing. Compiled by
-# AGP into assets/dexopt/baseline.prof and installed by
-# profileinstaller, so these classes/methods are AOT-compiled at
-# install time instead of being interpreted/JITed on first use.
+# Baseline profile (round-3 lightweighting, ordering pass in round 4).
+#
+# AGP compiles this text profile into the binary startup profile
+# (binary_art_profile) that ProfileInstaller / ART use to AOT-compile
+# the hot startup path ahead of first use.
+#
+# Round 4 reordered the class rules into launch-touch order: in a
+# release (non-debuggable) build, the profile's rule order is also
+# the order the listed classes land in the primary dex, so the
+# classes the launch path touches first are laid out first and the
+# startup working set stays in as few dex pages as possible.
+#
+# IMPORTANT, verified for the current delivery form (round 3): this
+# project's releases are built as debuggable APKs, and AGP does not
+# place assets/dexopt/baseline.prof into debuggable builds — so in
+# the APKs actually delivered this profile has NO effect today. It
+# ships in source so a release (non-debuggable) build picks it up
+# automatically, and the ordering above is the artifact of record
+# for the startup class order either way.
 # Rules are class and method descriptors; a rule that matches
 # nothing is ignored, so entries are safe across small refactors.
 
+# Launch order: activity -> root composable -> service -> state ->
+# prefs/store -> wake + voice -> settings -> shared stores.
 Lcom/rusty/museecho/MainActivity;
+Lcom/rusty/museecho/ui/MuseEchoAppKt;
 Lcom/rusty/museecho/gadget/GadgetService;
 Lcom/rusty/museecho/gadget/GadgetState;
 Lcom/rusty/museecho/gadget/Prefs;
-Lcom/rusty/museecho/ui/MuseEchoAppKt;
-Lcom/rusty/museecho/ui/SetupPanelKt;
-Lcom/rusty/museecho/gadget/VoiceRecorder;
 Lcom/rusty/museecho/gadget/WakeWord;
+Lcom/rusty/museecho/gadget/VoiceRecorder;
 Lcom/rusty/museecho/gadget/SenseVoice;
 Lcom/rusty/museecho/gadget/SenseVoiceModel;
 Lcom/rusty/museecho/gadget/LiveTrimmedNote;
 Lcom/rusty/museecho/gadget/VoiceTrim;
+Lcom/rusty/museecho/ui/SetupPanelKt;
 Lcom/rusty/museecho/integrations/BoardKt;
 
 HSPLcom/rusty/museecho/MainActivity;->onCreate(Landroid/os/Bundle;)V

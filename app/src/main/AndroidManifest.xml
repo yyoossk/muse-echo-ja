@@ -86,6 +86,15 @@
             android:exported="false"
             android:process=":stt" />
 
+        <!-- Periodic backup export on the OS job scheduler
+             (round-4 lightweighting): the system batches its
+             wakeups with other jobs; the housekeeping loop keeps a
+             fallback for when scheduling is unavailable. -->
+        <service
+            android:name=".integrations.ExportJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <receiver
             android:name=".integrations.InstallResultReceiver"
             android:exported="false" />

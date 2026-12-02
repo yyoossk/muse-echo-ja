@@ -118,7 +118,7 @@ internal fun AppBackgroundView(style: AppBackground, actions: UiActions) {
         }
         AppBackground.LAPTOP_WALLPAPER -> {
             // Redecoded whenever the laptop sends a new one.
-            val wp by GadgetState.desktopWallpaper.collectAsState()
+            val wp by GadgetState.desktopWallpaper.collectAsStateWhileVisible()
             var photo by remember { mutableStateOf<ImageBitmap?>(null) }
             LaunchedEffect(wp) { photo = withContext(Dispatchers.IO) { wp?.first?.let(::blurred) } ?: photo }
             BlurredPhoto(photo)

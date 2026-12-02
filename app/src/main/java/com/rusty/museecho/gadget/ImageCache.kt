@@ -107,7 +107,11 @@ object ImageCache {
     fun cached(file: File, maxW: Int, maxH: Int): Bitmap? {
         val key = "${file.absolutePath}|${file.length()}|${file.lastModified()}|${maxW}x$maxH"
         cache[key]?.let { if (!it.isRecycled) return it }
-        val decoded = EchoCommands.decodeSampledFile(file, maxW, maxH) ?: return null
+        // Hardware bitmaps (round 4): everything reached through
+        // this cache is only ever drawn (slideshow, album thumbs,
+        // the dream crop's source), so the decode may live on the
+        // GPU; decodeSampledFile falls back to software on refusal.
+        val decoded = EchoCommands.decodeSampledFile(file, maxW, maxH, hardware = true) ?: return null
         cache.put(key, decoded)
         return decoded
     }

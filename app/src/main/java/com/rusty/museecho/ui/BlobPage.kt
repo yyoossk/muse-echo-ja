@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -77,7 +78,7 @@ internal fun BlobPage(actions: UiActions) {
                     Offset(it.size.width / 2f, it.size.height / 2f)
                 GadgetState.blobBounds[8] = it.boundsInWindow().toAndroidRect()
             }) {
-                val away = GadgetState.trip.collectAsState().value != null
+                val away = GadgetState.trip.collectAsStateWhileVisible().value != null
                 Blob(Modifier.fillMaxSize().graphicsLayer { alpha = if (away) 0f else 1f }, actions, follower = true)
                 if (away) TripCard(actions, Modifier.fillMaxSize())
             }
@@ -87,7 +88,7 @@ internal fun BlobPage(actions: UiActions) {
             WindowTapTarget(center, half)
         }
         Column(Modifier.weight(1f).fillMaxHeight().padding(top = 64.dp, end = 40.dp, bottom = 84.dp)) {
-            val blobName by GadgetState.blobName.collectAsState()
+            val blobName by GadgetState.blobName.collectAsStateWhileVisible()
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 Text(blobName.ifBlank { "ブロブ" }, color = Palette.amber, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(14.dp))
@@ -97,7 +98,7 @@ internal fun BlobPage(actions: UiActions) {
                 Spacer(Modifier.width(6.dp))
                 Tab("👯 友だち", tab == "friends") { tab = "friends" }
                 Spacer(Modifier.width(6.dp))
-                val unread = GadgetState.friends.collectAsState().value.letters.count { !it.read }
+                val unread = GadgetState.friends.collectAsStateWhileVisible().value.letters.count { !it.read }
                 Tab(if (unread > 0) "✉️ $unread" else "✉️", tab == "mail") { tab = "mail" }
                 Spacer(Modifier.width(6.dp))
                 Tab("🎮", tab == "play") { tab = "play" }
@@ -138,7 +139,7 @@ private fun AlbumContent(actions: UiActions, modifier: Modifier) {
             Tab("友だちと", friendsOnly) { friendsOnly = true }
         }
         if (friendsOnly) {
-            val shots by GadgetState.friendAlbum.collectAsState()
+            val shots by GadgetState.friendAlbum.collectAsStateWhileVisible()
             if (shots.isEmpty()) Text("友だちが来たときの写真がここにたまります（ブロブのページが開いているとき）。", color = Palette.muted, fontSize = 15.sp)
             else ShotGrid(shots, actions, Modifier.fillMaxSize())
         } else DailyAlbum(actions, Modifier.fillMaxSize())
@@ -154,7 +155,7 @@ private fun ShotGrid(shots: List<AlbumShot>, actions: UiActions, modifier: Modif
 
 @Composable
 private fun DailyAlbum(actions: UiActions, modifier: Modifier) {
-    val shots by GadgetState.album.collectAsState()
+    val shots by GadgetState.album.collectAsStateWhileVisible()
     if (shots.isEmpty()) {
         Text("まだ写真がありません。1日1回、Echo が${GadgetState.blobCalled()}のかわいい瞬間（友だちの訪問、新しい帽子、" +
             "部屋の新しいもの）や、午後のんびりしている様子を撮ります。", color = Palette.muted, fontSize = 15.sp, modifier = modifier)
@@ -208,7 +209,7 @@ internal fun PageBlob(modifier: Modifier, actions: UiActions) {
 /** The blob's friends: a card each; tap one for its diary, postcards and pictures. */
 @Composable
 private fun FriendsContent(actions: UiActions, modifier: Modifier) {
-    val data by GadgetState.friends.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
     var open by remember { mutableStateOf<String?>(null) }
     val friend = data.friends.firstOrNull { it.id == open }
     if (friend != null) {
@@ -230,8 +231,7 @@ private fun FriendsContent(actions: UiActions, modifier: Modifier) {
                 }
             }
         }
-        items(data.friends.size) { i ->
-            val f = data.friends[i]
+        lazyItems(data.friends, key = { it.id }) { f ->
             Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).clickable { open = f.id }.padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Blob(Modifier.size(52.dp), actions, mini = true, moodOverride = com.rusty.museecho.gadget.Mood.HAPPY,
@@ -260,15 +260,14 @@ private fun BuddiesLine(f: com.rusty.museecho.gadget.Friend, data: com.rusty.mus
 /** The blob's mailbox: letters from its friends, newest first; tap one to read it. */
 @Composable
 private fun MailContent(modifier: Modifier) {
-    val data by GadgetState.friends.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
     val letters = data.letters.reversed()
     if (letters.isEmpty()) {
         Text("まだ手紙がありません。友だちは数日おきに書いてくれます。", color = Palette.muted, fontSize = 15.sp, modifier = modifier)
         return
     }
     androidx.compose.foundation.lazy.LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(letters.size) { i ->
-            val l = letters[i]
+        lazyItems(letters, key = { "${it.friendId}-${it.atMs}" }) { l ->
             val f = data.friends.firstOrNull { it.id == l.friendId } ?: if (l.friendId == "rusty") com.rusty.museecho.gadget.Friend("rusty", "あなた 💌", color = 0xFFFFC266) else data.penpal?.takeIf { l.friendId == com.rusty.museecho.gadget.FriendsBrain.PENPAL_ID }?.let {
                 com.rusty.museecho.gadget.Friend(l.friendId, "${it.name} 🌍", color = it.color)
             }
@@ -311,7 +310,7 @@ private fun ClosenessBar(c: Int) {
 
 @Composable
 private fun FriendDetail(f: com.rusty.museecho.gadget.Friend, data: com.rusty.museecho.gadget.FriendsData, actions: UiActions, modifier: Modifier, onBack: () -> Unit) {
-    val album by GadgetState.friendAlbum.collectAsState()
+    val album by GadgetState.friendAlbum.collectAsStateWhileVisible()
     val pics = album.filter { f.name.isNotBlank() && f.name in it.caption }
     Column(modifier.verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -373,7 +372,7 @@ private fun propEmoji(p: String) = when (p) {
 private fun PlayContent(modifier: Modifier) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("museecho", android.content.Context.MODE_PRIVATE) }
-    val name = GadgetState.blobName.collectAsState().value.ifBlank { "ブロブ" }
+    val name = GadgetState.blobName.collectAsStateWhileVisible().value.ifBlank { "ブロブ" }
     var score by remember { mutableStateOf(Triple(prefs.getInt("play_you", 0), prefs.getInt("play_puff", 0), prefs.getInt("play_draw", 0))) }
     var game by remember { mutableStateOf("ttt") }
     var board by remember { mutableStateOf(CharArray(9) { ' ' }.concatToString()) }
@@ -408,7 +407,7 @@ private fun PlayContent(modifier: Modifier) {
             Spacer(Modifier.weight(1f))
             Text("あなた ${score.first} · $name ${score.second} · 引き分け ${score.third}", color = Palette.muted, fontSize = 12.sp)
         }
-        val boardWins = GadgetState.friends.collectAsState().value.boardWins
+        val boardWins = GadgetState.friends.collectAsStateWhileVisible().value.boardWins
         if (boardWins.isNotEmpty()) Text("🎲 すごろく: " + boardWins.entries.sortedByDescending { it.value }.joinToString(" · ") { "${it.key} ${it.value}" },
             color = Palette.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(8.dp))
@@ -467,12 +466,12 @@ private fun PlayContent(modifier: Modifier) {
 /** Puff's outfits: tap one to wear it today (or nothing). */
 @Composable
 private fun WardrobeContent(modifier: Modifier) {
-    val data by GadgetState.friends.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
     val today = java.time.LocalDate.now().toString()
     val wearing = data.outfit.takeIf { it.startsWith(today) }?.substringAfter('|')
     val emoji = com.rusty.museecho.gadget.FunLife.OUTFIT_EMOJI
     Column(modifier) {
-        Text("${GadgetState.blobName.collectAsState().value.ifBlank { "ブロブ" }} は毎朝、天気と気分で服を選びます。タップすると今日の服を選べます。",
+        Text("${GadgetState.blobName.collectAsStateWhileVisible().value.ifBlank { "ブロブ" }} は毎朝、天気と気分で服を選びます。タップすると今日の服を選べます。",
             color = Palette.muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             (data.wardrobe + "NONE").forEach { name ->
@@ -493,7 +492,7 @@ private fun WardrobeContent(modifier: Modifier) {
 /** The Play tab's tricks: pick one, practise a few times a day, and it gets better over the days. */
 @Composable
 private fun TricksContent() {
-    val data by GadgetState.friends.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
     val today = java.time.LocalDate.now().toString()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         com.rusty.museecho.gadget.FriendsBrain.TRICKS.forEach { (key, label) ->
@@ -521,7 +520,7 @@ private fun TricksContent() {
 /** Milestone stickers, Puff's and Rusty's: earned ones in colour with the day, the rest still to find. */
 @Composable
 private fun StickerBook(modifier: Modifier) {
-    val data by GadgetState.friends.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
     val all = com.rusty.museecho.gadget.FriendsBrain.STICKERS
     Column(modifier.verticalScroll(rememberScrollState())) {
         Text("🏅 ステッカー ${data.stickers.size} / ${all.size} 枚", color = Palette.muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
@@ -549,7 +548,7 @@ private fun StickerBook(modifier: Modifier) {
 /** The weather calendar: a month grid of Puff's doodles of each day's weather and its mood. */
 @Composable
 private fun WeatherCalendar(modifier: Modifier) {
-    val data by GadgetState.friends.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
     var month by remember { mutableStateOf(java.time.YearMonth.now()) }
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {

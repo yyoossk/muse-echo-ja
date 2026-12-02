@@ -46,7 +46,7 @@ import kotlinx.coroutines.delay
 /** Hour-by-hour temperature and rain for the next day, and the week ahead. */
 @Composable
 internal fun ForecastPage(actions: UiActions) {
-    val fc by GadgetState.forecast.collectAsState()
+    val fc by GadgetState.forecast.collectAsStateWhileVisible()
     // Fresh when the page opens, then every half hour while it stays up.
     LaunchedEffect(Unit) {
         while (true) {

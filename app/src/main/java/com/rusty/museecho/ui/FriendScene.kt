@@ -61,12 +61,12 @@ import kotlin.math.sin
  */
 @Composable
 internal fun FriendLayer(blob: Offset, half: Float, actions: UiActions) {
-    val visit by GadgetState.friend.collectAsState()
-    val says by GadgetState.friendSay.collectAsState()
-    val scene by GadgetState.friendScene.collectAsState()
-    val data by GadgetState.friends.collectAsState()
-    val laptop by GadgetState.laptopStatus.collectAsState()
-    val guestNow by GadgetState.guest.collectAsState()
+    val visit by GadgetState.friend.collectAsStateWhileVisible()
+    val says by GadgetState.friendSay.collectAsStateWhileVisible()
+    val scene by GadgetState.friendScene.collectAsStateWhileVisible()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
+    val laptop by GadgetState.laptopStatus.collectAsStateWhileVisible()
+    val guestNow by GadgetState.guest.collectAsStateWhileVisible()
     val live = visit
     var lastVisit by remember { mutableStateOf<com.rusty.museecho.gadget.FriendVisit?>(null) }
     var lastGuest by remember { mutableStateOf<Friend?>(null) }
@@ -348,8 +348,8 @@ private fun DrawScope.drawQuilt(c: Offset, s: Float, friend: Color, alpha: Float
 /** Puff's out at a friend's: a little window onto it there, where Puff usually sits. */
 @Composable
 internal fun TripCard(actions: UiActions, modifier: Modifier) {
-    val trip by GadgetState.trip.collectAsState()
-    val data by GadgetState.friends.collectAsState()
+    val trip by GadgetState.trip.collectAsStateWhileVisible()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
     val t = trip ?: return
     val f = data.friends.firstOrNull { it.id == t.friendId } ?: return
     val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
@@ -441,7 +441,7 @@ private fun DrawScope.drawSnakesBoard(c: Offset, size: Float, puff: Int, friend:
 /** Home page chip: today's holiday card from Puff and friends. */
 @Composable
 internal fun HomeEventChips(modifier: Modifier = Modifier) {
-    val data by GadgetState.friends.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
     val today = java.time.LocalDate.now().toString()
     val card = data.cards.lastOrNull { it.date == today } ?: return
     androidx.compose.foundation.layout.Row(modifier, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {

@@ -120,7 +120,26 @@ object SenseVoiceEngine {
      * anything fails; the caller treats that as "send the audio
      * instead", never as a lost turn.
      */
-    fun transcribe(context: Context, pcm16le: ByteArray): String {
+    /**
+     * The device's current thermal status (PowerManager's scale, see
+     * [ThermalPolicy]), kept current by [SttService]'s thermal
+     * listener. Applied as a thread cap when a recogniser is BUILT —
+     * a resident one is never rebuilt just to re-thread (the same
+     * rule as note-length threading, see [recognizer]).
+     */
+    @Volatile
+    var thermalStatus: Int = ThermalPolicy.STATUS_NONE
+
+    /**
+     * [cancelled] is consulted BETWEEN chunks (round-4
+     * lightweighting): sherpa-onnx has no mid-decode interrupt, so a
+     * cancellation that lands while a long note is decoding can only
+     * stop the chunks that haven't started — which is most of the
+     * remaining work on a long note, and all of it on the queued
+     * ones. A cancelled decode returns "" (its result would be
+     * discarded by the caller anyway).
+     */
+    fun transcribe(context: Context, pcm16le: ByteArray, cancelled: () -> Boolean = { false }): String {
         if (!SenseVoiceModel.present(context)) return ""
         // Memory gate: with little memory free, holding or loading the
         // model risks the whole process; free it and let the note go
@@ -131,13 +150,13 @@ object SenseVoiceEngine {
         }
         useLock.readLock().lock()
         try {
-            return transcribeLocked(context, pcm16le)
+            return transcribeLocked(context, pcm16le, cancelled)
         } finally {
             useLock.readLock().unlock()
         }
     }
 
-    private fun transcribeLocked(context: Context, pcm16le: ByteArray): String {
+    private fun transcribeLocked(context: Context, pcm16le: ByteArray, cancelled: () -> Boolean): String {
         val seconds = pcm16le.size / 2 / VoiceRecorder.RATE
         val rec = recognizer(context, SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), seconds)) ?: return ""
         lastUsedMs = System.currentTimeMillis()
@@ -150,7 +169,11 @@ object SenseVoiceEngine {
         val oldPriority = Process.getThreadPriority(Process.myTid())
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         try {
-            for ((start, end) in ranges) {
+            for ((index, range) in ranges.withIndex()) {
+                // Between chunks is the only honest cancel point
+                // (see transcribe): stop starting further chunks.
+                if (index > 0 && cancelled()) return ""
+                val (start, end) = range
                 val samples = FloatArray(end - start)
                 var i = 0
                 while (i < samples.size) {
@@ -244,7 +267,15 @@ object SenseVoiceEngine {
         val dir = SenseVoiceModel.dir(context.applicationContext)
         val modelFile = File(dir, SenseVoiceModel.MODEL_FILE)
         val tokensFile = File(dir, SenseVoiceModel.TOKENS_FILE)
-        val now = longArrayOf(modelFile.length(), modelFile.lastModified(), tokensFile.length(), threads.toLong())
+        // A hot device decodes with fewer threads (round-4
+        // lightweighting, see ThermalPolicy). The cap lands in the
+        // build stamp like the requested count; the keep-resident
+        // rule below (same files, any thread count) still applies,
+        // so the cap takes effect at the next actual build — a
+        // release, a file change — not by rebuilding a healthy
+        // resident recogniser just to re-thread it.
+        val cappedThreads = ThermalPolicy.threadCap(thermalStatus, threads)
+        val now = longArrayOf(modelFile.length(), modelFile.lastModified(), tokensFile.length(), cappedThreads.toLong())
         recognizer?.takeIf { stamp?.contentEquals(now) == true }?.let { return it }
         // A resident recogniser built from the same files but threaded
         // for a different note class is kept: re-threading would cost

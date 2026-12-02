@@ -53,8 +53,8 @@ private const val TAU = (2 * PI).toFloat()
 @Composable
 internal fun NightScreen(scene: NightScene, actions: UiActions) {
     // Sleeping over at a friend's: both asleep in the friend's room (whatever the night scene).
-    val trip by GadgetState.trip.collectAsState()
-    val friendsData by GadgetState.friends.collectAsState()
+    val trip by GadgetState.trip.collectAsStateWhileVisible()
+    val friendsData by GadgetState.friends.collectAsStateWhileVisible()
     trip?.takeIf { it.overnight }?.let { t -> friendsData.friends.firstOrNull { it.id == t.friendId } }?.let { host ->
         AwaySleepover(host, actions)
         return
@@ -98,8 +98,8 @@ internal fun NightScreen(scene: NightScene, actions: UiActions) {
         Blob(Modifier.align(Alignment.Center).offset(dx, dy).size(150.dp), actions, mini = true,
             moodOverride = Mood.SLEEPY)
         // A sleepover: the friend snoozes beside it, and they share one dream.
-        val visit by GadgetState.friend.collectAsState()
-        val friends by GadgetState.friends.collectAsState()
+        val visit by GadgetState.friend.collectAsStateWhileVisible()
+        val friends by GadgetState.friends.collectAsStateWhileVisible()
         visit?.takeIf { it.activity == "sleepover" }?.let { v ->
             val f = friends.friends.firstOrNull { it.id == v.friendIds.firstOrNull() }
             val friendSize = (110 * (f?.p?.scale ?: 1f)).dp
@@ -180,7 +180,7 @@ private fun DrawScope.drawTank(t: Float) {
  */
 @Composable
 private fun NightStreet() {
-    val data by GadgetState.friends.collectAsState()
+    val data by GadgetState.friends.collectAsStateWhileVisible()
     var t by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
         val start = System.currentTimeMillis()

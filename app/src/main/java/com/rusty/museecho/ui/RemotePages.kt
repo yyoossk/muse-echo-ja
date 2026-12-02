@@ -119,7 +119,7 @@ internal fun TvRemotePage(actions: UiActions) {
 @Composable
 internal fun LaptopPage(actions: UiActions) {
     val scope = rememberCoroutineScope()
-    val st by GadgetState.laptopStatus.collectAsState()
+    val st by GadgetState.laptopStatus.collectAsStateWhileVisible()
     var shortcuts by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var note by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { shortcuts = actions.laptopShortcuts() }

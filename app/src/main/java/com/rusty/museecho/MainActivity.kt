@@ -301,7 +301,19 @@ class MainActivity : ComponentActivity() {
      * until the activity is recreated.
      */
     private fun ensureGadgetService() {
-        runCatching { GadgetService.start(this) }
+        // Round-4 lightweighting: why the service is being started
+        // rides along — a boot start defers the heavy init a
+        // user-initiated start does eagerly.
+        val entry = if (intent?.getBooleanExtra(EXTRA_BOOT, false) == true) {
+            runCatching {
+                com.rusty.museecho.gadget.PreloadTiming.Entry.valueOf(
+                    intent?.getStringExtra(EXTRA_ENTRY) ?: "",
+                )
+            }.getOrDefault(com.rusty.museecho.gadget.PreloadTiming.Entry.BOOT)
+        } else {
+            com.rusty.museecho.gadget.PreloadTiming.Entry.UI
+        }
+        runCatching { GadgetService.start(this, entry = entry) }
             .onFailure { GadgetState.log("サービスを開始できませんでした: ${it.message}") }
     }
 
@@ -807,6 +819,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_AUTO = "auto"
         const val EXTRA_BOOT = "boot"
+
+        /** Why this launch happened (a PreloadTiming.Entry name), set by BootReceiver. */
+        const val EXTRA_ENTRY = "entry"
         const val RETREAT_AFTER_MS = 60_000L
 
         @Volatile

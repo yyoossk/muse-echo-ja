@@ -53,6 +53,7 @@ import java.util.Date
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -122,8 +123,8 @@ private val nightFilter = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
 @Composable
 internal fun SlideshowContent(actions: UiActions, now: Date) {
     val ctx = LocalContext.current
-    val favs by GadgetState.frameFavs.collectAsState()
-    val hidden by GadgetState.frameHidden.collectAsState()
+    val favs by GadgetState.frameFavs.collectAsStateWhileVisible()
+    val hidden by GadgetState.frameHidden.collectAsStateWhileVisible()
     var slide by remember { mutableStateOf<Slide?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var skip by remember { mutableStateOf(0) }
@@ -134,6 +135,14 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
     LaunchedEffect(Unit) {
         val queue = ArrayDeque<File>()
         var lastSkip = skip
+        // One-deep prefetch (round-4 lightweighting): while a slide
+        // shows, exactly the NEXT slide is decoded in the background
+        // (into the shared image cache), so the transition doesn't
+        // pay a decode on the spot — and no more than one is ever
+        // held ahead, so the prefetch costs one display-sized bitmap.
+        var prefetchedFile: File? = null
+        var prefetchedSlide: Slide? = null
+        var prefetchJob: kotlinx.coroutines.Job? = null
         while (true) {
             val (f, h) = marks.value
             if (queue.isEmpty()) queue.addAll(frameOrder(actions.framePhotos(), f, h, slide?.file?.name))
@@ -144,7 +153,29 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
                     return@LaunchedEffect
                 }
             } else {
-                loadSlide(next)?.let { slide = it }
+                val loaded = if (prefetchedFile == next) {
+                    prefetchJob?.join()
+                    val ps = prefetchedSlide
+                    prefetchedFile = null
+                    prefetchedSlide = null
+                    prefetchJob = null
+                    ps ?: loadSlide(next)
+                } else {
+                    prefetchJob?.cancel()
+                    prefetchJob = null
+                    prefetchedFile = null
+                    prefetchedSlide = null
+                    loadSlide(next)
+                }
+                loaded?.let { slide = it }
+                // Line up the one after this (the file the next pass
+                // would pick under the marks as they stand; a marks
+                // change just makes the prefetch miss, never wrong).
+                val upcoming = queue.firstOrNull { it.name !in h && it.isFile }
+                if (upcoming != null) {
+                    prefetchedFile = upcoming
+                    prefetchJob = launch { prefetchedSlide = loadSlide(upcoming) }
+                }
             }
             // Wait out the slide; a hide skips ahead, and the menu holds the photo still.
             var waited = 0L
@@ -174,8 +205,8 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
         Crossfade(targetState = slide, animationSpec = tween(1500), label = "frame") { s ->
             if (s != null) SlideView(s, night)
         }
-        val style by GadgetState.frameClock.collectAsState()
-        val weather by GadgetState.weather.collectAsState()
+        val style by GadgetState.frameClock.collectAsStateWhileVisible()
+        val weather by GadgetState.weather.collectAsStateWhileVisible()
         Crossfade(targetState = FrameClock.of(style), animationSpec = tween(600), label = "frameClock") { fc ->
             Box(Modifier.graphicsLayer { alpha = if (night) 0.75f else 1f }) { FrameClockOverlay(fc, now, weather) }
         }

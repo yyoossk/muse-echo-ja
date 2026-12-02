@@ -1,6 +1,7 @@
 package com.rusty.museecho.gadget
 
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -12,6 +13,17 @@ import kotlinx.serialization.json.Json
  * The app's recent errors and crashes, kept in a small file so they survive
  * the crash itself; device.health reports them, so Muse (or a person asking
  * Muse) can tell when something on the Echo has gone wrong.
+ *
+ * Storage is append-only (round-4 lightweighting): one JSON string
+ * per line (JSON Lines), and [add] appends its line instead of
+ * re-encoding and rewriting the whole list the way the JSON-array
+ * format did — an error recorded on the crash path now costs one
+ * small append, not a full file rewrite. The file is rotated back
+ * to the newest [MAX] entries when it grows past [ROTATE_BYTES]
+ * (appends alone would otherwise let it grow a line per error
+ * forever). Files written by older builds — a single JSON array —
+ * are still read (parsed once, then migrated to lines by the next
+ * rewrite), so an update never loses the record.
  */
 class ErrorLog(private val file: File) {
     private val json = Json
@@ -28,6 +40,9 @@ class ErrorLog(private val file: File) {
      */
     private var cache: MutableList<String>? = null
     private var cacheStamp: Pair<Long, Long>? = null
+
+    /** The loaded file was in the legacy whole-array format: the next [add] rewrites it as lines instead of appending. */
+    private var legacyFormat = false
 
     private fun fileStamp(): Pair<Long, Long> = file.lastModified() to file.length()
 
@@ -48,7 +63,15 @@ class ErrorLog(private val file: File) {
         // is enough to know it happened, and the file stops churning.
         if (isDuplicate(list.lastOrNull(), entry, System.currentTimeMillis())) return
         val next = (list + entry).takeLast(MAX)
-        runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), next)) }
+        runCatching {
+            if (legacyFormat || file.length() > ROTATE_BYTES) {
+                // One-time migration off the array format, or the
+                // size rotation: rewrite with just the kept entries.
+                writeAll(next)
+            } else {
+                FileOutputStream(file, true).use { it.write((encodeLine(entry) + "\n").toByteArray(Charsets.UTF_8)) }
+            }
+        }
         storeCache(next.toMutableList())
         // Let the service react (the error cue sound, see ErrorCue). Best
         // effort only: this also runs on the crash path, on a dying thread.
@@ -61,17 +84,45 @@ class ErrorLog(private val file: File) {
     private fun load(): MutableList<String> {
         val cached = cache
         if (cached != null && cacheStamp == fileStamp()) return cached
-        val fresh = runCatching {
-            json.decodeFromString(ListSerializer(String.serializer()), file.readText())
-        }.getOrDefault(emptyList()).toMutableList()
+        val fresh = runCatching { parse(file.readText()) }.getOrDefault(emptyList()).toMutableList()
         storeCache(fresh)
         return fresh
+    }
+
+    /**
+     * Parse a log file's text: JSON Lines (one encoded entry per
+     * line; a line that doesn't decode is skipped, so a torn last
+     * line from a crash mid-append costs that entry, not the log),
+     * or the legacy single JSON array.
+     */
+    private fun parse(text: String): List<String> {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("[")) {
+            val parsed = runCatching {
+                json.decodeFromString(ListSerializer(String.serializer()), trimmed)
+            }.getOrDefault(emptyList())
+            legacyFormat = true
+            return parsed
+        }
+        legacyFormat = false
+        return trimmed.lines().mapNotNull { line ->
+            runCatching { json.decodeFromString(String.serializer(), line) }.getOrNull()
+        }
+    }
+
+    private fun encodeLine(entry: String): String = json.encodeToString(String.serializer(), entry)
+
+    /** Rewrite the whole file with [entries], one per line (rotation, migration, prune, clear). */
+    private fun writeAll(entries: List<String>) {
+        file.writeText(entries.joinToString("") { encodeLine(it) + "\n" })
+        legacyFormat = false
     }
 
     /** Forget everything recorded so far (the Setup error viewer's clear button). */
     @Synchronized
     fun clear() {
-        runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), emptyList())) }
+        runCatching { writeAll(emptyList()) }
         storeCache(mutableListOf())
     }
 
@@ -89,7 +140,7 @@ class ErrorLog(private val file: File) {
         val kept = entries.filter { e -> entryTimeMs(e)?.let { it >= cutoff } ?: true }
         val dropped = entries.size - kept.size
         if (dropped > 0) {
-            runCatching { file.writeText(json.encodeToString(ListSerializer(String.serializer()), kept)) }
+            runCatching { writeAll(kept) }
             storeCache(kept.toMutableList())
         }
         return dropped
@@ -129,6 +180,9 @@ class ErrorLog(private val file: File) {
 
         /** Kept entries (round-2 lightweighting: was 25). */
         const val MAX = 15
+
+        /** Past this size an [add] rotates the file back to the kept entries instead of appending. */
+        const val ROTATE_BYTES = 32 * 1024L
 
         /** The same entry inside this window is recorded once (see [isDuplicate]). */
         const val DEDUPE_WINDOW_MS = 10_000L
