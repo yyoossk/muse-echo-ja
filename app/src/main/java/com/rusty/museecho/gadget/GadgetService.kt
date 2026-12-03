@@ -99,11 +99,31 @@ class GadgetService : Service() {
         onWorkingSource = { src -> Prefs(this).micSource = src },
         log = GadgetState::log,
     )
+
+    /**
+     * The device's thermal status (PowerManager's scale, see
+     * [ThermalPolicy]), kept current by [watchThermalForStreamBatch];
+     * read by the recorder's stream-batch provider (round-9
+     * lightweighting, see [StreamBatchPolicy]).
+     */
+    @Volatile
+    private var thermalStatus: Int = ThermalPolicy.STATUS_NONE
+
+    /**
+     * True while the app is under critical memory pressure (set from
+     * [onTrimMemory] at [MemoryStages.STAGE_ALL] or deeper, cleared
+     * by a lighter level); read by the stream-batch provider.
+     */
+    @Volatile
+    private var memoryCritical = false
     private val imageHttp = SharedHttp.client(callSeconds = 30)
     lateinit var errors: ErrorLog
         private set
     /** Throttles the error cue sound (see [ErrorCue]). */
     private val errorCue = ErrorCue()
+
+    /** The cue beeps' shared tone generators (round-9 lightweighting, see [CueTones]). */
+    private val cueTones = CueTones()
 
     /** One thinking cue per wait, however many paths ask (see [ThinkingCueGate]). */
     private val thinkingCueGate = ThinkingCueGate()
@@ -194,6 +214,11 @@ class GadgetService : Service() {
         // rest of init has run, and onStartCommand still retries while
         // foregroundStarted is false.
         startInForeground()
+        // The recorder's stream batch follows the device's load
+        // (round-9 lightweighting, see StreamBatchPolicy): enlarged
+        // while the device is hot or memory is critical.
+        recorder.streamBatchFrames = { StreamBatchPolicy.batchFrames(thermalStatus, memoryCritical) }
+        watchThermalForStreamBatch()
         // The shared HTTP disk cache's home (round-7 lightweighting,
         // see SharedHttp.cachedClient): installed before any cached
         // client is built (the weather clients are lazy for this).
@@ -600,6 +625,7 @@ class GadgetService : Service() {
         lightListener?.let { getSystemService(android.hardware.SensorManager::class.java)?.unregisterListener(it) }
         stopPairing(null)
         stopChime()
+        cueTones.release()
         recorder.cancel()
         recorder.releasePrepared()
         wakeWord.release()
@@ -822,6 +848,10 @@ class GadgetService : Service() {
             }
         }
         if (freedTotal > 0) {
+            // The private copies are gone: the memoised resolutions
+            // must be re-derived (round-9 lightweighting, see DirMemo).
+            WakeModel.invalidateDirCache()
+            SenseVoiceModel.invalidateDirCache()
             GadgetState.log("共有フォルダのモデルを使うため、古いモデルコピー（約${freedTotal / (1024 * 1024)}MB）を削除しました")
         }
     }
@@ -1625,38 +1655,26 @@ class GadgetService : Service() {
 
     /** The "thinking" cue (see [ThinkingCue]): a short beep while Muse composes a reply, at the pairing chime's level so it is clearly audible. */
     private fun thinkingChime() {
-        val beep = android.media.ToneGenerator(
-            android.media.AudioManager.STREAM_NOTIFICATION, 50,
+        cueTones.beep(
+            android.media.AudioManager.STREAM_NOTIFICATION,
+            android.media.ToneGenerator.TONE_PROP_BEEP, 200, 50,
         )
-        beep.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 200)
-        scope.launch {
-            delay(500)
-            beep.release()
-        }
     }
 
     /** The error cue (see [ErrorCue]): a short negative tone when an error is recorded. */
     private fun errorChime() {
-        val beep = android.media.ToneGenerator(
-            android.media.AudioManager.STREAM_NOTIFICATION, 30,
+        cueTones.beep(
+            android.media.AudioManager.STREAM_NOTIFICATION,
+            android.media.ToneGenerator.TONE_PROP_NACK, 200, 30,
         )
-        beep.startTone(android.media.ToneGenerator.TONE_PROP_NACK, 200)
-        scope.launch {
-            delay(500)
-            beep.release()
-        }
     }
 
     internal fun softChime(volumeScale: Float = 1.0f) {
-        val beep = android.media.ToneGenerator(
+        cueTones.beep(
             android.media.AudioManager.STREAM_NOTIFICATION,
+            android.media.ToneGenerator.TONE_PROP_ACK, 200,
             (50 * volumeScale).toInt().coerceIn(0, 100),
         )
-        beep.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 200)
-        scope.launch {
-            delay(500)
-            beep.release()
-        }
     }
 
     fun stopSpeaking() {
@@ -1863,6 +1881,7 @@ class GadgetService : Service() {
             return
         }
         // Somebody actually spoke: the streak of empty wakes is broken.
+        if (::wakeWord.isInitialized) wakeWord.noteSpeechHeard()
         val prefs = Prefs(this)
         if (prefs.falseWakeEvents.isNotEmpty()) prefs.falseWakeEvents = ""
         sendVoiceTurn(sendPcm ?: pcm, stream)
@@ -2104,6 +2123,10 @@ class GadgetService : Service() {
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        // The stream batch's memory-pressure input (round-9
+        // lightweighting, see StreamBatchPolicy): critical at
+        // STAGE_ALL or deeper, cleared when a lighter level arrives.
+        memoryCritical = MemoryStages.stageFor(level) >= MemoryStages.STAGE_ALL
         // Staged release (round-3 lightweighting): light pressure
         // sheds the decoded-image cache first — pure CPU to rebuild —
         // and only real pressure also hands the recogniser back.
@@ -2128,11 +2151,34 @@ class GadgetService : Service() {
     }
 
     /**
+     * Thermal state for the stream batch (round-9 lightweighting,
+     * see [StreamBatchPolicy]): the same watch [SttService] keeps
+     * for the decoder in the :stt process, kept here for the
+     * recorder's batch provider. API 29+ only, exactly like
+     * SttService.watchThermal; below that the status stays NONE
+     * and the batch stays normal.
+     */
+    private fun watchThermalForStreamBatch() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
+        val pm = getSystemService(android.os.PowerManager::class.java) ?: return
+        runCatching {
+            thermalStatus = pm.currentThermalStatus
+            pm.addThermalStatusListener(
+                { r -> AppExecutors.scheduler.execute(r) },
+                android.os.PowerManager.OnThermalStatusChangedListener { status -> thermalStatus = status },
+            )
+        }
+    }
+
+    /**
      * One more wake that heard no voice: record it, and when they bunch
      * up, suggest (never apply) a stricter wake sensitivity — on screen
      * and in the log, at most once an hour.
      */
     private fun noteNoSpeechWake() {
+        // The segment gate's false-trigger backoff hears about it
+        // too (round-9 lightweighting, see GateBackoff).
+        if (::wakeWord.isInitialized) wakeWord.noteNoSpeechWake()
         val prefs = Prefs(this)
         val now = System.currentTimeMillis()
         val events = FalseWakeWatch.record(FalseWakeWatch.decode(prefs.falseWakeEvents), now)
@@ -3072,12 +3118,10 @@ class GadgetService : Service() {
         }
         GadgetState.log("ウェイクワードを聞き取りました")
         bringToFront(force = true)
-        val beep = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 60)
-        beep.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 150)
-        scope.launch {
-            delay(400)
-            beep.release()
-        }
+        cueTones.beep(
+            android.media.AudioManager.STREAM_MUSIC,
+            android.media.ToneGenerator.TONE_PROP_BEEP2, 150, 60,
+        )
         // Keep the listener's last second (round-4 lightweighting):
         // if this turn ends up sent as audio, the second around the
         // wake rides in front of the note so the request's first
@@ -3191,6 +3235,10 @@ class GadgetService : Service() {
      * on-screen bubble; a failure also goes to the error record.
      */
     fun onWakeModelDownloaded() {
+        // The download just changed the model on disk: the memoised
+        // directory resolution must not serve the pre-download
+        // answer (round-9 lightweighting, see DirMemo).
+        WakeModel.invalidateDirCache()
         kotlin.concurrent.thread(name = "wake-model-test", isDaemon = true) {
             // A model already carrying a matching verified stamp
             // (round-7 lightweighting) was proven over exactly these

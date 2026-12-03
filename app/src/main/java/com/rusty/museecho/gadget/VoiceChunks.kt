@@ -118,10 +118,11 @@ object VoiceChunks {
         sealedRms: DoubleArray,
         frameSamples: Int,
         trailingSilenceFrames: Int,
+        batchFrames: Int = BATCH_FRAMES,
     ): Int {
         if (sealedFrames < MIN_PART_FRAMES || frameSamples <= 0) return 0
         val pauseBoundary = trailingSilenceFrames >= PAUSE_FRAMES
-        if (sealedFrames < BATCH_FRAMES && !pauseBoundary) return 0
+        if (sealedFrames < batchFrames && !pauseBoundary) return 0
         val sealedSamples = sealedFrames * frameSamples
         if (sealedSamples <= MAX_CHUNK_SAMPLES) return sealedFrames
         val first = splitRanges(sealedSamples, sealedRms, frameSamples).firstOrNull() ?: return sealedFrames

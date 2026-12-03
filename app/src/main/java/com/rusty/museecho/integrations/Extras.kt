@@ -15,6 +15,11 @@ import okhttp3.Request
 data class QuickAction(val label: String, val prompt: String)
 
 class QuickActions(file: File) : JsonFileState<List<QuickAction>>(file, ListSerializer(QuickAction.serializer()), DEFAULTS) {
+    /** Per-entry encode cache (round-9, see [EntryEncoder]). */
+    private val entryEncoder = EntryEncoder<QuickAction> { a -> json.encodeToString(QuickAction.serializer(), a) }
+
+    override fun encode(value: List<QuickAction>): String = entryEncoder.encodeList(value)
+
     fun set(actions: List<QuickAction>) = update {
         actions.map { QuickAction(it.label.trim().take(18), it.prompt.trim().take(500)) }
             .filter { it.label.isNotEmpty() && it.prompt.isNotEmpty() }.take(MAX)
@@ -104,40 +109,15 @@ class PhotoFrame(
                 .joinToString("") { "%02x".format(it) }.take(12) + "." + ext
             val saved = File(dir, name)
             saved.writeBytes(bytes)
-            // The display-sized copy is made NOW, at import time
-            // (round-7 lightweighting, see SlideCopies): the
-            // slideshow's first display of an imported photo used
-            // to pay the full-resolution decode and only then write
-            // its copy. Import already holds the bytes, so the copy
-            // is decoded from them here — sampled to the display's
-            // size with Downscale — and the first display reads the
-            // copy like every later one. Best-effort: a photo that
-            // won't decode still imports, and its copy is made on
-            // first display exactly as before.
-            val cache = cacheDir
-            if (cache != null) {
-                runCatching {
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                        val sample = com.rusty.museecho.gadget.Downscale.sampleSize(
-                            bounds.outWidth, bounds.outHeight, DISPLAY_W, DISPLAY_H)
-                        val bmp = android.graphics.BitmapFactory.decodeByteArray(
-                            bytes, 0, bytes.size,
-                            android.graphics.BitmapFactory.Options().apply {
-                                inSampleSize = sample
-                                // Opaque sources decode as RGB_565 (round-8, see OpaqueDecodePolicy).
-                                if (com.rusty.museecho.gadget.OpaqueDecodePolicy.allowsRgb565(bounds.outMimeType)) {
-                                    inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-                                }
-                            })
-                        if (bmp != null) {
-                            com.rusty.museecho.gadget.SlideCopies.writeCopy(cache, saved, bmp)
-                            bmp.recycle()
-                        }
-                    }
-                }
-            }
+            // The display-sized copy is made off this thread, in a
+            // batch (round-9 lightweighting, see ImportCopies): the
+            // import returns as soon as the file is saved, and the
+            // shared background pool generates the copy (SlideCopies)
+            // for the queued photos in order. Best-effort exactly as
+            // the old inline generation was: a photo whose copy
+            // isn't made still imports, and its copy is made on
+            // first display as before.
+            cacheDir?.let { com.rusty.museecho.gadget.ImportCopies.enqueue(it, saved) }
             name
         }
     }

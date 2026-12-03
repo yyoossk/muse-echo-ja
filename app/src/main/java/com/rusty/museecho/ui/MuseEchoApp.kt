@@ -1563,7 +1563,11 @@ private fun StatusChip(modifier: Modifier) {
  */
 @Composable
 private fun MicWaveStrip() {
-    val levels by GadgetState.micWave.collectAsStateWhileVisible()
+    // The levels are held as a State and read inside the Canvas's
+    // draw lambda (round-9 lightweighting): a new level then only
+    // redraws this strip (in its own graphics layer) instead of
+    // recomposing it — the fade and the bars are unchanged.
+    val levelsState = GadgetState.micWave.collectAsStateWhileVisible()
     var fresh by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -1573,9 +1577,12 @@ private fun MicWaveStrip() {
     }
     AnimatedVisibility(fresh, enter = fadeIn(), exit = fadeOut()) {
         Canvas(
-            Modifier.glass(RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 7.dp)
+            Modifier.glass(RoundedCornerShape(50))
+                .graphicsLayer { clip = true; shape = RoundedCornerShape(50) }
+                .padding(horizontal = 10.dp, vertical = 7.dp)
                 .width(104.dp).height(18.dp),
         ) {
+            val levels = levelsState.value
             val n = levels.size
             if (n == 0) return@Canvas
             val barW = size.width / n

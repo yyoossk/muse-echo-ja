@@ -58,12 +58,29 @@ fun GithubUpdateGate() {
             com.rusty.museecho.gadget.GadgetState.log("更新確認の時間帯ではないため、自動の更新確認を省略しました")
             return@LaunchedEffect
         }
-        val found = GithubUpdater(ctx.applicationContext).check()
-        if (found != null && found.tag != UpdateGateState.dismissedTag &&
-            found.tag != com.rusty.museecho.update.UpdateSkip.skippedTag(ctx.applicationContext)
+        // Only a validated network earns the attempt (round-9
+        // lightweighting, see UpdateGatePolicy): without one the
+        // check waits for connectivity instead of firing a request
+        // that can only fail.
+        val appCtx = ctx.applicationContext
+        suspend fun runUpdateCheck() {
+            val found = GithubUpdater(appCtx).check()
+            if (found != null && found.tag != UpdateGateState.dismissedTag &&
+                found.tag != com.rusty.museecho.update.UpdateSkip.skippedTag(appCtx)
+            ) {
+                release = found
+                stage = UpdateStage.OFFER
+            }
+        }
+        if (com.rusty.museecho.update.UpdateGatePolicy.shouldAttempt(
+                com.rusty.museecho.update.isValidated(appCtx))
         ) {
-            release = found
-            stage = UpdateStage.OFFER
+            runUpdateCheck()
+        } else {
+            com.rusty.museecho.gadget.GadgetState.log("ネットワークが未検証のため、自動の更新確認を接続待ちにしました")
+            com.rusty.museecho.update.awaitValidated(appCtx) {
+                scope.launch { runUpdateCheck() }
+            }
         }
     }
 

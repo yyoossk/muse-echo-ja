@@ -46,6 +46,16 @@ class EchoCommands(
     private val audio = context.getSystemService(AudioManager::class.java)
     private var player: MediaPlayer? = null
 
+    /**
+     * Whether [player] currently holds a playback (round-9
+     * lightweighting): the instance is now REUSED across plays —
+     * stopped and reset by [stopPlayer] instead of released — so
+     * "is something playing" can no longer be read off the
+     * instance's existence. True from a successful prepare until
+     * the next stop/error/release.
+     */
+    private var playerActive = false
+
     val specs: JsonObject get() = JsonObject(ownSpecs + (home?.specs ?: JsonObject(emptyMap())))
 
     private val ownSpecs: JsonObject = buildJsonObject {
@@ -397,8 +407,10 @@ class EchoCommands(
         stopPlayer()
         val started = kotlinx.coroutines.CompletableDeferred<Result<Int>>()
         withContext(Dispatchers.Main) {
-            val mp = MediaPlayer()
-            player = mp
+            // Reuse the one player instance (round-9 lightweighting):
+            // reset back to idle instead of release + recreate.
+            val mp = player ?: MediaPlayer().also { player = it }
+            runCatching { mp.reset() }
             mp.setAudioAttributes(
                 android.media.AudioAttributes.Builder()
                     .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
@@ -407,11 +419,15 @@ class EchoCommands(
             )
             mp.setOnPreparedListener {
                 it.start()
+                playerActive = true
                 startMeter(it.audioSessionId)
                 GadgetState.setNowPlaying(title?.takeIf { t -> t.isNotBlank() } ?: android.net.Uri.parse(url).host ?: "Audio")
                 started.complete(Result.success(it.duration))
             }
             mp.setOnErrorListener { _, what, extra ->
+                // A broken instance is never reused (round-9): the
+                // error path releases it outright.
+                releasePlayer()
                 started.complete(Result.failure(IllegalStateException("player error $what/$extra")))
                 true
             }
@@ -517,7 +533,7 @@ class EchoCommands(
     }
 
     private fun stopAudio(): JsonObject {
-        val was = player != null
+        val was = playerActive
         stopPlayer()
         return commandOk(buildJsonObject { put("stopped", was) })
     }
@@ -551,21 +567,42 @@ class EchoCommands(
         meter = null
     }
 
+    /**
+     * Stop playback and return the player to idle, KEEPING the
+     * instance for the next play (round-9 lightweighting): stop +
+     * reset instead of the old release + null. The now-playing /
+     * meter cleanup is unchanged.
+     */
     fun stopPlayer() {
+        stopMeter()
+        player?.let {
+            runCatching { if (it.isPlaying) it.stop() }
+            runCatching { it.reset() }
+        }
+        playerActive = false
+        GadgetState.setNowPlaying(null)
+    }
+
+    /** Release the player instance outright (a broken instance, or shutdown). */
+    private fun releasePlayer() {
         stopMeter()
         player?.let { runCatching { it.stop() }; it.release() }
         player = null
+        playerActive = false
         GadgetState.setNowPlaying(null)
     }
 
     fun togglePause() {
+        // An idle (reset) player throws on start(): only a player
+        // holding a playback may be toggled (round-9).
+        if (!playerActive) return
         player?.let { if (it.isPlaying) it.pause() else it.start() }
     }
 
     fun isPlaying() = player?.isPlaying == true
 
     fun release() {
-        stopPlayer()
+        releasePlayer()
     }
 
     companion object {

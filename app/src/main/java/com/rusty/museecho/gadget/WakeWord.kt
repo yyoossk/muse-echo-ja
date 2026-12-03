@@ -116,6 +116,20 @@ class WakeWord(
     @Volatile
     private var sensitivity = Sensitivity.HIGH
 
+    /**
+     * The segment gate's false-trigger backoff (round-9
+     * lightweighting, see [GateBackoff]): the service reports wakes
+     * that heard no speech and turns that did hear speech; the
+     * listen loop reads the current boost into its gate per chunk.
+     */
+    private val gateBackoff = GateBackoff()
+
+    /** A wake ended with no speech heard (the service's no-speech-wake path). */
+    fun noteNoSpeechWake(nowMs: Long = System.currentTimeMillis()) = gateBackoff.onNoSpeechWake(nowMs)
+
+    /** A turn actually heard speech: any gate tightening ends. */
+    fun noteSpeechHeard() = gateBackoff.onSpeech()
+
     /** Low-memory mode (see [WakeMemory]): smaller buffers, and the model
      * is unloaded whenever listening stops. Set by the latest [start]. */
     @Volatile
@@ -413,6 +427,10 @@ class WakeWord(
                 // a lone loud chunk (a door, a cup) never does, a
                 // sustained segment does — and when it opens, the
                 // pre-roll replay below hands Vosk the onset whole.
+                // The false-trigger backoff (round-9 lightweighting,
+                // see GateBackoff): after repeated no-speech wakes the
+                // gate temporarily demands a longer sustained segment.
+                segmentGate.sustainedBoost = gateBackoff.sustainedBoost(now)
                 val decision = segmentGate.onFrame(
                     WakeGate.isLoud(level, sensitivity.gateRms, noiseFloor, sensitivity.overFloor))
                 if (decision != SpeechSegmentGate.Decision.BLOCKED) {

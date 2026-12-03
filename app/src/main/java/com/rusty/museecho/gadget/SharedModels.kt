@@ -36,6 +36,37 @@ import java.io.File
  * if the shared copy ever vanishes, the private fallback and the
  * ordinary re-download cover it).
  */
+/**
+ * A memoised directory resolution (round-9 lightweighting):
+ * [SharedModels.resolveDir] probes the shared folder's completeness
+ * on every call, and model lookups happen on hot paths (every
+ * transcription, every listener start). The resolved directory is
+ * cached until [invalidate]; every code path that installs, deletes
+ * or restores a model invalidates, so a stale directory is never
+ * served after the on-disk state changes. Pure apart from the
+ * resolver, so it is unit-testable.
+ */
+class DirMemo {
+    @Volatile
+    private var cached: File? = null
+
+    /** The cached directory, resolving (once) through [resolver] when the cache is empty. */
+    fun resolve(resolver: () -> File): File {
+        cached?.let { return it }
+        synchronized(this) {
+            cached?.let { return it }
+            val resolved = resolver()
+            cached = resolved
+            return resolved
+        }
+    }
+
+    /** Drop the cached directory; the next [resolve] resolves again. */
+    fun invalidate() {
+        synchronized(this) { cached = null }
+    }
+}
+
 object SharedModels {
     /** The shared folder's name at the shared-storage root. */
     const val ROOT_NAME = "MuseEchoModels"

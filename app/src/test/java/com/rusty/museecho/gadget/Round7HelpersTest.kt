@@ -50,6 +50,28 @@ class Round7HelpersTest {
     }
 
     @Test
+    fun grammarCacheServesFromMemoryAfterTheFileIsGone() {
+        // Round-9: the in-memory layer — once a grammar has been
+        // built (or read), deleting its cache file does not force
+        // a rebuild; clear() drops the memory layer too.
+        val dir = Files.createTempDirectory("grammar-cache-mem").toFile()
+        var builds = 0
+        val entries = listOf("ねえ ミューズ", "[unk]")
+        val first = GrammarCache.grammar(dir, entries, "stamp-mem") { builds++; "grammar-mem" }
+        assertEquals("grammar-mem", first)
+        dir.listFiles()?.forEach { it.delete() }
+        val second = GrammarCache.grammar(dir, entries, "stamp-mem") { builds++; "grammar-rebuilt" }
+        assertEquals("grammar-mem", second)
+        assertEquals(1, builds)
+        GrammarCache.clear(dir)
+        val third = GrammarCache.grammar(dir, entries, "stamp-mem") { builds++; "grammar-rebuilt" }
+        assertEquals("grammar-rebuilt", third)
+        assertEquals(2, builds)
+        GrammarCache.clear(dir)
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun grammarModelStampChangesWithTheModelFolder() {
         val dir = Files.createTempDirectory("wake-model").toFile()
         File(dir, "am").mkdirs()

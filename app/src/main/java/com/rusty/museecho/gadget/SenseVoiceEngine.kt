@@ -210,6 +210,12 @@ object SenseVoiceEngine {
         // (round-8, see AudioPrep); a fresh pass otherwise.
         val frameCount = (totalSamples + VoiceTrim.FRAME_SAMPLES - 1) / VoiceTrim.FRAME_SAMPLES
         val energy = frameRms?.takeIf { it.size == frameCount } ?: VoiceTrim.frameRms(pcm16le)
+        // An all-silence STREAMED segment decodes to nothing by
+        // construction (round-9 lightweighting, see StreamSilence):
+        // skip the recogniser work entirely. The one-shot path is
+        // untouched — a whole note still goes through the ordinary
+        // flow, whose empty result the caller already handles.
+        if (streaming && StreamSilence.allSilent(energy)) return ""
         val ranges = VoiceChunks.splitRanges(totalSamples, energy, VoiceTrim.FRAME_SAMPLES)
         val texts = ArrayList<String>(ranges.size)
         // Decode at audio priority: on the Echo's four A53s an

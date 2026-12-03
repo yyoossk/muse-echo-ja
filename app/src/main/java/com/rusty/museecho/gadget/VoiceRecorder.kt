@@ -84,6 +84,16 @@ class VoiceRecorder(
     @Volatile
     var sealedConsumer: ((ByteArray) -> Unit)? = null
 
+    /**
+     * The stream batch size for the current note, in frames
+     * (round-9 lightweighting, see [StreamBatchPolicy]): the
+     * service installs a provider that enlarges the batch under
+     * thermal or memory pressure; the default is the normal batch,
+     * exactly the pre-round-9 behaviour.
+     */
+    @Volatile
+    var streamBatchFrames: () -> Int = { VoiceChunks.BATCH_FRAMES }
+
     /** Bytes handed to [sealedConsumer] during the current note (the rest is still in the live note). */
     private var drainedBytes = 0
 
@@ -296,11 +306,21 @@ class VoiceRecorder(
                                 val sealed = live.sealedFrameCount()
                                 val drain = VoiceChunks.streamDrainFrames(
                                     sealed, live.sealedRms(sealed), VoiceTrim.FRAME_SAMPLES,
-                                    live.trailingSilenceFrames())
+                                    live.trailingSilenceFrames(), streamBatchFrames())
                                 if (drain > 0) {
-                                    val (segPcm, _) = live.drainSealed(drain)
+                                    val (segPcm, segRms) = live.drainSealed(drain)
                                     drainedBytes += segPcm.size
-                                    streamSink(segPcm)
+                                    // An all-silence segment is
+                                    // drained and discarded without
+                                    // reaching the transcription
+                                    // stream (round-9 lightweighting,
+                                    // see StreamSilence): it could
+                                    // only decode to nothing. A
+                                    // segment with any frame at the
+                                    // speech floor is never skipped.
+                                    if (!StreamSilence.allSilent(segRms)) {
+                                        streamSink(segPcm)
+                                    }
                                 }
                             }
                         }

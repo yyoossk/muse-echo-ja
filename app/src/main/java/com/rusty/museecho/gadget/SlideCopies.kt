@@ -60,6 +60,30 @@ object SlideCopies {
         copyFile(cacheDir, source).takeIf { it.isFile && it.length() > 0L }
 
     /**
+     * Generate [source]'s copy NOW (round-7 lightweighting, item
+     * 12 — mirrored from Muse Home in round 9): decode the source
+     * at display size and write the copy, so an imported photo
+     * never pays its full-size decode at display time. The decode
+     * goes through [ImageCache.cached], whose sampled decode
+     * applies the Downscale sampling and the OpaqueDecodePolicy
+     * RGB_565 rule. Called by the photo import paths on their
+     * background threads. Returns the copy, or null on any
+     * failure — the display path then falls back to generating it
+     * on first display, exactly as before.
+     */
+    fun generateCopy(cacheDir: File, source: File): File? {
+        if (freshCopy(cacheDir, source) != null) return freshCopy(cacheDir, source)
+        val bmp = runCatching {
+            ImageCache.cached(
+                source,
+                EchoCommands.SCREEN_W,
+                EchoCommands.SCREEN_H,
+            )
+        }.getOrNull() ?: return null
+        return writeCopy(cacheDir, source, bmp)
+    }
+
+    /**
      * Write [bitmap] (the display-sized decode of [source]) as
      * [source]'s copy. Returns the copy on success, null on any
      * failure. Called on a background thread by the slideshow.

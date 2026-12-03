@@ -60,7 +60,26 @@ class Speaker(
     // The init callback can fire inside the constructor (on failure), before
     // `tts` is assigned, so it's always handled on the next main-loop turn.
     private var engine: String? = null
-    private var tts: TextToSpeech = TextToSpeech(appContext, { status -> main.post { onInit(status, retried = false) } }, engine)
+    private var tts: TextToSpeech = createTts(retried = false)
+
+    /** Build the engine instance (the initializer's and the rebind's one construction site). */
+    private fun createTts(retried: Boolean): TextToSpeech =
+        TextToSpeech(appContext, { status -> main.post { onInit(status, retried) } }, engine)
+
+    /**
+     * Replace a dead engine with a fresh instance (round-9
+     * lightweighting, see [TtsRebindPolicy]): the old engine is shut
+     * down and a new one created against the same engine name; its
+     * init callback re-runs [configure] when it comes up, so the
+     * NEXT utterance speaks even when the retried one still lands
+     * before the new engine is ready.
+     */
+    private fun rebindTts() {
+        runCatching { tts.stop() }
+        runCatching { tts.shutdown() }
+        systemAvailable = false
+        tts = createTts(retried = false)
+    }
 
     private val startedAt = ConcurrentHashMap<String, Long>()
 
@@ -72,7 +91,7 @@ class Speaker(
             if (engine != null) {
                 tts.shutdown()
                 this.engine = engine
-                tts = TextToSpeech(appContext, { status -> main.post { onInit(status, retried = true) } }, engine)
+                tts = createTts(retried = true)
                 return
             }
         }
@@ -305,8 +324,13 @@ class Speaker(
         systemPauseMs = SentencePause.clampMs(sentencePauseMs())
         systemWait = waitFor
         currentPiece = -1
+        queueRetried = false
         queuePiecesFrom(0)
     }
+
+    /** Whether the current queue already used its one engine rebind (see [TtsRebindPolicy]). */
+    @Volatile
+    private var queueRetried = false
 
     /** Queue [activePieces] from index [start]; the first goes with QUEUE_FLUSH. */
     private fun queuePiecesFrom(start: Int) {
@@ -314,6 +338,9 @@ class Speaker(
         if (start > pieces.lastIndex) return
         // A re-queue (skip) replaces the pending waiter's utterance id.
         lastPieceId?.let { pending.remove(it) }
+        var attempts = 0
+        var failures = 0
+        var lastPieceFailed = false
         for ((j, i) in (start..pieces.lastIndex).withIndex()) {
             val (english, piece) = pieces[i]
             if (j > 0 && systemPauseMs > 0) {
@@ -328,12 +355,42 @@ class Speaker(
                 systemWait?.let { pending[id] = it }
             }
             val mode = if (j == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            if (tts.speak(piece, mode, systemParams, id) != TextToSpeech.SUCCESS && i == pieces.lastIndex) {
-                pending.remove(id)
-                systemWait?.complete(false)
+            attempts++
+            if (tts.speak(piece, mode, systemParams, id) != TextToSpeech.SUCCESS) {
+                failures++
+                if (i == pieces.lastIndex) lastPieceFailed = true
             }
         }
+        // A wholesale failure — every speak call refused — means the
+        // engine died mid-life (round-9 lightweighting, see
+        // TtsRebindPolicy): rebind ONCE and retry this queue ONCE.
+        // The waiter's failure completion below is deferred until
+        // the retry has had its chance, so a recovered engine still
+        // completes it normally through the utterance callbacks.
+        if (attempts > 0 && failures == attempts &&
+            TtsRebindPolicy.shouldRebind(queueRetried, TtsRebindPolicy.TTS_ERROR)
+        ) {
+            queueRetried = true
+            lastPieceId?.let { pending.remove(it) }
+            rebindTts()
+            queuePiecesFrom(start)
+            return
+        }
+        if (lastPieceFailed) {
+            lastPieceId?.let { pending.remove(it) }
+            systemWait?.complete(false)
+        }
     }
+
+    /**
+     * The fixed-phrase file player, reused across plays (round-9
+     * lightweighting): one MediaPlayer, reset between plays instead
+     * of created per phrase. Guarded by [fixedPlayerLock]; on any
+     * error the instance is released and dropped, so a broken player
+     * is never reused — the next play builds a fresh one.
+     */
+    private val fixedPlayerLock = Any()
+    private var fixedPlayer: android.media.MediaPlayer? = null
 
     /**
      * Play a fixed phrase's cached synthesis (see
@@ -342,36 +399,43 @@ class Speaker(
      * exactly as if the cache didn't exist.
      */
     private fun playFixedFile(file: java.io.File, text: String): Boolean {
-        val player = android.media.MediaPlayer()
-        return try {
-            player.setDataSource(file.absolutePath)
-            player.setAudioAttributes(
-                android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            val volume = speechVolume().coerceIn(0f, 1f)
-            player.setVolume(volume, volume)
-            player.setOnCompletionListener { p ->
-                GadgetState.setSpeaking(false)
-                current = ""
-                p.release()
-            }
-            player.setOnErrorListener { p, _, _ ->
-                GadgetState.setSpeaking(false)
-                current = ""
-                p.release()
+        synchronized(fixedPlayerLock) {
+            val player = fixedPlayer ?: android.media.MediaPlayer().also { fixedPlayer = it }
+            return try {
+                player.reset()
+                player.setDataSource(file.absolutePath)
+                player.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                val volume = speechVolume().coerceIn(0f, 1f)
+                player.setVolume(volume, volume)
+                player.setOnCompletionListener { p ->
+                    GadgetState.setSpeaking(false)
+                    current = ""
+                    synchronized(fixedPlayerLock) { runCatching { p.reset() } }
+                }
+                player.setOnErrorListener { p, _, _ ->
+                    GadgetState.setSpeaking(false)
+                    current = ""
+                    synchronized(fixedPlayerLock) {
+                        runCatching { p.release() }
+                        if (fixedPlayer === p) fixedPlayer = null
+                    }
+                    true
+                }
+                player.prepare()
+                current = text
+                GadgetState.setSpeaking(true)
+                player.start()
                 true
+            } catch (e: Exception) {
+                runCatching { player.release() }
+                if (fixedPlayer === player) fixedPlayer = null
+                false
             }
-            player.prepare()
-            current = text
-            GadgetState.setSpeaking(true)
-            player.start()
-            true
-        } catch (e: Exception) {
-            runCatching { player.release() }
-            false
         }
     }
 
@@ -464,6 +528,10 @@ class Speaker(
     }
 
     fun shutdown() {
+        synchronized(fixedPlayerLock) {
+            fixedPlayer?.let { runCatching { it.release() } }
+            fixedPlayer = null
+        }
         tts.shutdown()
     }
 

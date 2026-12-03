@@ -54,14 +54,23 @@ object SenseVoiceModel {
     fun privateDir(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.filesDir, DIR_NAME)
 
+    /** Memoised [dir] resolution (round-9 lightweighting, see [DirMemo]). */
+    private val dirMemo = DirMemo()
+
     /**
      * The directory [SenseVoice] loads the model from (round-5
      * lightweighting): the shared folder when it holds a complete
      * copy — one download then serves both Muse apps on the device
      * — else this app's private folder (see [SharedModels]).
+     * The resolution is memoised (round-9, see [DirMemo]); installs
+     * and deletions invalidate it via [invalidateDirCache].
      */
-    fun dir(context: Context): File =
+    fun dir(context: Context): File = dirMemo.resolve {
         SharedModels.resolveDir(privateDir(context), SharedModels.sharedDir(context, DIR_NAME)) { presentIn(it) }
+    }
+
+    /** Drop the memoised [dir] resolution (a model install/delete just changed the disk). */
+    fun invalidateDirCache() = dirMemo.invalidate()
 
     /** Where a download installs to: the shared folder when this app may write there, else the private one. */
     fun installDir(context: Context): File =
@@ -179,6 +188,7 @@ object SenseVoiceModel {
                     File(modelDir, MODEL_FILE).delete()
                     File(modelDir, TOKENS_FILE).delete()
                     clearStamps(appCtx, modelDir)
+                    invalidateDirCache()
                     GadgetState.log("音声の文字起こしモデルの検証に失敗したため、モデルを削除しました。もう一度ダウンロードしてください")
                 }
             } finally {
@@ -287,6 +297,7 @@ object SenseVoiceModel {
             clearStamps(appCtx, modelDir)
             GadgetState.log("音声の文字起こしモデル（SenseVoice）をダウンロードしました")
             installed = true
+            invalidateDirCache()
             ensureVerification(appCtx)
             null
         } catch (e: DownloadCancelledException) {

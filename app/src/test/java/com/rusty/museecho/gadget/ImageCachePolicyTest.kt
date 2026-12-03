@@ -21,4 +21,13 @@ class ImageCachePolicyTest {
         assertEquals(ImageCachePolicy.MAX_BYTES, ImageCachePolicy.capacityBytes(512))
         assertEquals(ImageCachePolicy.MAX_BYTES, ImageCachePolicy.capacityBytes(4096))
     }
+
+    @Test
+    fun entryCapDerivesFromCapacityAndClamps() {
+        // One entry per 48 KB of capacity, between 64 and 512.
+        assertEquals(256, ImageCachePolicy.maxEntries(mb(12)))
+        assertEquals(64, ImageCachePolicy.maxEntries(mb(1)))
+        assertEquals(64, ImageCachePolicy.maxEntries(0))
+        assertEquals(512, ImageCachePolicy.maxEntries(mb(64)))
+    }
 }

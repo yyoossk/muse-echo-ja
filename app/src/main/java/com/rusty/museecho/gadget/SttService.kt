@@ -78,6 +78,25 @@ class SttService : Service() {
     @Volatile
     private var lastActivityMs = 0L
 
+    /**
+     * The last few gaps between activities (round-9 lightweighting,
+     * see [SttIdleExit.adaptiveIdleMs]): each new activity appends
+     * the time since the previous one (capped at 2 h), and only the
+     * newest [MAX_GAPS] are kept. Written and read on the decode
+     * thread (the ticker runs there too).
+     */
+    private val activityGaps = ArrayDeque<Long>()
+
+    /** Note activity at [nowMs]: stamp it and record the gap since the previous activity. */
+    private fun recordActivity(nowMs: Long) {
+        val prev = lastActivityMs
+        lastActivityMs = nowMs
+        if (prev > 0L && nowMs > prev) {
+            activityGaps.addLast(minOf(nowMs - prev, SttIdleExit.MAX_GAP_MS))
+            while (activityGaps.size > MAX_GAPS) activityGaps.removeFirst()
+        }
+    }
+
     private val handler = object : Handler(thread.looper) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
@@ -123,7 +142,7 @@ class SttService : Service() {
                     // Building the recogniser is decode-class work:
                     // pin for it, then back to idle (round-7, see
                     // decodeBytes).
-                    lastActivityMs = System.currentTimeMillis()
+                    recordActivity(System.currentTimeMillis())
                     AudioThreads.pinAudioPriority()
                     runCatching { SenseVoiceEngine.preload(applicationContext) }
                     AudioThreads.lowerToBackground()
@@ -189,7 +208,7 @@ class SttService : Service() {
          * thread count (see SenseVoiceConfig.threadsForPath).
          */
         private fun decodeBytes(id: Int, pcm: ByteArray, streaming: Boolean = false, frameRms: DoubleArray? = null): String {
-            lastActivityMs = System.currentTimeMillis()
+            recordActivity(System.currentTimeMillis())
             AudioThreads.pinAudioPriority()
             try {
                 return runCatching {
@@ -236,6 +255,7 @@ class SttService : Service() {
                     nowMs = System.currentTimeMillis(),
                     recognizerResident = SenseVoiceEngine.recognizerResident,
                     streamsOpen = streams.openCount() > 0,
+                    idleMs = SttIdleExit.adaptiveIdleMs(activityGaps.toList()),
                 )
             ) {
                 stopSelf()
@@ -322,5 +342,8 @@ class SttService : Service() {
 
     private companion object {
         const val IDLE_TICK_MS = 60_000L
+
+        /** Inter-activity gaps kept for the adaptive idle bound (see [activityGaps]). */
+        const val MAX_GAPS = 8
     }
 }

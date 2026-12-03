@@ -29,6 +29,17 @@ object GrammarCache {
     const val FILE_SUFFIX = ".grammar.json"
 
     /**
+     * The in-memory layer (round-9 lightweighting): the built
+     * grammar for a fingerprint, held in the process so a listener
+     * restart doesn't even pay the cache file's read. Keyed by the
+     * same [fingerprint] as the file layer, populated on file reads
+     * and on builds, and dropped with the files by [clear]. The
+     * disk behaviour is unchanged — the file is still written, so a
+     * process restart finds it exactly as before.
+     */
+    private val memory = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
      * A fingerprint of everything a built grammar depends on: the
      * grammar's word set (in order — order is part of the built
      * string) and the wake model's stamp (see [modelStamp]).
@@ -77,15 +88,23 @@ object GrammarCache {
      * Best-effort.
      */
     fun clear(cacheDir: File) {
+        memory.clear()
         runCatching { cacheDir.listFiles()?.forEach { it.delete() } }
     }
 
     fun grammar(cacheDir: File, entries: List<String>, modelStamp: String, build: () -> String): String {
-        val file = File(cacheDir, fileNameFor(fingerprint(entries, modelStamp)))
+        val fp = fingerprint(entries, modelStamp)
+        memory[fp]?.let { return it }
+        val file = File(cacheDir, fileNameFor(fp))
         if (isUsable(file)) {
-            runCatching { return file.readText(Charsets.UTF_8) }
+            runCatching {
+                val text = file.readText(Charsets.UTF_8)
+                memory[fp] = text
+                return text
+            }
         }
         val built = build()
+        memory[fp] = built
         runCatching {
             cacheDir.mkdirs()
             file.writeText(built, Charsets.UTF_8)

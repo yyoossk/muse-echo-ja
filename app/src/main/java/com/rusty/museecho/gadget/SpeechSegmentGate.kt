@@ -56,6 +56,16 @@ class SpeechSegmentGate(
     var isOpen: Boolean = false
         private set
 
+    /**
+     * Extra sustained chunks currently required before the gate
+     * opens (round-9 lightweighting, see [GateBackoff]): the false-
+     * trigger backoff raises this after repeated no-speech wakes.
+     * The effective requirement is [sustainedFrames] + this, capped
+     * at [MAX_SUSTAINED_FRAMES]; at the default 0 the gate behaves
+     * exactly as it always has.
+     */
+    var sustainedBoost: Int = 0
+
     /** How many pre-roll chunks the caller should replay on the frame that returns [Decision.OPENED]. */
     fun preRollToReplay(): Int = if (isOpen) preRollFrames else 0
 
@@ -83,7 +93,7 @@ class SpeechSegmentGate(
             return Decision.BLOCKED
         }
         consecutiveSpeech++
-        if (consecutiveSpeech < sustainedFrames) return Decision.BLOCKED
+        if (consecutiveSpeech < (sustainedFrames + sustainedBoost).coerceAtMost(MAX_SUSTAINED_FRAMES)) return Decision.BLOCKED
         isOpen = true
         quietWhileOpen = 0
         return Decision.OPENED
@@ -110,5 +120,8 @@ class SpeechSegmentGate(
 
         /** ~2.5 s of quiet closes the gate — the listener's existing HOLD_MS, in 100 ms chunks. */
         const val DEFAULT_HANGOVER_FRAMES = 25
+
+        /** The effective sustained requirement never exceeds this, however large a boost is set. */
+        const val MAX_SUSTAINED_FRAMES = 8
     }
 }

@@ -270,6 +270,10 @@ object ModelBackup {
                 if (!stagedWake.renameTo(target)) {
                     stagedWake.copyRecursively(target, overwrite = true)
                 }
+                // The restored model replaced whatever was there:
+                // the memoised directory resolution is stale now
+                // (round-9 lightweighting, see DirMemo).
+                WakeModel.invalidateDirCache()
             }
             GadgetState.log("モデルを控えから戻しました")
             null

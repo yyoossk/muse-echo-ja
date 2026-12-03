@@ -58,6 +58,29 @@ class LruByteCacheTest {
     }
 
     @Test
+    fun countCapEvictsLruDespiteByteRoom() {
+        // Round-9: a cache with byte room to spare still sheds its
+        // least-recently-used entries past the entry-count cap.
+        val c = LruByteCache<String, ByteArray>(1_000_000, maxEntries = 3) { it.size.toLong() }
+        c.put("a", ByteArray(4))
+        c.put("b", ByteArray(4))
+        c.put("c", ByteArray(4))
+        c.get("a") // a is warmer than b and c
+        c.put("d", ByteArray(4)) // 4 entries > cap 3: b (coldest) goes
+        assertEquals(3, c.size)
+        assertNull(c["b"])
+        assertEquals(4, c["a"]!!.size)
+        assertEquals(4, c["d"]!!.size)
+    }
+
+    @Test
+    fun defaultCountCapIsUnbounded() {
+        val c = cache(1_000_000)
+        repeat(600) { c.put("k$it", ByteArray(4)) }
+        assertEquals(600, c.size)
+    }
+
+    @Test
     fun clearEmpties() {
         val c = cache(100)
         c.put("a", ByteArray(10))

@@ -25,14 +25,23 @@ object WakeModel {
     fun privateDir(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.filesDir, WakeWord.MODEL_DIR_NAME)
 
+    /** Memoised [dir] resolution (round-9 lightweighting, see [DirMemo]). */
+    private val dirMemo = DirMemo()
+
     /**
      * The directory [WakeWord] loads the model from (round-5
      * lightweighting): the shared folder when it holds a complete
      * copy — one download then serves both Muse apps on the device
      * — else this app's private folder (see [SharedModels]).
+     * The resolution is memoised (round-9, see [DirMemo]); installs
+     * and restores invalidate it via [invalidateDirCache].
      */
-    fun dir(context: Context): File =
+    fun dir(context: Context): File = dirMemo.resolve {
         SharedModels.resolveDir(privateDir(context), SharedModels.sharedDir(context, WakeWord.MODEL_DIR_NAME)) { presentIn(it) }
+    }
+
+    /** Drop the memoised [dir] resolution (a model install/delete/restore just changed the disk). */
+    fun invalidateDirCache() = dirMemo.invalidate()
 
     /** Where a download installs to: the shared folder when this app may write there, else the private one. */
     fun installDir(context: Context): File =
@@ -232,6 +241,7 @@ object WakeModel {
             if (!present(appCtx)) return@withContext "モデルを置けませんでした"
             GadgetState.log("ウェイクワードの音声モデルをダウンロードしました")
             installed = true
+            invalidateDirCache()
             null
         } catch (e: DownloadCancelledException) {
             DownloadControl.CANCELLED_MESSAGE

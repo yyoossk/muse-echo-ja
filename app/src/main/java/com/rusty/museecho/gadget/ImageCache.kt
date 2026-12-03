@@ -17,7 +17,12 @@ import java.io.File
  * command threads, and a rare duplicate decode on a race is
  * harmless.
  */
-class LruByteCache<K, V>(private val capacityBytes: Long, private val sizeOf: (V) -> Long) {
+class LruByteCache<K, V>(
+    private val capacityBytes: Long,
+    /** Most entries held at once, whatever the byte room (round-9 lightweighting); unbounded by default. */
+    private val maxEntries: Int = Int.MAX_VALUE,
+    private val sizeOf: (V) -> Long,
+) {
     private val map = LinkedHashMap<K, V>(16, 0.75f, true)
 
     var bytes: Long = 0
@@ -37,7 +42,7 @@ class LruByteCache<K, V>(private val capacityBytes: Long, private val sizeOf: (V
             map[key] = value
             bytes += cost
             val it = map.entries.iterator()
-            while (bytes > capacityBytes && it.hasNext()) {
+            while ((bytes > capacityBytes || map.size > maxEntries) && it.hasNext()) {
                 val e = it.next()
                 if (e.key == key) continue
                 bytes -= sizeOf(e.value)
@@ -127,6 +132,18 @@ object ImageCachePolicy {
         val mb = (memoryClassMb / 16).coerceIn(4, 24)
         return mb * 1024L * 1024L
     }
+
+    /**
+     * The most entries a cache of [capacityBytes] may hold
+     * (round-9 lightweighting): the byte cap alone lets thousands
+     * of tiny entries accumulate (each a key string, a bitmap and
+     * map overhead the byte count understates), so the count is
+     * capped too — roughly one entry per 48 KB of capacity,
+     * clamped so small caches still hold a working set and large
+     * ones stay bounded.
+     */
+    fun maxEntries(capacityBytes: Long): Int =
+        (capacityBytes / (48 * 1024)).toInt().coerceIn(64, 512)
 }
 
 object ImageCache {
@@ -137,7 +154,7 @@ object ImageCache {
     private class Entry(val bitmap: Bitmap, val generation: Int)
 
     @Volatile
-    private var cache = LruByteCache<String, Entry>(CAPACITY_BYTES) { it.bitmap.byteCount.toLong() }
+    private var cache = LruByteCache<String, Entry>(CAPACITY_BYTES, ImageCachePolicy.maxEntries(CAPACITY_BYTES)) { it.bitmap.byteCount.toLong() }
 
     @Volatile
     private var installedCapacity = CAPACITY_BYTES
@@ -161,7 +178,7 @@ object ImageCache {
         val capacity = ImageCachePolicy.capacityBytes(memoryClassMb)
         if (capacity == installedCapacity) return
         installedCapacity = capacity
-        cache = LruByteCache(capacity) { it.bitmap.byteCount.toLong() }
+        cache = LruByteCache(capacity, ImageCachePolicy.maxEntries(capacity)) { it.bitmap.byteCount.toLong() }
     }
 
     /** Current cached bytes (diagnostics/tests). */

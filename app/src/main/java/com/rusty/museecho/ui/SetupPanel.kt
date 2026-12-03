@@ -1006,7 +1006,18 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                     TextButton(onClick = {
                         ghMessage = "確認中…"
                         uiScope.launch {
-                            when (val r = GithubUpdater(context.applicationContext).checkDetailed()) {
+                            // No validated network: no HTTP attempt —
+                            // the offline outcome surfaces through the
+                            // same Failed presentation as a failed
+                            // check (round-9, see UpdateGatePolicy).
+                            val r = if (com.rusty.museecho.update.UpdateGatePolicy.shouldAttempt(
+                                    com.rusty.museecho.update.isValidated(context.applicationContext))
+                            ) {
+                                GithubUpdater(context.applicationContext).checkDetailed()
+                            } else {
+                                GithubCheck.Failed("更新を確認できませんでした： ネットワークに接続していません")
+                            }
+                            when (r) {
                                 is GithubCheck.Available ->
                                     if (r.release.tag == UpdateSkip.skippedTag(context.applicationContext)) {
                                         ghMessage = "タグ ${r.release.tag} は「この版は表示しない」設定です（今のタグ： ${BuildConfig.BUILD_TAG}）"

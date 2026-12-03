@@ -21,7 +21,7 @@ import okhttp3.Request
 
 /** A small JSON-file-backed value with a StateFlow, for the Echo's home-screen boards. */
 open class JsonFileState<T>(private val file: File, private val serializer: kotlinx.serialization.KSerializer<T>, private val default: T) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    protected val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     /**
      * The file is read on first access, not at construction
@@ -41,7 +41,7 @@ open class JsonFileState<T>(private val file: File, private val serializer: kotl
 
     private val _value: MutableStateFlow<T> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         val loaded = runCatching { json.decodeFromString(serializer, file.readText()) }.getOrDefault(default)
-        lastWritten = runCatching { json.encodeToString(serializer, loaded) }.getOrNull()
+        lastWritten = runCatching { encode(loaded) }.getOrNull()
         MutableStateFlow(loaded)
     }
     val value: StateFlow<T> get() = _value.asStateFlow()
@@ -85,6 +85,17 @@ open class JsonFileState<T>(private val file: File, private val serializer: kotl
         return next
     }
 
+    /**
+     * Encode [value] for the file (round-9 lightweighting): the
+     * default is the whole-document encode [flush] has always done.
+     * List stores override it with an [EntryEncoder], so the
+     * entries a flush didn't change are not re-encoded — the
+     * document still leaves as ONE string through the same
+     * tmp-file + rename write, so the on-disk format and the
+     * write's atomicity are unchanged.
+     */
+    protected open fun encode(value: T): String = json.encodeToString(serializer, value)
+
     /** Write the current value to the file now, if it is newer than the file. */
     @Synchronized
     fun flush() {
@@ -94,7 +105,7 @@ open class JsonFileState<T>(private val file: File, private val serializer: kotl
         dirty = false
         val snapshot = _value.value
         runCatching {
-            val encoded = json.encodeToString(serializer, snapshot)
+            val encoded = encode(snapshot)
             // The differential write (round-6 lightweighting): an
             // update that lands on the value the file already holds
             // — a toggle flipped twice inside the debounce window, a
@@ -145,6 +156,57 @@ open class JsonFileState<T>(private val file: File, private val serializer: kotl
     }
 }
 
+/**
+ * Per-entry encode caching for the list stores (round-9
+ * lightweighting). A store's flush encodes its whole document; for
+ * the list stores (history, quick actions) almost every entry is
+ * unchanged from the last flush — a history append re-encoded all
+ * 50 exchanges to add one. [EntryEncoder] encodes each entry once
+ * and caches the result by the entry's own equality, so a flush
+ * only pays for the entries that are actually new.
+ *
+ * This is an ENCODE-layer diff only, deliberately: the store still
+ * writes one complete JSON document through the tmp-file + atomic
+ * rename in [JsonFileState.flush] — a partial on-disk write would
+ * corrupt the store, so nothing about the file layout changes, and
+ * [encodeList]'s output is byte-identical to encoding the whole
+ * list at once (asserted by test).
+ *
+ * The cache is bounded ([MAX_ENTRIES], eldest evicted): a long
+ * session's history churn must not grow it without limit; an
+ * evicted entry simply encodes again on its next flush.
+ */
+class EntryEncoder<E>(private val encodeOne: (E) -> String) {
+    private val cache = object : LinkedHashMap<E, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<E, String>): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    private var encodes = 0
+
+    /** "[" + the entries' encodings joined by "," + "]" — the whole-list encoding, entry by entry. */
+    @Synchronized
+    fun encodeList(entries: List<E>): String {
+        val sb = StringBuilder()
+        sb.append('[')
+        entries.forEachIndexed { i, e ->
+            if (i > 0) sb.append(',')
+            sb.append(cache.getOrPut(e) { encodes++; encodeOne(e) })
+        }
+        sb.append(']')
+        return sb.toString()
+    }
+
+    /** How many real encodes have happened (cache misses); for tests. */
+    @Synchronized
+    fun encodeCount(): Int = encodes
+
+    companion object {
+        /** Most entry encodings held at once. */
+        const val MAX_ENTRIES = 128
+    }
+}
+
 /** The pinned note on the home screen: a titled list (or a single line of text). */
 @Serializable
 data class PinnedNote(val title: String = "", val items: List<String> = emptyList())
@@ -184,6 +246,11 @@ class Notes(file: File) : JsonFileState<PinnedNote>(file, PinnedNote.serializer(
 data class Exchange(val at: Long, val heard: String, val reply: String, val source: String? = null)
 
 class History(file: File, private val retention: Int = MAX) : JsonFileState<List<Exchange>>(file, ListSerializer(Exchange.serializer()), emptyList()) {
+    /** Per-entry encode cache (round-9, see [EntryEncoder]): an append re-encodes only the new exchange. */
+    private val entryEncoder = EntryEncoder<Exchange> { e -> json.encodeToString(Exchange.serializer(), e) }
+
+    override fun encode(value: List<Exchange>): String = entryEncoder.encodeList(value)
+
     fun add(e: Exchange) = update { (it + e).takeLast(retention) }
 
     companion object {
