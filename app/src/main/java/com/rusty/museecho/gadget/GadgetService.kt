@@ -286,10 +286,22 @@ class GadgetService : Service() {
         // SecondTick): the UI's clocks and countdown labels collect
         // it instead of each running its own timer loop. Aligned to
         // the wall-clock second so displayed times flip together.
+        // While the display is off the driver suspends instead
+        // (round-13 lightweighting, see TickWake): the tick's only
+        // consumers are those on-screen displays, so advancing it
+        // all night buys nothing — a screen-on or clock-change
+        // signal wakes the driver and it catches the displays up
+        // at once.
         scope.launch {
             while (true) {
-                delay(SecondTick.delayToNextSecond(System.currentTimeMillis()))
-                SecondTick.advance(System.currentTimeMillis())
+                if (getSystemService(android.os.PowerManager::class.java)?.isInteractive == false) {
+                    val wakeAt = TickWake.epoch.value
+                    TickWake.epoch.first { it != wakeAt }
+                    SecondTick.advance(System.currentTimeMillis())
+                } else {
+                    delay(SecondTick.delayToNextSecond(System.currentTimeMillis()))
+                    SecondTick.advance(System.currentTimeMillis())
+                }
             }
         }
         // The periodic backup export moves to the OS job scheduler
@@ -540,6 +552,18 @@ class GadgetService : Service() {
                     Intent.ACTION_SCREEN_ON -> {
                         GadgetState.setUiUpdatesPaused(false)
                         setLightWatching(true)
+                        // Wake the suspended ticks (round-13
+                        // lightweighting, see TickWake): the clocks
+                        // must be right the moment they're seen, and
+                        // a deadline may need its fine tick again.
+                        TickWake.bump()
+                    }
+                    Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> {
+                        // The wall clock moved under the suspended
+                        // ticks: wake them to re-read their
+                        // deadlines against the new time (round-13
+                        // lightweighting, see TickWake).
+                        TickWake.bump()
                     }
                 }
             }
@@ -549,6 +573,8 @@ class GadgetService : Service() {
             android.content.IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
             },
         )
         // Power changes re-ask a deferred preload (round-4
@@ -1267,27 +1293,57 @@ class GadgetService : Service() {
                     speaker.speak(TimerCountdown.word(n))
                 }
             }
-            // The tick coarsens while the screen is off (round-8
-            // lightweighting, see TimerTickPolicy): far from any
-            // deadline the loop sleeps up to 30 s instead of
-            // waking every second all night. The sleep NEVER
-            // exceeds the time to the nearest deadline, so a
-            // timer still rings at its exact moment, and a change
-            // to the timer set wakes the loop immediately, so a
-            // newly set short timer is never late either.
+            // The tick suspends while the screen is off (round-13
+            // lightweighting, see TimerTickPolicy.suspendMs): far
+            // from any deadline the loop no longer wakes every
+            // 30 s (the round-8 coarsening) just to find nothing
+            // due — it sleeps until the deadline's fine window
+            // opens, or, with no deadline at all, until a wake
+            // signal. The wakes are the timer set changing (a newly
+            // set short timer is never late) and the screen/time
+            // signals (see TickWake). The suspension never crosses
+            // the fine window, so a timer still rings at its exact
+            // moment on the 1-second tick, exactly as before; where
+            // suspension doesn't apply, the round-8 delay policy
+            // answers as it always has.
             val snapshot = timers.items.value
             val screenOff = getSystemService(android.os.PowerManager::class.java)?.isInteractive == false
-            val sleepMs = TimerTickPolicy.delayMs(
+            val nearestDue = TimerTickPolicy.nearestDueInMs(snapshot.map { it.dueAtMs }, System.currentTimeMillis())
+            val ringingNow = timers.ringing.value.isNotEmpty()
+            val suspendMs = TimerTickPolicy.suspendMs(
                 screenOff = screenOff,
-                nearestDueInMs = TimerTickPolicy.nearestDueInMs(snapshot.map { it.dueAtMs }, System.currentTimeMillis()),
-                ringing = timers.ringing.value.isNotEmpty(),
+                nearestDueInMs = nearestDue,
+                ringing = ringingNow,
             )
-            if (sleepMs > TimerTickPolicy.FINE_MS) {
-                kotlinx.coroutines.withTimeoutOrNull(sleepMs) {
-                    timers.items.first { it != snapshot }
+            if (suspendMs != null) {
+                val wakeAt = TickWake.epoch.value
+                if (suspendMs == TimerTickPolicy.SUSPEND_INDEFINITE_MS) {
+                    awaitTickWake(snapshot, wakeAt)
+                } else {
+                    kotlinx.coroutines.withTimeoutOrNull(suspendMs) { awaitTickWake(snapshot, wakeAt) }
                 }
             } else {
-                delay(sleepMs)
+                delay(
+                    TimerTickPolicy.delayMs(
+                        screenOff = screenOff,
+                        nearestDueInMs = nearestDue,
+                        ringing = ringingNow,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Sleep until the timer set changes or a screen/time wake
+     * signal lands (round-13 lightweighting, see [TickWake]) —
+     * whichever comes first; the loser is cancelled.
+     */
+    private suspend fun awaitTickWake(snapshot: List<com.rusty.museecho.integrations.Countdown>, wakeAt: Int) {
+        kotlinx.coroutines.coroutineScope {
+            kotlinx.coroutines.selects.select {
+                async { timers.items.first { it != snapshot } }.onAwait { }
+                async { TickWake.epoch.first { it != wakeAt } }.onAwait { }
             }
         }
     }
@@ -1787,6 +1843,23 @@ class GadgetService : Service() {
             GadgetState.setTalk(Talk.ERROR)
             return false
         }
+        // Recogniser pre-warm (round-13 lightweighting): when this
+        // note is headed for on-device transcription and the
+        // recogniser is not resident — after the :stt idle release
+        // or process exit, or before the first note — its 239 MB
+        // load otherwise starts only when the note ends, and the
+        // user waits out the whole load after talking. Ask for the
+        // preload now, so the load runs in parallel with the
+        // recording: preloadSenseVoice is fire-and-forget on the
+        // service scope, so starting the recording never waits for
+        // it, and the :stt process handles its requests on a single
+        // thread, so this note's transcription queues behind the
+        // in-flight load instead of starting a second one (the
+        // engine's build is synchronised besides). A note that ends
+        // in silence simply leaves the recogniser resident under
+        // the ordinary idle-release rules, and a missing model or a
+        // failed load leaves the audio fallback exactly as it was.
+        if (trimLive) preloadSenseVoice()
         if (!followUp) {
             GadgetState.setHeard("")
             GadgetState.setReply("")

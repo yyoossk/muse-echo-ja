@@ -26,6 +26,14 @@ package com.rusty.museecho.gadget
  * Pure and unit-tested; the exactness property — the returned
  * delay never exceeds the time to the nearest deadline — is
  * pinned by the tests.
+ *
+ * Round 13 takes the screen-off case one step further: instead
+ * of waking every [COARSE_CAP_MS] to re-check, the loop SUSPENDS
+ * until the nearest deadline's fine window opens (see
+ * [suspendMs]), woken early by the timer set changing or by a
+ * screen/time signal (see [TickWake]). [delayMs] remains the
+ * policy for the non-suspended cases — screen on, ringing, or a
+ * deadline inside the fine window all still answer [FINE_MS].
  */
 object TimerTickPolicy {
     /** The tick the loop has always run at, and still runs at near a deadline. */
@@ -53,4 +61,36 @@ object TimerTickPolicy {
     /** Time until the nearest deadline in [dueAtMsList] from [nowMs]; null when the list is empty. */
     fun nearestDueInMs(dueAtMsList: List<Long>, nowMs: Long): Long? =
         dueAtMsList.minOrNull()?.let { it - nowMs }
+
+    /** [suspendMs]'s answer when there is no deadline to wake for: sleep until a wake signal. */
+    const val SUSPEND_INDEFINITE_MS = Long.MAX_VALUE
+
+    /**
+     * How long the tick may suspend outright (round-13
+     * lightweighting), or null when it must not suspend.
+     *
+     * Suspension is the screen-off, nothing-ringing case taken to
+     * its end: instead of the coarsened sleep's periodic re-checks,
+     * the loop sleeps until the nearest deadline's fine window
+     * opens — [nearestDueInMs] minus [FINE_WINDOW_MS] — and relies
+     * on its early wakes (the timer set changing, a screen/time
+     * signal; see [TickWake]) for everything sooner. With no
+     * deadline at all the answer is [SUSPEND_INDEFINITE_MS]: only
+     * a wake can end it, and the only work a wake could be for is
+     * a timer that would arrive through the items flow anyway.
+     *
+     * Null — do not suspend — exactly where [delayMs] answers the
+     * fine tick: screen on, ringing, or a deadline already inside
+     * (or past) the fine window. The exactness property carries
+     * over: a finite suspension plus [FINE_WINDOW_MS] never
+     * exceeds the time to the deadline, so the loop is back on the
+     * 1-second tick before the countdown-voice window and the ring
+     * itself land on the same grid as always.
+     */
+    fun suspendMs(screenOff: Boolean, nearestDueInMs: Long?, ringing: Boolean): Long? {
+        if (!screenOff || ringing) return null
+        val due = nearestDueInMs ?: return SUSPEND_INDEFINITE_MS
+        if (due <= FINE_WINDOW_MS) return null
+        return due - FINE_WINDOW_MS
+    }
 }
