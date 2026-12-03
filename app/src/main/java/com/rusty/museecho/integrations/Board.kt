@@ -32,8 +32,17 @@ open class JsonFileState<T>(private val file: File, private val serializer: kotl
      * actually looks at it — a command, a collector, an update —
      * which for most stores is after the service is already up.
      */
+    /**
+     * The canonical encoding of the value the file currently holds
+     * (round-6 lightweighting, see [flush]): seeded from the loaded
+     * value, replaced on every successful write.
+     */
+    private var lastWritten: String? = null
+
     private val _value: MutableStateFlow<T> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        MutableStateFlow(runCatching { json.decodeFromString(serializer, file.readText()) }.getOrDefault(default))
+        val loaded = runCatching { json.decodeFromString(serializer, file.readText()) }.getOrDefault(default)
+        lastWritten = runCatching { json.encodeToString(serializer, loaded) }.getOrNull()
+        MutableStateFlow(loaded)
     }
     val value: StateFlow<T> get() = _value.asStateFlow()
 
@@ -85,9 +94,24 @@ open class JsonFileState<T>(private val file: File, private val serializer: kotl
         dirty = false
         val snapshot = _value.value
         runCatching {
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(json.encodeToString(serializer, snapshot))
-            tmp.renameTo(file)
+            val encoded = json.encodeToString(serializer, snapshot)
+            // The differential write (round-6 lightweighting): an
+            // update that lands on the value the file already holds
+            // — a toggle flipped twice inside the debounce window, a
+            // watcher re-writing what it already wrote — encodes to
+            // the identical document, and rewriting it would rewrite
+            // the whole file for nothing, so it is not written at
+            // all. True partial writes are unsafe for a JSON
+            // document (any change can shift every later byte, and
+            // a torn write corrupts the whole store), so skipping
+            // the unchanged write is the safe equivalent; the
+            // stores are small (history ≤ 50 entries, notes ≤ 12),
+            // so per-section files would buy nothing either.
+            if (encoded != lastWritten) {
+                val tmp = File(file.path + ".tmp")
+                tmp.writeText(encoded)
+                if (tmp.renameTo(file)) lastWritten = encoded
+            }
         }
     }
 
@@ -199,7 +223,7 @@ data class DayPoint(val date: String, val highF: Int, val lowF: Int, val rainPct
 
 data class Forecast(val hours: List<HourPoint>, val days: List<DayPoint>, val atMs: Long)
 
-class Weather(private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()) {
+class Weather(private val http: OkHttpClient = com.rusty.museecho.gadget.SharedHttp.client(callSeconds = 15)) {
     suspend fun fetch(lat: Double, lon: Double): WeatherNow? = withContext(Dispatchers.IO) {
         val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
             "&current=temperature_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,weather_code" +

@@ -48,10 +48,7 @@ object WakeModel {
     /** Same check [WakeWord.modelPresent] does, without needing the service. */
     fun present(context: Context): Boolean = presentIn(dir(context))
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .build()
+    private val http = SharedHttp.client(connectSeconds = 20, readSeconds = 120)
 
     /**
      * Download and install the model. [onProgress] gets 0..100 while the zip

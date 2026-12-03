@@ -262,9 +262,12 @@ class Speaker(
      * exactly the old behaviour. When [waitFor] is given, it completes
      * with the last segment.
      */
-    private fun queueSystem(text: String, waitFor: CompletableDeferred<Boolean>?) {
-        val segments = SentenceLang.split(text).ifEmpty { listOf(SentenceLang.Segment(text, false)) }
-        systemHasEnglishVoice = segments.any { it.english } && englishVoice() != null
+    private fun queueSystem(text: String, waitFor: CompletableDeferred<Boolean>?) =
+        queuePieces(SpeechPieces.build(text), waitFor)
+
+    /** Queue pre-split [pieces] (see [SpeechPieces]) on the system engine. */
+    private fun queuePieces(pieces: List<Pair<Boolean, String>>, waitFor: CompletableDeferred<Boolean>?) {
+        systemHasEnglishVoice = pieces.any { it.first } && englishVoice() != null
         val volume = speechVolume().coerceIn(0f, 1f)
         systemParams = if (volume < 1.0f) {
             android.os.Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) }
@@ -275,10 +278,7 @@ class Speaker(
         // them; language segments only decide which voice each sentence
         // gets. With no pause set this queues the same sentences the
         // engine would have paced itself.
-        activePieces = segments.flatMap { seg ->
-            SentenceSplit.splitSentences(seg.text).ifEmpty { listOf(seg.text) }
-                .map { seg.english to it }
-        }
+        activePieces = pieces
         systemPauseMs = SentencePause.clampMs(sentencePauseMs())
         systemWait = waitFor
         currentPiece = -1
@@ -314,8 +314,16 @@ class Speaker(
 
     /** Speak [text] and wait (up to 2 minutes) until it has been said. */
     suspend fun speakAndWait(rawText: String): Boolean {
-        val text = Markdown.toSpeech(rawText)
-        if (text.isBlank()) return false
+        // Clean and pre-split on arrival, off the caller's thread
+        // (round-6 lightweighting, see SpeechPieces): replies reach
+        // here whole rather than streamed, and the cleaning +
+        // splitting cost grows with the reply, so both run on a
+        // background dispatcher before the first sentence queues.
+        val prepared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val text = Markdown.toSpeech(rawText)
+            if (text.isBlank()) null else text to SpeechPieces.build(text)
+        } ?: return false
+        val (text, pieces) = prepared
         if (route() == TtsRoute.NONE) {
             noteSilent()
             return false
@@ -325,7 +333,7 @@ class Speaker(
         applySpeechPitch()
         current = text
         val done = CompletableDeferred<Boolean>()
-        queueSystem(text, waitFor = done)
+        queuePieces(pieces, waitFor = done)
         return withTimeoutOrNull(120_000) { done.await() } ?: false
     }
 

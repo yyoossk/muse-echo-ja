@@ -212,9 +212,42 @@ object SenseVoiceEngine {
         val threads = SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), SenseVoiceConfig.LONG_NOTE_SECONDS)
         useLock.readLock().lock()
         try {
-            if (recognizer(context, threads) != null) lastUsedMs = System.currentTimeMillis()
+            val rec = recognizer(context, threads) ?: return
+            lastUsedMs = System.currentTimeMillis()
+            warmUp(rec)
         } finally {
             useLock.readLock().unlock()
+        }
+    }
+
+    /** The build stamp the warm-up decode already ran for (see [warmUp]); null when none. */
+    private var warmedStamp: LongArray? = null
+
+    /**
+     * One silent decode against the resident recogniser (round-6
+     * lightweighting): the first real decode otherwise pays the
+     * native side's lazy initialisation — thread pools, allocator
+     * arenas, kernel caches — on the user's first note. The buffer
+     * is one second of silence and the result is discarded here:
+     * it never leaves the engine, let alone reaches a send path.
+     * Runs at most once per recogniser build (tracked by the build
+     * stamp); a release or a rebuild re-arms it.
+     */
+    private fun warmUp(rec: OfflineRecognizer) {
+        synchronized(lock) {
+            val s = stamp ?: return
+            if (warmedStamp?.contentEquals(s) == true) return
+            warmedStamp = s.copyOf()
+        }
+        runCatching {
+            val stream = rec.createStream()
+            try {
+                stream.acceptWaveform(FloatArray(VoiceRecorder.RATE), VoiceRecorder.RATE)
+                rec.decode(stream)
+                rec.getResult(stream)
+            } finally {
+                stream.release()
+            }
         }
     }
 
@@ -228,6 +261,7 @@ object SenseVoiceEngine {
                 runCatching { recognizer?.release() }
                 recognizer = null
                 stamp = null
+                warmedStamp = null
                 lastUsedMs = 0L
             }
         } finally {

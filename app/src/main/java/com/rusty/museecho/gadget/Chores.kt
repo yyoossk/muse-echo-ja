@@ -423,7 +423,7 @@ class Chores(
 
     // -- Internet ---------------------------------------------------------------------------
 
-    private val probe = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()
+    private val probe = SharedHttp.client(callSeconds = 8)
 
     private suspend fun internet() {
         val cm = context.getSystemService(ConnectivityManager::class.java)

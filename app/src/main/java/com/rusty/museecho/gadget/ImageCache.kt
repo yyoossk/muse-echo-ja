@@ -46,6 +46,24 @@ class LruByteCache<K, V>(private val capacityBytes: Long, private val sizeOf: (V
         }
     }
 
+    /** Drop every entry matching [predicate]; returns how many went. */
+    @Synchronized
+    fun evictIf(predicate: (K, V) -> Boolean): Int {
+        var removed = 0
+        synchronized(map) {
+            val it = map.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (predicate(e.key, e.value)) {
+                    bytes -= sizeOf(e.value)
+                    it.remove()
+                    removed++
+                }
+            }
+        }
+        return removed
+    }
+
     /** Drop the least-recently-used half of the cache's bytes (the light stage of a memory trim). */
     @Synchronized
     fun evictHalf() {
@@ -115,11 +133,22 @@ object ImageCache {
     /** Total decoded-bitmap bytes kept when no device class was installed: ~12 MB, as before. */
     const val CAPACITY_BYTES = 12L * 1024 * 1024
 
+    /** A cached bitmap and the screen generation that decoded it (see [advanceGeneration]). */
+    private class Entry(val bitmap: Bitmap, val generation: Int)
+
     @Volatile
-    private var cache = LruByteCache<String, Bitmap>(CAPACITY_BYTES) { it.byteCount.toLong() }
+    private var cache = LruByteCache<String, Entry>(CAPACITY_BYTES) { it.bitmap.byteCount.toLong() }
 
     @Volatile
     private var installedCapacity = CAPACITY_BYTES
+
+    /**
+     * The current screen generation (round-6 lightweighting):
+     * every decode is stamped with it, and [advanceGeneration]
+     * drops the previous screens' stamps.
+     */
+    @Volatile
+    private var generation = 0
 
     /**
      * Size the cache for this device (round-5 lightweighting, see
@@ -132,7 +161,7 @@ object ImageCache {
         val capacity = ImageCachePolicy.capacityBytes(memoryClassMb)
         if (capacity == installedCapacity) return
         installedCapacity = capacity
-        cache = LruByteCache(capacity) { it.byteCount.toLong() }
+        cache = LruByteCache(capacity) { it.bitmap.byteCount.toLong() }
     }
 
     /** Current cached bytes (diagnostics/tests). */
@@ -144,14 +173,31 @@ object ImageCache {
      */
     fun cached(file: File, maxW: Int, maxH: Int): Bitmap? {
         val key = "${file.absolutePath}|${file.length()}|${file.lastModified()}|${maxW}x$maxH"
-        cache[key]?.let { if (!it.isRecycled) return it }
+        cache[key]?.let { if (!it.bitmap.isRecycled) return it.bitmap }
         // Hardware bitmaps (round 4): everything reached through
         // this cache is only ever drawn (slideshow, album thumbs,
         // the dream crop's source), so the decode may live on the
         // GPU; decodeSampledFile falls back to software on refusal.
         val decoded = EchoCommands.decodeSampledFile(file, maxW, maxH, hardware = true) ?: return null
-        cache.put(key, decoded)
+        cache.put(key, Entry(decoded, generation))
         return decoded
+    }
+
+    /**
+     * A screen switch (round-6 lightweighting): the screens that
+     * just left stop holding their decoded images. Entries decoded
+     * under an older generation are dropped now instead of ageing
+     * out by LRU while the new screen decodes its own — the two
+     * screens' images are never all resident. Bitmaps still on
+     * screen (the outgoing screen fading out) are held by the
+     * composition itself, not by this cache, so nothing visible
+     * flickers; a screen the user returns to simply decodes again.
+     * Wired into the navigation switch points in MuseEchoApp and
+     * IntegratedRoot.
+     */
+    fun advanceGeneration() {
+        val current = ++generation
+        cache.evictIf { _, entry -> entry.generation < current }
     }
 
     /** Light trim stage: drop the older half of the cached bytes. */

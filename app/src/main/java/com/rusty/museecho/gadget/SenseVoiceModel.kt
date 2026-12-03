@@ -188,10 +188,7 @@ object SenseVoiceModel {
         return false
     }
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(300, TimeUnit.SECONDS)
-        .build()
+    private val http = SharedHttp.client(connectSeconds = 20, readSeconds = 300)
 
     /**
      * Download and install the model. [onProgress] gets 0..100 across
@@ -339,6 +336,11 @@ object SenseVoiceModel {
      * whole parallel attempt is abandoned and the previous
      * single-stream resumable fetch runs instead: parallel is an
      * optimisation, never a new way to fail.
+     *
+     * Round 6: the plan is 8 segments and how many pull at once
+     * adapts to the measured link (see [AdaptiveParallelism]); a
+     * sidecar written for the old 4-segment plan is converted, not
+     * discarded (see [legacyState]).
      */
     private fun fetchModel(modelPart: File, control: DownloadControl, onProgress: (Int) -> Unit, onDetail: (String) -> Unit): String? {
         val segments = DownloadSegments.plan(MODEL_BYTES)
@@ -347,6 +349,7 @@ object SenseVoiceModel {
         var done: LongArray? = null
         if (stateFile.isFile && stagedLength == MODEL_BYTES) {
             done = runCatching { DownloadSegments.decodeState(stateFile.readText(), segments) }.getOrNull()
+                ?: legacyState(stateFile, segments)
         }
         if (done == null) {
             when {
@@ -387,6 +390,10 @@ object SenseVoiceModel {
             onProgress(100)
             return null
         }
+        // How many connections may run at once adapts to the link
+        // (round 6, see AdaptiveParallelism): the plan's workers all
+        // start, but only the target's worth of them pull at a time.
+        val parallel = AdaptiveParallelism(segments.size)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(segments.size) { r ->
             Thread(r, "sense-voice-dl").apply { isDaemon = true }
         }
@@ -395,7 +402,7 @@ object SenseVoiceModel {
                 .filter { doneCounts[it] < segments[it].size }
                 .map { i ->
                     pool.submit<String?> {
-                        fetchSegment(modelPart, stateFile, segments, doneCounts, i, control, progress)
+                        fetchSegment(modelPart, stateFile, segments, doneCounts, i, control, progress, parallel)
                     }
                 }
             var problem: String? = null
@@ -430,6 +437,67 @@ object SenseVoiceModel {
             }
         } finally {
             pool.shutdownNow()
+        }
+    }
+
+    /**
+     * A sidecar state written for a coarser segment plan (round 6:
+     * the plan went from 4 segments to 8) doesn't parse against the
+     * current plan. Convert it exactly (see
+     * [DownloadSegments.remapDone]) and persist the converted
+     * state, so an interrupted older download resumes where it was
+     * — the staged file is preallocated to full length, so without
+     * the state it would be mistaken for a complete download.
+     */
+    private fun legacyState(stateFile: File, segments: List<DownloadSegments.Segment>): LongArray? {
+        val text = runCatching { stateFile.readText() }.getOrNull() ?: return null
+        for (oldCount in listOf(4)) {
+            if (oldCount == segments.size) continue
+            val oldSegments = DownloadSegments.plan(MODEL_BYTES, oldCount)
+            val oldDone = DownloadSegments.decodeState(text, oldSegments) ?: continue
+            val remapped = DownloadSegments.remapDone(MODEL_BYTES, oldCount, oldDone, segments.size) ?: continue
+            runCatching { stateFile.writeText(DownloadSegments.encodeState(remapped)) }
+            return remapped
+        }
+        return null
+    }
+
+    /**
+     * The adaptive connection gate (round 6, see
+     * [DownloadSegments.adaptiveTarget]): workers report the bytes
+     * they pull; every couple of seconds the aggregate rate per
+     * running connection moves the target, and workers beyond the
+     * target wait their turn (or pause at their next persist
+     * point), so a slow link isn't split into starving pieces and a
+     * fast one isn't held to the conservative start.
+     */
+    private class AdaptiveParallelism(private val segmentCount: Int) {
+        @Volatile
+        var target: Int = minOf(DownloadSegments.START_CONNECTIONS, segmentCount)
+            private set
+
+        private var windowStartMs = System.currentTimeMillis()
+        private var windowBytes = 0L
+
+        @Synchronized
+        fun addBytes(n: Int) {
+            windowBytes += n
+        }
+
+        /** Re-measure; called at workers' persist points, acts at most every [SAMPLE_MS]. */
+        @Synchronized
+        fun sample() {
+            val now = System.currentTimeMillis()
+            val elapsed = now - windowStartMs
+            if (elapsed < SAMPLE_MS) return
+            val perConnection = windowBytes * 1000.0 / elapsed / maxOf(1, target)
+            target = DownloadSegments.adaptiveTarget(target, perConnection, segmentCount)
+            windowStartMs = now
+            windowBytes = 0
+        }
+
+        companion object {
+            const val SAMPLE_MS = 2_000L
         }
     }
 
@@ -469,6 +537,32 @@ object SenseVoiceModel {
      * failure. Throws [DownloadCancelledException] on cancel and
      * [RangeRefusedException] when the host ignores the Range.
      */
+    /** This segment's rank among the unfinished ones: how many lower segments are still incomplete. */
+    private fun rankOf(segments: List<DownloadSegments.Segment>, done: LongArray, index: Int): Int =
+        synchronized(done) { segments.indices.count { it < index && done[it] < segments[it].size } }
+
+    /** True when the adaptive gate lets this segment pull now (its rank is within the target). */
+    private fun isMyTurn(
+        segments: List<DownloadSegments.Segment>,
+        done: LongArray,
+        index: Int,
+        parallel: AdaptiveParallelism,
+    ): Boolean = rankOf(segments, done, index) < parallel.target
+
+    /** Wait until the adaptive gate lets this segment pull (round 6); throws on cancel. */
+    private fun awaitTurn(
+        segments: List<DownloadSegments.Segment>,
+        done: LongArray,
+        index: Int,
+        parallel: AdaptiveParallelism,
+        control: DownloadControl,
+    ) {
+        while (!isMyTurn(segments, done, index, parallel)) {
+            if (control.isCancelled) throw DownloadCancelledException()
+            Thread.sleep(200)
+        }
+    }
+
     private fun fetchSegment(
         modelPart: File,
         stateFile: File,
@@ -477,9 +571,11 @@ object SenseVoiceModel {
         index: Int,
         control: DownloadControl,
         progress: ParallelProgress,
+        parallel: AdaptiveParallelism,
     ): String? {
         val segment = segments[index]
         while (true) {
+            awaitTurn(segments, done, index, parallel, control)
             val have = synchronized(done) { done[index] }
             if (have >= segment.size) return null
             if (control.isCancelled) throw DownloadCancelledException()
@@ -511,9 +607,18 @@ object SenseVoiceModel {
                                             done[index] += n
                                             done[index]
                                         }
+                                        parallel.addBytes(n)
                                         if (nowDone - lastPersist >= 1024 * 1024) {
                                             lastPersist = nowDone
                                             persistState(stateFile, segments, done)
+                                            parallel.sample()
+                                            // Stood down by the adaptive
+                                            // gate (round 6): close this
+                                            // response here and resume
+                                            // from the persisted count
+                                            // when it's this segment's
+                                            // turn again.
+                                            if (!isMyTurn(segments, done, index, parallel)) break
                                         }
                                         progress.emit()
                                     }

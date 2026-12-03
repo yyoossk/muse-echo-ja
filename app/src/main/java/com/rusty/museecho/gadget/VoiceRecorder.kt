@@ -261,9 +261,11 @@ class VoiceRecorder(
                     // The buffer's energy, measured as it arrives (see
                     // the rmsBuf doc): the transcription's silence
                     // analysis reuses this instead of re-scanning.
-                    var sumSq = 0.0
-                    for (i in 0 until n) sumSq += buf[i].toDouble() * buf[i]
-                    val rms = kotlin.math.sqrt(sumSq / n)
+                    // The shared computation (round-6 lightweighting,
+                    // see PcmEnergy); the peak above stays its own
+                    // loop because the level meter wants the peak,
+                    // a different quantity.
+                    val rms = PcmEnergy.rmsSamples(buf, 0, n)
                     val live = liveNote
                     if (live != null) {
                         live.writeFrame(bytes.array(), n * 2, rms)

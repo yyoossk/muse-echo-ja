@@ -15,7 +15,11 @@ import okio.ByteString.Companion.toByteString
 
 /** [WsConnector] over OkHttp, with the same 20 s ping the Python client uses. */
 class OkHttpWsConnector(private val userAgent: String) : WsConnector {
-    private val client = OkHttpClient.Builder()
+    // Derived from the shared base (round-6 lightweighting, see
+    // SharedHttp) so the link shares the app's one connection pool;
+    // the ping interval and the no-read-timeout are this protocol's
+    // own and are set exactly as before.
+    private val client = com.rusty.museecho.gadget.SharedHttp.base.newBuilder()
         .pingInterval(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()

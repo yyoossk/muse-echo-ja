@@ -22,7 +22,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 class Roku(private val context: Context) {
     data class App(val id: String, val name: String)
 
-    private val http = OkHttpClient.Builder().callTimeout(4, TimeUnit.SECONDS).build()
+    private val http = com.rusty.museecho.gadget.SharedHttp.client(callSeconds = 4)
     private val prefs = context.getSharedPreferences("museecho", Context.MODE_PRIVATE)
 
     var savedIp: String?

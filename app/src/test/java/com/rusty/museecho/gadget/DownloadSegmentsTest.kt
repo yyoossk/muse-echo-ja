@@ -58,17 +58,20 @@ class DownloadSegmentsTest {
 
     @Test
     fun stateRoundTrips() {
-        val done = longArrayOf(100L, 0L, 55L, 999L)
+        // One count per planned segment (the plan's size is
+        // DownloadSegments.SEGMENT_COUNT — 8 since round 6).
+        val done = LongArray(segments.size) { i -> (i * 37L) % 1000L }
         val back = DownloadSegments.decodeState(DownloadSegments.encodeState(done), segments)
         assertTrue(done.contentEquals(back!!))
     }
 
     @Test
     fun stateRejectsMalformed() {
+        val n = segments.size
         assertNull(DownloadSegments.decodeState("1\n2\n3", segments)) // wrong count
-        assertNull(DownloadSegments.decodeState("a\nb\nc\nd", segments)) // not numbers
-        assertNull(DownloadSegments.decodeState("0\n0\n0\n999999999999", segments)) // beyond segment size
-        assertNull(DownloadSegments.decodeState("-1\n0\n0\n0", segments)) // negative
+        assertNull(DownloadSegments.decodeState(List(n) { "a" }.joinToString("\n"), segments)) // not numbers
+        assertNull(DownloadSegments.decodeState((List(n - 1) { "0" } + "999999999999").joinToString("\n"), segments)) // beyond segment size
+        assertNull(DownloadSegments.decodeState((listOf("-1") + List(n - 1) { "0" }).joinToString("\n"), segments)) // negative
         assertNull(DownloadSegments.decodeState("", segments))
     }
 

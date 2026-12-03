@@ -42,7 +42,7 @@ class EchoCommands(
     private val quiet: () -> Boolean = { false },
     private val healthExtras: () -> JsonObject = { JsonObject(emptyMap()) },
 ) {
-    private val http = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
+    private val http = SharedHttp.client(callSeconds = 45)
     private val audio = context.getSystemService(AudioManager::class.java)
     private var player: MediaPlayer? = null
 

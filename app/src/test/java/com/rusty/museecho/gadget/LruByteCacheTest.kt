@@ -67,6 +67,24 @@ class LruByteCacheTest {
     }
 
     @Test
+    fun evictIfDropsOnlyMatchesAndKeepsTheBooks() {
+        // The screen-generation release (round-6 lightweighting):
+        // entries stamped with an older generation go, the current
+        // screen's stay, and the byte count follows.
+        val c = LruByteCache<String, Pair<Int, ByteArray>>(100) { it.second.size.toLong() }
+        c.put("old1", 1 to ByteArray(30))
+        c.put("old2", 1 to ByteArray(30))
+        c.put("new", 2 to ByteArray(30))
+        val removed = c.evictIf { _, v -> v.first < 2 }
+        assertEquals(2, removed)
+        assertEquals(30L, c.bytes)
+        assertNull(c["old1"])
+        assertNull(c["old2"])
+        assertEquals(30, c["new"]!!.second.size)
+        assertEquals(0, c.evictIf { _, _ -> false })
+    }
+
+    @Test
     fun trimStagesReleaseImagesFirst() {
         assertEquals(MemoryStages.STAGE_NONE, MemoryStages.stageFor(MemoryStages.TRIM_RUNNING_LOW))
         assertEquals(MemoryStages.STAGE_IMAGES, MemoryStages.stageFor(MemoryStages.TRIM_UI_HIDDEN))

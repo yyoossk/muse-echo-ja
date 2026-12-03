@@ -92,7 +92,7 @@ data class Release(val versionCode: Int, val versionName: String, val sha256: St
  */
 class Hub(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
+    private val http = com.rusty.museecho.gadget.SharedHttp.client(connectSeconds = 5, callSeconds = 120)
     private val prefs = context.getSharedPreferences("museecho", Context.MODE_PRIVATE)
 
     var host: String

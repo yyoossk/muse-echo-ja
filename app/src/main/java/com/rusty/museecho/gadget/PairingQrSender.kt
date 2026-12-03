@@ -16,11 +16,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * `code` query parameter, exactly as it appeared in the code.
  */
 object PairingQrSender {
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val http = SharedHttp.client(connectSeconds = 10, writeSeconds = 30, readSeconds = 15)
 
     /** Null on success, else what went wrong in Japanese. */
     suspend fun send(context: Context, target: PairingQr.Target): String? =

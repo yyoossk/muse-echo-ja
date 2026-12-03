@@ -76,6 +76,14 @@ class GadgetService : Service() {
      */
     private var noteStream: StreamSession? = null
 
+    /**
+     * The current note's short-note gate (round-6 lightweighting,
+     * see [ShortNoteGate]): sealed segments buffer here first, and
+     * [noteStream] opens only when the note proves long. A short
+     * note never opens a stream and is decoded one-shot at stop.
+     */
+    private var noteGate: ShortNoteGate? = null
+
     /** Screen on/off watcher: while the display is off, UI-bound state updates pause (see GadgetState). */
     private var screenReceiver: android.content.BroadcastReceiver? = null
     lateinit var timers: com.rusty.museecho.integrations.Timers
@@ -90,7 +98,7 @@ class GadgetService : Service() {
         onWorkingSource = { src -> Prefs(this).micSource = src },
         log = GadgetState::log,
     )
-    private val imageHttp = okhttp3.OkHttpClient.Builder().callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build()
+    private val imageHttp = SharedHttp.client(callSeconds = 30)
     lateinit var errors: ErrorLog
         private set
     /** Throttles the error cue sound (see [ErrorCue]). */
@@ -963,16 +971,22 @@ class GadgetService : Service() {
      * poll); announce when it goes down.
      */
     private suspend fun watchServer() {
-        delay(PeriodicStagger.offsetMs("watchServer", 180_000L))
+        delay(PeriodicStagger.offsetMs("watchServer", WatcherCadence.SERVER_MS))
         var lastOverall: String? = null
         while (true) {
+            // Paused during quiet hours (round-6 lightweighting, see
+            // WatcherCadence): the loop only re-checks the clock.
+            if (isQuietNow()) {
+                delay(WatcherCadence.QUIET_POLL_MS)
+                continue
+            }
             val status = hub.status()
             WatchState.setServer(status)
             if (status != null && lastOverall != null && status.overall != lastOverall) {
                 GadgetState.log("サーバーの状態： ${status.overall}")
             }
             lastOverall = status?.overall
-            delay(3 * 60_000L)
+            delay(WatcherCadence.SERVER_MS)
         }
     }
 
@@ -1350,10 +1364,12 @@ class GadgetService : Service() {
         if (wakeScreen && !quiet) bringToFront(force = false)
         scope.launch { GadgetState.setReplyImages(downloadImages(reply.images)) }
         if (!prefs.speakReplies || quiet || reply.text.isBlank()) return
-        val spoken = Markdown.toSpeech(reply.text)
-        if (spoken.isBlank()) return
+        // The raw reply goes in: the speech cleaning and the
+        // sentence pre-split run inside speakAndWait on a background
+        // thread (round-6 lightweighting, see Speaker/SpeechPieces),
+        // not on this delivery path.
         // Hold the mic for the follow-up rather than letting the wake word take it.
-        if (speaker.speakAndWait(spoken) && prefs.followUp && GadgetState.talk.value == Talk.REPLIED &&
+        if (speaker.speakAndWait(reply.text) && prefs.followUp && GadgetState.talk.value == Talk.REPLIED &&
             !QuietHours.isQuiet(prefs) && GadgetState.link.value == Link.CONNECTED
         ) {
             GadgetState.setFollowUp(true)
@@ -1545,16 +1561,22 @@ class GadgetService : Service() {
         // by the time the user stops talking. Opening can decline
         // (download running, low memory, service unreachable) — the
         // note then takes the ordinary after-the-fact path.
+        // Round 6: the stream no longer opens up front. Sealed
+        // segments go through the note's ShortNoteGate first, and
+        // the stream opens only when the note proves long (see
+        // onSealedSegment); a short note is decoded one-shot at
+        // stop time instead, with no stream open and no per-segment
+        // IPC at all.
         noteStream?.abort()
         noteStream = null
-        val stream = if (trimLive) SenseVoice.openStream(this) else null
-        noteStream = stream
-        recorder.sealedConsumer = stream?.let { s -> { segment -> s.offer(segment) } }
+        noteGate = null
+        val gate = if (trimLive) ShortNoteGate() else null
+        noteGate = gate
+        recorder.sealedConsumer = gate?.let { g -> { segment -> onSealedSegment(g, segment) } }
         val ok = recorder.start(endOnSilence = true, noiseFloor = wakeWord.noiseFloor, trimLive = trimLive) { scope.launch { stopTalking() } }
         if (!ok) {
             recorder.sealedConsumer = null
-            stream?.abort()
-            if (noteStream === stream) noteStream = null
+            if (noteGate === gate) noteGate = null
             wakeWord.resume()
             GadgetState.setReply("マイクを開けませんでした")
             GadgetState.setTalk(Talk.ERROR)
@@ -1571,16 +1593,74 @@ class GadgetService : Service() {
         return true
     }
 
+    /**
+     * One sealed segment of the current note, routed by its
+     * [ShortNoteGate] (round-6 lightweighting): buffered while the
+     * note is short; when the gate trips, the stream opens on the
+     * shared background pool — opening can wait on the :stt bind,
+     * which must never stall the recorder's thread — and everything
+     * buffered so far is handed over. A stream that finishes
+     * opening after its note ended is abandoned unopened.
+     */
+    private fun onSealedSegment(gate: ShortNoteGate, segment: ByteArray) {
+        when (val offer = gate.offer(segment)) {
+            is ShortNoteGate.Offer.OpenStream -> {
+                val buffered = offer.buffered
+                AppExecutors.scheduler.execute {
+                    val stream = SenseVoice.openStream(this)
+                    if (stream == null) {
+                        gate.streamDeclined()
+                        return@execute
+                    }
+                    if (noteGate !== gate) {
+                        stream.abort()
+                        return@execute
+                    }
+                    // Publish before the state flips to STREAMING,
+                    // so a stop that reads the gate's verdict always
+                    // finds the stream here.
+                    noteStream = stream
+                    val extra = gate.streamOpened()
+                    if (extra == null) {
+                        if (noteStream === stream) noteStream = null
+                        stream.abort()
+                        return@execute
+                    }
+                    buffered.forEach { stream.offer(it) }
+                    extra.forEach { stream.offer(it) }
+                }
+            }
+            is ShortNoteGate.Offer.Forward -> noteStream?.offer(offer.segment)
+            ShortNoteGate.Offer.Buffered -> Unit
+        }
+    }
+
     fun stopTalking() {
         if (GadgetState.talk.value != Talk.LISTENING) return
         val pcm = recorder.stopPcm()
         recorder.summary?.let { GadgetState.log(it); recorder.summary = null }
         // The note's stream (if one was opened) leaves with the
         // note: finished by sendVoiceTurn when there is a note,
-        // abandoned when there isn't.
-        val stream = noteStream
-        noteStream = null
+        // abandoned when there isn't. The note's gate resolves
+        // first (round-6 lightweighting): a streamed note finishes
+        // through its stream with the recorder's tail as before; a
+        // short note never opened a stream, and the gate hands
+        // back the whole note for the one-shot path.
+        val gate = noteGate
+        noteGate = null
         recorder.sealedConsumer = null
+        var stream: StreamSession? = noteStream
+        var sendPcm = pcm
+        if (gate != null && pcm != null) {
+            when (val f = gate.finish(pcm)) {
+                is ShortNoteGate.Finish.Streamed -> stream = noteStream
+                is ShortNoteGate.Finish.OneShot -> {
+                    stream = null
+                    sendPcm = f.pcm
+                }
+            }
+        }
+        noteStream = null
         // Pre-create the recorder for the next turn while the wake
         // listener is still paused (round-3 lightweighting), so the
         // next talk starts without recorder setup latency.
@@ -1607,7 +1687,7 @@ class GadgetService : Service() {
         // Somebody actually spoke: the streak of empty wakes is broken.
         val prefs = Prefs(this)
         if (prefs.falseWakeEvents.isNotEmpty()) prefs.falseWakeEvents = ""
-        sendVoiceTurn(pcm, stream)
+        sendVoiceTurn(sendPcm ?: pcm, stream)
     }
 
     /**
@@ -2422,6 +2502,19 @@ class GadgetService : Service() {
         val greeted = HashSet<String>()
         var first = true
         while (true) {
+            // Paused during quiet hours (round-6 lightweighting, see
+            // WatcherCadence). The cadence itself stays a minute —
+            // this watcher greets people as they arrive. On resume
+            // the next poll counts as a first look, so whoever came
+            // home during the night isn't greeted as a fresh arrival
+            // and the night's visitors aren't announced in the
+            // morning.
+            if (isQuietNow()) {
+                first = true
+                last = null
+                delay(WatcherCadence.QUIET_POLL_MS)
+                continue
+            }
             val tv = WatchState.tvPlaying.value
             if (tv) DayLog.tvMinute()
             if (tv != tvWas) DayLog.mark(if (tv) "tv_on" else "tv_off")
@@ -2438,7 +2531,7 @@ class GadgetService : Service() {
             val fresh = p?.visitors?.filter { greeted.add(it.mac) }.orEmpty()
             if (!first) fresh.lastOrNull()?.let { onVisitor(it.name) }
             if (p != null) first = false
-            delay(60_000)
+            delay(WatcherCadence.PRESENCE_MS)
         }
     }
 
@@ -2487,6 +2580,11 @@ class GadgetService : Service() {
     private suspend fun watchDesktop() {
         delay(PeriodicStagger.offsetMs("watchDesktop", 60_000L))
         while (true) {
+            // Paused during quiet hours (round-6 lightweighting, see WatcherCadence).
+            if (isQuietNow()) {
+                delay(WatcherCadence.QUIET_POLL_MS)
+                continue
+            }
             val p = Prefs(this)
             hub.desktop()?.let { d ->
                 val stamp = (d.updated_at * 1000).toLong()
@@ -2503,7 +2601,7 @@ class GadgetService : Service() {
                     GadgetState.log("ノートPCのデスクトップの色を更新しました")
                 }
             }
-            delay(2 * 60_000L)
+            delay(WatcherCadence.DESKTOP_MS)
         }
     }
 
@@ -2555,7 +2653,10 @@ class GadgetService : Service() {
             } else {
                 was = null
             }
-            delay(120_000)
+            // Longer cadence, and only a re-check during quiet hours
+            // (round-6 lightweighting, see WatcherCadence): the poll
+            // above already skipped its work while quiet.
+            delay(WatcherCadence.delayFor(isQuietNow(), WatcherCadence.LAPTOP_MS))
         }
     }
 
@@ -2563,9 +2664,23 @@ class GadgetService : Service() {
     private suspend fun watchFrame() {
         delay(PeriodicStagger.offsetMs("watchFrame", 60_000L))
         var known = frame.photos().map { it.name }.toSet()
+        var wasQuiet = false
         while (true) {
-            delay(60_000)
+            // Longer cadence, paused during quiet hours (round-6
+            // lightweighting, see WatcherCadence).
+            delay(WatcherCadence.delayFor(isQuietNow(), WatcherCadence.FRAME_MS))
+            if (isQuietNow()) {
+                wasQuiet = true
+                continue
+            }
             val now = frame.photos().map { it.name }.toSet()
+            if (wasQuiet) {
+                // Photos that arrived during the night are simply
+                // there in the morning, not "new".
+                wasQuiet = false
+                known = now
+                continue
+            }
             if ((now - known).isNotEmpty()) {
                 GadgetState.react(Reaction.HOP)
                 GadgetState.hold(HeldItem.CAMERA, "", 2)
@@ -2688,10 +2803,21 @@ class GadgetService : Service() {
     private suspend fun watchTv() {
         delay(PeriodicStagger.offsetMs("watchTv", 60_000L))
         while (true) {
+            // Paused during quiet hours (round-6 lightweighting, see
+            // WatcherCadence): the TV counts as not playing — the
+            // same value the poll published while quiet before — and
+            // the loop only re-checks the clock. While playing the
+            // cadence stays a minute (the flag narrows the wake
+            // grammar); idle it stretches to three.
+            if (isQuietNow()) {
+                WatchState.setTvPlaying(false)
+                delay(WatcherCadence.QUIET_POLL_MS)
+                continue
+            }
             val ip = roku.savedIp
-            val playing = if (ip == null || isQuietNow()) false else roku.playing(ip) == true
+            val playing = if (ip == null) false else roku.playing(ip) == true
             WatchState.setTvPlaying(playing)
-            delay(if (playing) 60_000 else 120_000)
+            delay(if (playing) WatcherCadence.TV_PLAYING_MS else WatcherCadence.TV_IDLE_MS)
         }
     }
 

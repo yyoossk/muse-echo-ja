@@ -43,7 +43,7 @@ class Laptop(context: Context) {
     data class Shortcut(val key: String, val label: String)
 
     private val prefs = context.getSharedPreferences("museecho", Context.MODE_PRIVATE)
-    private val http = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
+    private val http = com.rusty.museecho.gadget.SharedHttp.client(callSeconds = 30)
 
     var host: String
         get() = prefs.getString("laptop_host", null) ?: DEFAULT_HOST

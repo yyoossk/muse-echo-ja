@@ -80,6 +80,12 @@ android {
         versionName = "0.3.$gitCommitCount"
         buildConfigField("String", "BUILD_TAG", "\"" + buildTag.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
         buildConfigField("String", "WHATS_NEW", "\"" + whatsNew.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"")
+        // Locale resources (round-6 lightweighting): the app itself
+        // ships Japanese and English strings only, but the AndroidX
+        // libraries bundle dozens of locales' worth of resources
+        // into the APK. Keep just the two the app ships; every other
+        // locale falls back to them, which is what it did anyway —
+        // the app has no other translations to show.
         // The Echo Show 5 is 32-bit ARM; keeps Vosk's native libs for other ABIs out of the APK.
         ndk {
             // Echo Show 5 is 32-bit (armeabi-v7a); arm64-v8a is added so the
@@ -114,6 +120,12 @@ android {
         resources {
             excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         }
+    }
+
+    // See the locale note in defaultConfig (round-6 lightweighting):
+    // keep only the ja/en resources in the APK.
+    androidResources {
+        localeFilters += listOf("ja", "en")
     }
 
     testOptions {

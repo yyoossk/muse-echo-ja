@@ -72,7 +72,7 @@ class QuickActionTimes(file: File) : JsonFileState<QuickActionSets>(file, QuickA
  * Photos for the idle slideshow: files pushed to the app's `frame/` folder
  * (adb or the laptop) plus pictures Muse adds by URL, cached locally.
  */
-class PhotoFrame(val dir: File, private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).build()) {
+class PhotoFrame(val dir: File, private val http: OkHttpClient = com.rusty.museecho.gadget.SharedHttp.client(callSeconds = 60)) {
     init {
         dir.mkdirs()
     }

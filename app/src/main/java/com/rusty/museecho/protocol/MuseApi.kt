@@ -20,9 +20,7 @@ data class Vm(val url: String, val authToken: String, val name: String, val id: 
 /** Client for the Muse device API: leased VM lookup and token rotation (port of `muse_api.py`). */
 class MuseApi(
     private val userAgent: String,
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .callTimeout(15, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = com.rusty.museecho.gadget.SharedHttp.client(callSeconds = 15),
     private val log: (String) -> Unit = { Log.i("MuseApi", it) },
 ) {
     /**

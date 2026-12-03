@@ -46,14 +46,8 @@ object VoiceTrim {
         for (f in 0 until frames) {
             val start = f * frameSamples
             val end = minOf(start + frameSamples, totalSamples)
-            var sum = 0.0
-            for (i in start until end) {
-                val lo = pcm[2 * i].toInt() and 0xFF
-                val hi = pcm[2 * i + 1].toInt()
-                val s = ((hi shl 8) or lo).toShort().toDouble()
-                sum += s * s
-            }
-            out[f] = kotlin.math.sqrt(sum / (end - start))
+            // The shared computation (round-6 lightweighting, see PcmEnergy).
+            out[f] = PcmEnergy.rmsLeBytes(pcm, start * 2, (end - start) * 2)
         }
         return out
     }

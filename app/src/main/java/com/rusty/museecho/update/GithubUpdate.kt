@@ -129,10 +129,10 @@ object UpdateETagCache {
  * offline or rate-limited just means no prompt.
  */
 class GithubUpdater(private val context: Context) {
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    // Round-6 lightweighting: the client now derives from the
+    // app's shared pool (see SharedHttp) — same timeouts, same
+    // update behaviour, only the pool/dispatcher are shared.
+    private val http = com.rusty.museecho.gadget.SharedHttp.client(connectSeconds = 10, readSeconds = 60)
 
     /** The newer release, or null when up to date / unreachable / unparsable. */
     suspend fun check(currentTag: String = BuildConfig.BUILD_TAG): GithubRelease? =

@@ -22,7 +22,7 @@ import okhttp3.Request
  * some slack.
  */
 class Travel(context: Context) {
-    private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
+    private val http = com.rusty.museecho.gadget.SharedHttp.client(callSeconds = 15)
     private val prefs = context.getSharedPreferences("museecho_geo", Context.MODE_PRIVATE)
     private var lastLookup = 0L
 

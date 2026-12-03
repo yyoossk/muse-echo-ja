@@ -379,7 +379,13 @@ class WakeWord(
                     onStopWord()
                     continue
                 }
-                val need = sensitivity.minConf + if (noisy()) 0.05 else 0.0
+                // The bar follows the calibrated room (round-6
+                // lightweighting, see WakeAcceptance): a noisier
+                // floor raises it, a quieter one lowers it, within
+                // clamps. The transient noisy() bump stays — it
+                // judges this moment's loudness, not the room's.
+                val need = WakeAcceptance.requiredConfidence(sensitivity.minConf, noiseFloor) +
+                    if (noisy()) 0.05 else 0.0
                 // Either phrase wakes it; each is judged the same way.
                 var heard = false
                 var best: Double? = null
@@ -584,18 +590,8 @@ class WakeWord(
         }
 
         /** Root-mean-square level of 16-bit little-endian PCM, 0..32768. */
-        fun rms(pcm: ByteArray, n: Int): Double {
-            var sum = 0.0
-            var count = 0
-            var i = 0
-            while (i + 1 < n) {
-                val sample = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)).toShort().toDouble()
-                sum += sample * sample
-                count++
-                i += 2
-            }
-            return if (count == 0) 0.0 else kotlin.math.sqrt(sum / count)
-        }
+        /** The shared computation (round-6 lightweighting, see PcmEnergy). */
+        fun rms(pcm: ByteArray, n: Int): Double = PcmEnergy.rmsLeBytes(pcm, 0, n)
 
         /** About -45 dBFS: quieter than speech across a room, louder than the Echo's idle noise floor. */
         const val HOLD_MS = 2_500L

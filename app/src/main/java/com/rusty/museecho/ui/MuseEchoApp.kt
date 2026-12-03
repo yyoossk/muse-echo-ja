@@ -350,6 +350,9 @@ fun MuseEchoApp(actions: UiActions) {
             Box(Modifier.fillMaxSize().graphicsLayer { translationX = -PagerScroll.pos * 70.dp.toPx() }) { AmbientLayer() }
             // A soft chime when a card or picture comes up.
             LaunchedEffect(screen) { if (screen !is Screen.Idle) GadgetState.chirp(com.rusty.museecho.gadget.BlobSound.UI_CHIME) }
+            // A screen switch releases the previous screen's decoded
+            // images promptly (round-6 lightweighting, see ImageCache).
+            LaunchedEffect(screen) { com.rusty.museecho.gadget.ImageCache.advanceGeneration() }
             // Pictures and cards fade and grow in; the clock eases back afterwards.
             androidx.compose.animation.AnimatedContent(
                 targetState = screen,
@@ -1359,19 +1362,41 @@ private fun rememberNow(): Date {
 }
 
 /**
+ * Shaped captions, cached by their text (round-6 lightweighting):
+ * the same reply is shaped again every time its surface
+ * recomposes or is revisited (the caption, the reader, the history
+ * row all shape the same string), and shaping is a full Markdown
+ * parse. The cache is bounded by rough byte size — the shaped
+ * string's characters plus span allowance — so a long session of
+ * long replies can't grow it without limit.
+ */
+private object CaptionShapeCache {
+    private const val CAP_BYTES = 512L * 1024
+    private val cache = com.rusty.museecho.gadget.LruByteCache<String, androidx.compose.ui.text.AnnotatedString>(CAP_BYTES) {
+        it.text.length * 4L + 256L
+    }
+
+    fun get(text: String): androidx.compose.ui.text.AnnotatedString? = cache[text]
+
+    fun put(text: String, shaped: androidx.compose.ui.text.AnnotatedString) = cache.put(text, shaped)
+}
+
+/**
  * A long text shaped for display off the UI thread (round-5
  * lightweighting): Markdown.toAnnotated parses and spans the whole
  * text, which for a long reply is real work on the composition
  * thread. The plain text shows until the shaped text lands (a
- * moment later), then swaps in.
+ * moment later), then swaps in. Round 6: the shaped result is
+ * cached per text (see CaptionShapeCache), so a repeat shows the
+ * shaped text at once and never re-parses.
  */
 @Composable
 private fun rememberAnnotatedAsync(text: String): androidx.compose.ui.text.AnnotatedString {
     val shaped by androidx.compose.runtime.produceState(
-        initialValue = androidx.compose.ui.text.AnnotatedString(text), text,
+        initialValue = CaptionShapeCache.get(text) ?: androidx.compose.ui.text.AnnotatedString(text), text,
     ) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            com.rusty.museecho.gadget.Markdown.toAnnotated(text)
+        value = CaptionShapeCache.get(text) ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.rusty.museecho.gadget.Markdown.toAnnotated(text).also { CaptionShapeCache.put(text, it) }
         }
     }
     return shaped

@@ -101,7 +101,7 @@ data class WeatherAlert(
 )
 
 /** api.weather.gov: free, no key, US only; it asks for a User-Agent that identifies the app. */
-class WeatherAlerts(private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()) {
+class WeatherAlerts(private val http: OkHttpClient = com.rusty.museecho.gadget.SharedHttp.client(callSeconds = 20)) {
     suspend fun fetch(lat: Double, lon: Double): List<WeatherAlert>? = withContext(Dispatchers.IO) {
         val url = "https://api.weather.gov/alerts/active?point=%.4f,%.4f".format(java.util.Locale.US, lat, lon)
         runCatching {
