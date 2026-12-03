@@ -12,10 +12,6 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -83,6 +79,7 @@ object UpdateETagCache {
     private const val KEY_ETAG = "github_update_etag"
     private const val KEY_TAG = "github_update_cached_tag"
     private const val KEY_URL = "github_update_cached_url"
+    private const val KEY_CHECKED_AT = "github_update_checked_at"
 
     /** A cached check outcome: the latest tag, and its APK URL when it was newer than the then-running build. */
     data class Entry(val tag: String, val apkUrl: String?)
@@ -117,7 +114,58 @@ object UpdateETagCache {
             if (etag != null) putString(KEY_ETAG, etag) else remove(KEY_ETAG)
             putString(KEY_TAG, entry.tag)
             if (entry.apkUrl != null) putString(KEY_URL, entry.apkUrl) else remove(KEY_URL)
+            // A definitive 200 outcome was just checked (round-12
+            // lightweighting, see UpdateCheckWindow).
+            putLong(KEY_CHECKED_AT, System.currentTimeMillis())
         }.apply()
+    }
+
+    /** When the last definitive check happened (0 = never), for [UpdateCheckWindow]. */
+    fun checkedAt(context: Context): Long =
+        context.getSharedPreferences("museecho", Context.MODE_PRIVATE).getLong(KEY_CHECKED_AT, 0L)
+
+    /** A 304 is a definitive check too: refresh the window's stamp without touching the entry. */
+    fun stampChecked(context: Context) {
+        context.getSharedPreferences("museecho", Context.MODE_PRIVATE).edit()
+            .putLong(KEY_CHECKED_AT, System.currentTimeMillis()).apply()
+    }
+}
+
+/**
+ * The short-window outcome cache for AUTOMATIC checks
+ * (round-12 lightweighting).
+ *
+ * The ETag flow (round 3) already makes a repeat check cheap on
+ * the wire — a 304 has no body — but it still pays a full request
+ * round-trip, a TLS handshake when the pool has cooled, and the
+ * radio wake, every time the automatic gate runs. Now an
+ * automatic check that lands within [WINDOW_MS] of the last
+ * definitive check is answered from the persisted outcome (the
+ * same entry the 304 path decides from) without touching the
+ * network at all. The window is minutes, so a "latest" answer is
+ * never served stale beyond it; past the window the check runs
+ * (conditionally, as before).
+ *
+ * The MANUAL check never comes here: [GithubUpdater.checkDetailed]
+ * always revalidates, exactly as before. Pure, for tests.
+ */
+object UpdateCheckWindow {
+    /** How long an automatic check may reuse the last definitive outcome: ten minutes. */
+    const val WINDOW_MS = 10L * 60_000L
+
+    /**
+     * The cached outcome to serve for an automatic check, or null
+     * when the check must run: nothing checked yet, the window has
+     * passed, or the cache can't decide (see
+     * [UpdateETagCache.Decision.Refetch]).
+     */
+    fun freshOutcome(entry: UpdateETagCache.Entry?, currentTag: String, checkedAtMs: Long, nowMs: Long): GithubCheck? {
+        if (checkedAtMs <= 0L || nowMs - checkedAtMs >= WINDOW_MS) return null
+        return when (val d = UpdateETagCache.outcomeFor(entry, currentTag)) {
+            is UpdateETagCache.Decision.UpToDate -> GithubCheck.UpToDate(d.tag)
+            is UpdateETagCache.Decision.Available -> GithubCheck.Available(d.release)
+            UpdateETagCache.Decision.Refetch -> null
+        }
     }
 }
 
@@ -136,17 +184,29 @@ class GithubUpdater(private val context: Context) {
 
     /** The newer release, or null when up to date / unreachable / unparsable. */
     suspend fun check(currentTag: String = BuildConfig.BUILD_TAG): GithubRelease? =
-        (checkDetailed(currentTag) as? GithubCheck.Available)?.release
+        (checkDetailed(currentTag, conditional = true, automatic = true) as? GithubCheck.Available)?.release
 
     /**
      * The same check as [check], but telling the outcomes apart — the manual
      * check in Setup wants to say "最新版です" or why it failed, where the
-     * automatic gate stays silent either way.
+     * automatic gate stays silent either way. This is the MANUAL entry
+     * point: it always revalidates and never serves the short-window
+     * cache (see [UpdateCheckWindow]).
      */
     suspend fun checkDetailed(currentTag: String = BuildConfig.BUILD_TAG): GithubCheck =
         checkDetailed(currentTag, conditional = true)
 
-    private suspend fun checkDetailed(currentTag: String, conditional: Boolean): GithubCheck = withContext(Dispatchers.IO) {
+    private suspend fun checkDetailed(currentTag: String, conditional: Boolean, automatic: Boolean = false): GithubCheck = withContext(Dispatchers.IO) {
+        // The short-window cache (round-12 lightweighting, see
+        // UpdateCheckWindow): an automatic check minutes after a
+        // definitive one is answered from the persisted outcome —
+        // no request at all. Manual checks skip this entirely.
+        if (automatic) {
+            UpdateCheckWindow.freshOutcome(
+                UpdateETagCache.entry(context), currentTag,
+                UpdateETagCache.checkedAt(context), System.currentTimeMillis(),
+            )?.let { return@withContext it }
+        }
         try {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/yyoossk/muse-echo-ja/releases/latest")
@@ -165,6 +225,7 @@ class GithubUpdater(private val context: Context) {
                 // mirroring what the weather loop does after a fetch.
                 com.rusty.museecho.gadget.HostWarmer.warmUpdateHost()
                 if (resp.code == 304) {
+                    UpdateETagCache.stampChecked(context)
                     return@use when (val d = UpdateETagCache.outcomeFor(UpdateETagCache.entry(context), currentTag)) {
                         is UpdateETagCache.Decision.UpToDate -> GithubCheck.UpToDate(d.tag)
                         is UpdateETagCache.Decision.Available -> GithubCheck.Available(d.release)
@@ -178,19 +239,24 @@ class GithubUpdater(private val context: Context) {
                 }
                 if (!resp.isSuccessful) return@use GithubCheck.Failed("更新を確認できませんでした（HTTP ${resp.code}）")
                 val etag = resp.header("ETag")
-                val root = Json.parseToJsonElement(resp.body!!.string()) as? JsonObject
-                    ?: return@use GithubCheck.Failed("更新情報を読み取れませんでした")
-                val tag = (root["tag_name"] as? JsonPrimitive)?.content
+                // Streaming field-only parse (round-12
+                // lightweighting, see LatestReleaseJson): the body
+                // is walked once and only the tag and the APK
+                // asset's URL are kept — the release notes and the
+                // rest of the tree are never materialised. The
+                // BUILD_TAG comparison below is unchanged.
+                val parsed = try {
+                    LatestReleaseJson.parse(resp.body!!.byteStream(), APK_ASSET)
+                } catch (e: LatestReleaseJson.ParseException) {
+                    return@use GithubCheck.Failed("更新情報を読み取れませんでした")
+                }
+                val tag = parsed.tag
                     ?: return@use GithubCheck.Failed("更新情報を読み取れませんでした")
                 if (!ReleaseTag.isNewer(tag, currentTag)) {
                     UpdateETagCache.save(context, etag, UpdateETagCache.Entry(tag, null))
                     return@use GithubCheck.UpToDate(tag)
                 }
-                val assets = root["assets"] as? JsonArray ?: return@use GithubCheck.Failed("リリースに APK が見つかりませんでした")
-                val apk = assets.mapNotNull { it as? JsonObject }
-                    .firstOrNull { (it["name"] as? JsonPrimitive)?.content == APK_ASSET }
-                    ?: return@use GithubCheck.Failed("リリースに APK が見つかりませんでした")
-                val url = (apk["browser_download_url"] as? JsonPrimitive)?.content
+                val url = parsed.apkUrl
                     ?: return@use GithubCheck.Failed("リリースに APK が見つかりませんでした")
                 UpdateETagCache.save(context, etag, UpdateETagCache.Entry(tag, url))
                 GithubCheck.Available(GithubRelease(tag, url))

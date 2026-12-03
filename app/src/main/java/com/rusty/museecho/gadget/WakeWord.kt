@@ -253,6 +253,27 @@ class WakeWord(
         // GrammarCache): computed once per listen() run, so a model
         // swapped while the listener is down invalidates the cache.
         val modelStamp = GrammarCache.modelStamp(modelDir)
+        // The grammar entries for a mode: 0 = full, 1 = playback-
+        // narrowed, 2 = quiet-hours (stop only). Everyday words sit
+        // alongside the phrases so ordinary speech has somewhere
+        // else to land, instead of being squeezed into the closest
+        // thing to a phrase — except while music/radio plays, when
+        // the grammar narrows to the phrases alone, and in quiet
+        // hours, when it narrows to the stop word alone.
+        fun entriesForMode(mode: Int): List<String> = when (mode) {
+            2 -> grammarEntriesStopOnly()
+            1 -> grammarEntriesMulti(phrases, sensitivity, includeDistractors = false)
+            else -> grammarEntriesMulti(phrases, sensitivity, includeDistractors = true)
+        }
+        // Precompile ALL variants now (round-12 lightweighting, see
+        // GrammarCache.precompileAll): this start is where the word
+        // set / model state is newest, so every mode's grammar is
+        // built (or read back) here and cached in memory and on
+        // disk. A mode flip below then only ever swaps to a cached
+        // grammar — it never builds one mid-listen.
+        GrammarCache.precompileAll(grammarCacheDir, listOf(entriesForMode(0), entriesForMode(1), entriesForMode(2)), modelStamp) { entries ->
+            JsonArray(entries.map { JsonPrimitive(it) }).toString()
+        }
         fun currentRec(): Recognizer {
             val mode = when {
                 quietNarrow -> 2
@@ -262,15 +283,7 @@ class WakeWord(
             val cur = rec
             if (cur != null && recMode == mode) return cur
             cur?.close()
-            // Everyday words sit alongside the phrases so ordinary speech has somewhere else to
-            // land, instead of being squeezed into the closest thing to a phrase — except while
-            // music/radio plays, when the grammar narrows to the phrases alone (see above), and
-            // in quiet hours, when it narrows to the stop word alone (see setQuietHoursActive).
-            val entries = when (mode) {
-                2 -> grammarEntriesStopOnly()
-                1 -> grammarEntriesMulti(phrases, sensitivity, includeDistractors = false)
-                else -> grammarEntriesMulti(phrases, sensitivity, includeDistractors = true)
-            }
+            val entries = entriesForMode(mode)
             // The built grammar is cached on disk (round-7
             // lightweighting, see GrammarCache): an unchanged word
             // set over an unchanged model reads it back instead of

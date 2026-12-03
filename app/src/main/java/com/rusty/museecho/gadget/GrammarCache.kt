@@ -92,6 +92,28 @@ object GrammarCache {
         runCatching { cacheDir.listFiles()?.forEach { it.delete() } }
     }
 
+    /**
+     * Compile EVERY variant in [variants] now (round-12
+     * lightweighting): each goes through [grammar], so each lands
+     * in the in-memory layer and on disk under its own fingerprint.
+     * Called when the wake word set (or model) changes and the
+     * grammars are (re)built — i.e. at listener start — so a later
+     * variant switch (playback narrowing, quiet hours) is a pure
+     * cache swap and never pays a build on the flip path, which is
+     * the wake thread mid-listen. Fingerprinting, invalidation and
+     * the built strings are exactly [grammar]'s; this only changes
+     * WHEN the builds happen. Returns how many variants are cached
+     * afterwards.
+     */
+    fun precompileAll(cacheDir: File, variants: List<List<String>>, modelStamp: String, build: (List<String>) -> String): Int {
+        var cached = 0
+        for (entries in variants) {
+            grammar(cacheDir, entries, modelStamp) { build(entries) }
+            cached++
+        }
+        return cached
+    }
+
     fun grammar(cacheDir: File, entries: List<String>, modelStamp: String, build: () -> String): String {
         val fp = fingerprint(entries, modelStamp)
         memory[fp]?.let { return it }

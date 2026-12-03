@@ -3126,7 +3126,10 @@ class GadgetService : Service() {
             return
         }
         GadgetState.log("ウェイクワードを聞き取りました")
-        bringToFront(force = true)
+        // The cue beep stays BEFORE recording starts, deliberately:
+        // CueTones.beep is a non-blocking startTone on a shared
+        // generator (no construction, no wait), and the beep is the
+        // user's "I heard you" — it costs the first frame nothing.
         cueTones.beep(
             android.media.AudioManager.STREAM_MUSIC,
             android.media.ToneGenerator.TONE_PROP_BEEP2, 150, 60,
@@ -3140,7 +3143,17 @@ class GadgetService : Service() {
         if (!startTalking(handsFree = true)) {
             pendingPreRoll = null
             wakeWord.resume()
+            return
         }
+        // Bringing the app to the front moved AFTER recording has
+        // started (round-12 lightweighting): it is a wake-lock
+        // acquire plus a startActivity binder call — real IPC that
+        // used to sit serially between the wake acceptance and the
+        // recorder's first frame, and nothing about the recording
+        // depends on it. It still runs on every accepted wake, in
+        // the same call, just after startTalking has the microphone
+        // rolling (the parked-mic handoff inside is untouched).
+        bringToFront(force = true)
     }
 
     /** Pause wake-word listening for [minutes] from Setup (0 = resume now). */
