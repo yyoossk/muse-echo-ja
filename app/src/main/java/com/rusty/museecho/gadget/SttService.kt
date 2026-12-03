@@ -170,7 +170,13 @@ class SttService : Service() {
                 val bytes = runCatching {
                     val buf = shm.mapReadOnly()
                     try {
-                        ByteArray(buf.remaining()).also { buf.get(it) }
+                        // A pooled region may be larger than the
+                        // payload (round 10): the true length rides
+                        // the message; absent, the whole region is
+                        // the payload, as before.
+                        val declared = data.getInt(SttProtocol.KEY_LENGTH, -1)
+                        val count = if (declared >= 0 && declared <= buf.remaining()) declared else buf.remaining()
+                        ByteArray(count).also { buf.get(it) }
                     } finally {
                         SharedMemory.unmap(buf)
                     }

@@ -44,4 +44,31 @@ object WatcherCadence {
     /** The delay a watcher takes: its normal cadence, or the quiet-hours re-check while quiet. */
     fun delayFor(quiet: Boolean, normalMs: Long): Long =
         if (quiet) minOf(normalMs, QUIET_POLL_MS) else normalMs
+
+    /**
+     * The delay from [nowMs] to the next tick of the shared
+     * schedule grid for a watcher with cadence [cadenceMs]
+     * (round-10 lightweighting): the grid is the wall-clock epoch
+     * divided into [cadenceMs] slots, and every watcher with the
+     * same cadence lands on the same slot boundaries — so the
+     * 4-minute desktop and laptop polls (and the 1-minute presence
+     * poll's every fourth tick, and so on) wake the device
+     * together and batch, instead of each loop keeping its own
+     * private phase from whenever it happened to start. Only the
+     * PHASE aligns: each watcher's cadence length is unchanged,
+     * and a watcher whose work overruns a boundary simply takes
+     * the next one (the delay is always in (0, cadenceMs], never
+     * zero — a zero would spin the loop). Round 5's PeriodicStagger
+     * still spreads the loops' FIRST runs at startup; from the
+     * first aligned delay on, they share the grid.
+     */
+    fun alignedDelay(nowMs: Long, cadenceMs: Long): Long {
+        if (cadenceMs <= 0L) return 0L
+        val into = ((nowMs % cadenceMs) + cadenceMs) % cadenceMs
+        return cadenceMs - into
+    }
+
+    /** The grid-aligned delay for a watcher's normal cadence, or the quiet-hours re-check while quiet. */
+    fun alignedDelayFor(quiet: Boolean, nowMs: Long, normalMs: Long): Long =
+        if (quiet) minOf(normalMs, QUIET_POLL_MS) else alignedDelay(nowMs, normalMs)
 }

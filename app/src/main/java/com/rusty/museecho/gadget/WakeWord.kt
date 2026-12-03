@@ -312,6 +312,14 @@ class WakeWord(
         // Its pre-roll size matches the ring above, so the onset
         // that opens the gate is replayed whole, never clipped.
         val segmentGate = SpeechSegmentGate()
+        // Silence batching on the feed path (round-10
+        // lightweighting, see SilenceBatcher): consecutive
+        // pure-silence chunks are held in this pre-allocated ring
+        // and handed to Vosk in one acceptWaveForm call instead of
+        // one per chunk; speech chunks flush it and feed per-frame
+        // exactly as before.
+        val silenceBatcher = SilenceBatcher()
+        val silenceBatch = ChunkRing(SilenceBatcher.MAX_CHUNKS, chunk.size)
         // The handoff ring (see recentAudio): the last ~1 s heard,
         // whatever the gate did with it.
         val recent = ChunkRing(RECENT_CHUNKS, chunk.size)
@@ -439,6 +447,10 @@ class WakeWord(
                         // acceptWaveForm consumes each buffer before
                         // the next push can reuse its slot.
                         currentRec().reset()
+                        // A fresh utterance starts here: any silence
+                        // still batched belongs to the old one.
+                        silenceBatcher.reset()
+                        silenceBatch.clear()
                         val gateRec = currentRec()
                         preRoll.forEachInOrder { buf, len -> gateRec.acceptWaveForm(buf, len) }
                     }
@@ -449,15 +461,23 @@ class WakeWord(
                     continue
                 }
                 preRoll.clear()
-                // Only finished utterances count (partial results are guesses that change as you speak),
-                // and only when Vosk is sure of every word of the phrase.
-                if (!currentRec().acceptWaveForm(chunk, n)) continue
+                // Judge one finished utterance (the recogniser's
+                // final result): the stop word, or the wake phrase
+                // at the required confidence. True when the phrase
+                // was heard (the microphone is then parked and the
+                // listener paused, exactly as this code has always
+                // done inline). A local function since round 10:
+                // the silence batching below can surface a final
+                // result from the batch flush itself, and that
+                // result must be judged BEFORE the frame that
+                // flushed it is fed as the next utterance's start.
+                fun processFinalResult(): Boolean {
                 val json = currentRec().result
                 val text = textOf(json, "text").trim()
                 // "stop" only as a whole utterance, so it isn't picked out of a longer phrase.
                 if (text == STOP_WORD) {
                     onStopWord()
-                    continue
+                    return false
                 }
                 // The bar follows the calibrated room (round-6
                 // lightweighting, see WakeAcceptance): a noisier
@@ -490,6 +510,8 @@ class WakeWord(
                 }
                 if (heard) {
                     currentRec().reset()
+                    silenceBatcher.reset()
+                    silenceBatch.clear()
                     // Park the microphone for the note recorder
                     // (round-5 lightweighting): stop it but don't
                     // release it, so startTalking can adopt the
@@ -511,6 +533,45 @@ class WakeWord(
                     paused = true
                     onWake()
                 }
+                return heard
+                }
+                // Silence batching (round-10, see SilenceBatcher):
+                // a pure-silence chunk (its RMS under the floor
+                // every stage treats as silence) is held and fed
+                // in one joined call; anything louder flushes the
+                // batch first and feeds per-frame. The samples Vosk
+                // sees are identical either way — it is a stream —
+                // so recognition results cannot change; only the
+                // number of JNI calls does. Partial results are
+                // never read on this path (only final results,
+                // judged by processFinalResult), so there is no
+                // partial-text check to throttle, and a final is
+                // judged on the very frame that produces it,
+                // exactly as before.
+                if (silenceBatcher.onFrame(level < VoiceTrim.SPEECH_RMS_MIN) == SilenceBatcher.Action.BUFFER) {
+                    silenceBatch.push(chunk, n)
+                    continue
+                }
+                var batchFinal = false
+                if (silenceBatch.size > 0) {
+                    val joined = silenceBatch.copyOut()
+                    silenceBatch.clear()
+                    batchFinal = currentRec().acceptWaveForm(joined, joined.size)
+                }
+                if (batchFinal) {
+                    // The batch's trailing silence ended an
+                    // utterance: judge that result first, then —
+                    // unless it woke us — feed this frame as the
+                    // next utterance's start.
+                    if (!processFinalResult() && currentRec().acceptWaveForm(chunk, n)) {
+                        processFinalResult()
+                    }
+                    continue
+                }
+                // Only finished utterances count (partial results are guesses that change as you speak),
+                // and only when Vosk is sure of every word of the phrase.
+                if (!currentRec().acceptWaveForm(chunk, n)) continue
+                processFinalResult()
             }
         } finally {
             record?.let { runCatching { it.stop() }; it.release() }

@@ -26,10 +26,10 @@ object PreUpdateBackup {
         PREFIX + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(nowMs)) + ".json"
 
     /** Of [names], the pre-update backups to delete so the newest [keep] stay. Other files are never listed. */
-    fun pruneCandidates(names: List<String>, keep: Int = KEEP): List<String> {
-        val ours = names.filter { it.startsWith(PREFIX) && it.endsWith(".json") }.sortedDescending()
-        return ours.drop(keep.coerceAtLeast(1))
-    }
+    fun pruneCandidates(names: List<String>, keep: Int = KEEP): List<String> =
+        com.rusty.museecho.integrations.ArchiveRetention.deletionsByName(names, keep) {
+            it.startsWith(PREFIX) && it.endsWith(".json")
+        }
 
     /** Write the current settings into the private folder and prune old ones. True when written. */
     fun save(context: Context): Boolean = runCatching {

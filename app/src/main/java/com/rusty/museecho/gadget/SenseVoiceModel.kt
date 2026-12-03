@@ -45,7 +45,9 @@ object SenseVoiceModel {
      * The verification stamp inside the model folder: written by the
      * background SHA-256 check (see [ensureVerification]) once the
      * installed files are proven to be the hosted bytes. Its content
-     * is the [stampOf] of the files it verified, so replacing a file
+     * is the [stampOf] of the files it verified — since round 10 in
+     * the v2 shape (see [PartialStamp]): the same base plus each
+     * file's head/tail chunk hashes — so replacing a file
      * invalidates it.
      */
     const val VERIFIED_FILE = "verified.stamp"
@@ -89,13 +91,67 @@ object SenseVoiceModel {
         return "${model.length()}:${model.lastModified()}:${tokens.length()}:${tokens.lastModified()}"
     }
 
-    /** True when [dir]'s stamp file matches its current files (kept pure for tests). */
+    /**
+     * True when [dir]'s stamp file vouches for its current files
+     * (kept pure for tests). The comparison is over the stamp's
+     * BASE (the size/mtime fingerprint, see [PartialStamp.baseOf]):
+     * a v2 stamp (round 10) carries head/tail chunk hashes after
+     * the base, and the base is what this cheap gate has always
+     * compared — the chunk hashes are [ensureVerification]'s
+     * periodic check, not this gate's.
+     */
     fun verifiedIn(dir: File): Boolean {
         if (!presentIn(dir)) return false
         val stamp = File(dir, VERIFIED_FILE)
         if (!stamp.isFile) return false
-        return runCatching { stamp.readText().trim() }.getOrNull() == stampOf(dir)
+        return PartialStamp.baseOf(runCatching { stamp.readText() }.getOrNull()) == stampOf(dir)
     }
+
+    /** The partial (head/tail chunk) fingerprint of [dir]'s model files, in stamp order. */
+    fun partialParts(dir: File): List<PartialStamp.Part> =
+        listOf(MODEL_FILE, TOKENS_FILE).map { partialPart(File(dir, it)) }
+
+    /** One file's partial fingerprint: SHA-256 of its head and tail chunks (see [PartialStamp]). */
+    private fun partialPart(file: File): PartialStamp.Part {
+        val size = if (file.isFile) file.length() else 0L
+        val ranges = PartialStamp.chunkRanges(size)
+        if (ranges.isEmpty()) return PartialStamp.Part(size, "", "")
+        val hashes = ranges.map { range -> sha256HexRange(file, range) }
+        return PartialStamp.Part(size, hashes.first(), hashes.last())
+    }
+
+    /** Lowercase hex SHA-256 of [range] of [file], read in place so big files never sit in memory. */
+    private fun sha256HexRange(file: File, range: LongRange): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            raf.seek(range.first)
+            var remaining = range.last - range.first + 1
+            val buf = ByteArray(64 * 1024)
+            while (remaining > 0) {
+                val n = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (n < 0) break
+                digest.update(buf, 0, n)
+                remaining -= n
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** The stamp text that vouches for [modelDir] (its own stamp, else the private shadow stamp). */
+    private fun stampTextFor(context: Context, modelDir: File): String? {
+        val inFolder = File(modelDir, VERIFIED_FILE)
+        if (inFolder.isFile) runCatching { inFolder.readText().trim() }.getOrNull()?.let { return it }
+        val priv = privateDir(context)
+        if (modelDir != priv) {
+            val shadow = File(priv, VERIFIED_FILE)
+            if (shadow.isFile) return runCatching { shadow.readText().trim() }.getOrNull()
+        }
+        return null
+    }
+
+    /** The periodic partial verdict over [modelDir]'s files (see [PartialStamp]). */
+    private fun partialVerdict(context: Context, modelDir: File): PartialStamp.Verdict =
+        PartialStamp.verdict(stampTextFor(context, modelDir), stampOf(modelDir), partialParts(modelDir))
 
     /**
      * Whether the model may be USED: files present and proven by the
@@ -122,12 +178,22 @@ object SenseVoiceModel {
         if (d == priv) return false
         val shadow = File(priv, VERIFIED_FILE)
         if (!shadow.isFile) return false
-        return runCatching { shadow.readText().trim() }.getOrNull() == stampOf(d)
+        return PartialStamp.baseOf(runCatching { shadow.readText() }.getOrNull()) == stampOf(d)
     }
 
-    /** Note a successful verification of [modelDir]'s files: stamp in place, shadow stamp when that is refused. */
+    /**
+     * Note a successful FULL verification of [modelDir]'s files:
+     * stamp in place, shadow stamp when that is refused. The stamp
+     * is written in the v2 shape (round 10, see [PartialStamp]):
+     * the base fingerprint plus each file's head/tail chunk hashes,
+     * so later periodic verifications only re-read the chunks. A
+     * failure computing the chunks falls back to the plain base
+     * stamp — which the next periodic check treats as an old stamp
+     * and answers with one full check, never a corruption verdict.
+     */
     private fun writeStamp(context: Context, modelDir: File) {
-        val stamp = stampOf(modelDir)
+        val stamp = runCatching { PartialStamp.encode(stampOf(modelDir), partialParts(modelDir)) }
+            .getOrDefault(stampOf(modelDir))
         runCatching { File(modelDir, VERIFIED_FILE).writeText(stamp) }
         if (verifiedIn(modelDir)) return
         val priv = privateDir(context)
@@ -168,7 +234,19 @@ object SenseVoiceModel {
         val appCtx = context.applicationContext
         val modelDir = dir(appCtx)
         if (!presentIn(modelDir)) return false
-        if (verified(appCtx)) return true
+        if (verified(appCtx)) {
+            // Periodic verification (round 10, see PartialStamp):
+            // the stamp's base matches, so compare the head/tail
+            // chunk hashes — a few MB of reads instead of hashing
+            // 239 MB again. A MATCH settles it. A MISMATCH or an
+            // old-format stamp falls through to the full check
+            // below: only the full hash may declare the files
+            // corrupt (and delete them), and a passing full check
+            // re-stamps in v2 shape.
+            if (runCatching { partialVerdict(appCtx, modelDir) }.getOrNull() == PartialStamp.Verdict.MATCH) {
+                return true
+            }
+        }
         if (verifyRunning) return false
         verifyRunning = true
         // The shared app pool (round-3 lightweighting): verification

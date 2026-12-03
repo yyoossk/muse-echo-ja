@@ -170,7 +170,7 @@ object SenseVoice {
             // the audio for its chunk splitting.
             val prepared = AudioPrep.prepare(pcm16le, VoiceTrim.FRAME_SAMPLES, frameRms, NoiseCalibrator.speechFloor(ambient))
             val id = nextId.incrementAndGet()
-            val staged = stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, prepared.pcm)
+            val staged = stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, prepared.pcm, pooled = true)
                 ?: return ""
             return try {
                 requestTranscript(ctx, id, staged, prepared.frameRms)
@@ -193,36 +193,100 @@ object SenseVoice {
      * before; a staged file whose message was never sent is removed
      * here instead of being left for the startup sweep.
      */
-    private class Staged(val shm: SharedMemory?, val file: File?) {
+    private class Staged(val shm: SharedMemory?, val file: File?, val pooled: Boolean = false, val byteCount: Int = 0) {
         fun fill(bundle: Bundle) {
             val s = shm
             val f = file
-            if (s != null) bundle.putParcelable(SttProtocol.KEY_SHM, s)
-            else if (f != null) bundle.putString(SttProtocol.KEY_PATH, f.absolutePath)
+            if (s != null) {
+                bundle.putParcelable(SttProtocol.KEY_SHM, s)
+                // A pooled region may be larger than the payload:
+                // the true length rides along (see SttProtocol).
+                if (pooled) bundle.putInt(SttProtocol.KEY_LENGTH, byteCount)
+            } else if (f != null) bundle.putString(SttProtocol.KEY_PATH, f.absolutePath)
         }
 
         fun close() {
             val s = shm
-            if (s != null) runCatching { s.close() }
-            else file?.delete()
+            if (s != null) {
+                if (pooled) checkinRegion(s) else runCatching { s.close() }
+            } else file?.delete()
         }
     }
 
-    /** Stage [bytes] under the cache name [fileName]; null when even the file staging failed. */
-    private fun stageAudio(ctx: Context, fileName: String, bytes: ByteArray): Staged? {
-        if (SttTransport.useSharedMemory(Build.VERSION.SDK_INT, bytes.size)) {
-            val shm = runCatching {
-                val s = SharedMemory.create("stt", bytes.size)
-                val buf = s.mapReadWrite()
-                try {
-                    buf.put(bytes)
-                } finally {
-                    SharedMemory.unmap(buf)
+    // -- Staging region pool (round-10 lightweighting) ----------------------
+    //
+    // Regions for the request/response paths (the one-shot
+    // transcription and a stream's finish tail) are allocated once
+    // and reused across notes: those paths close their staging only
+    // after the :stt reply arrives, by which point the service has
+    // copied the bytes out, so handing the region to the next note
+    // cannot race the service's read. (The one exception is a reply
+    // TIMEOUT: the abandoned decode may still be reading, and the
+    // next note's staging can then garble ITS audio — but that
+    // decode's result is discarded by definition, and the new
+    // note's own bytes are fully written before its send, so the
+    // new note is never the one harmed.) Stream PARTS deliberately do
+    // NOT pool: they are fire-and-forget (no reply), so a part's
+    // region could still be unread when the next part wants it —
+    // parts keep their per-part regions, exactly as before.
+
+    /** Regions currently free for reuse. Guarded by itself. */
+    private val regionPool = ArrayDeque<SharedMemory>()
+
+    /** A pooled region holding at least [sizeBytes], or a fresh one; null when allocation fails. */
+    private fun checkoutRegion(sizeBytes: Int): SharedMemory? {
+        synchronized(regionPool) {
+            val it = regionPool.iterator()
+            while (it.hasNext()) {
+                val s = it.next()
+                if (s.size >= sizeBytes) {
+                    it.remove()
+                    return s
                 }
-                s.setProtect(OsConstants.PROT_READ)
-                s
+            }
+        }
+        return runCatching { SharedMemory.create("stt", SttTransport.capacityFor(sizeBytes)) }.getOrNull()
+    }
+
+    /** Return [shm] to the pool (or close it when the pool is full). */
+    private fun checkinRegion(shm: SharedMemory) {
+        synchronized(regionPool) {
+            if (SttTransport.poolKeeps(regionPool.size)) {
+                regionPool.addLast(shm)
+                return
+            }
+        }
+        runCatching { shm.close() }
+    }
+
+    /**
+     * Stage [bytes] under the cache name [fileName]; null when even
+     * the file staging failed. [pooled] asks for a reusable region
+     * (see the pool note above); only the request/response paths
+     * pass it.
+     */
+    private fun stageAudio(ctx: Context, fileName: String, bytes: ByteArray, pooled: Boolean = false): Staged? {
+        if (SttTransport.useSharedMemory(Build.VERSION.SDK_INT, bytes.size)) {
+            val shm = if (pooled) checkoutRegion(bytes.size) else runCatching {
+                SharedMemory.create("stt", bytes.size)
             }.getOrNull()
-            if (shm != null) return Staged(shm, null)
+            if (shm != null) {
+                val filled = runCatching {
+                    shm.setProtect(OsConstants.PROT_READ or OsConstants.PROT_WRITE)
+                    val buf = shm.mapReadWrite()
+                    try {
+                        buf.put(bytes)
+                    } finally {
+                        SharedMemory.unmap(buf)
+                    }
+                    shm.setProtect(OsConstants.PROT_READ)
+                    true
+                }.getOrDefault(false)
+                if (filled) return Staged(shm, null, pooled, bytes.size)
+                // A region that couldn't be filled is not pooled:
+                // it may be in an unknown protection state.
+                runCatching { shm.close() }
+            }
         }
         val f = File(ctx.cacheDir, fileName)
         return runCatching {
@@ -305,7 +369,7 @@ object SenseVoice {
         val p = Pending()
         pending[id] = p
         val staged = if (tail.isNotEmpty()) {
-            stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, tail) ?: run {
+            stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, tail, pooled = true) ?: run {
                 // The tail couldn't be staged: fail the whole
                 // transcription so the caller sends the full note
                 // as audio rather than a partial transcript.

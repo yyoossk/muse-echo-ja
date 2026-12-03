@@ -78,6 +78,38 @@ class BleSetupServer(
     /** Called if advertising fails after [start] returned. */
     var failure: ((String) -> Unit)? = null
 
+    // -- Advertising pause while connected (round-10 lightweighting) --------
+    //
+    // The setup advertisement exists so a phone can FIND this
+    // server. Once a phone is connected, the advertisement is pure
+    // radio noise (and battery) — the peer already has the link —
+    // so advertising stops for the connection's lifetime and
+    // resumes on disconnect, when discovery matters again. The
+    // parameters are kept from start() so the resume is the exact
+    // advertisement the phone originally found.
+
+    /** The advertiser and parameters from [start], kept for the disconnect resume. */
+    private var advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = null
+    private var advSettings: AdvertiseSettings? = null
+    private var advData: AdvertiseData? = null
+    private var advScanResponse: AdvertiseData? = null
+
+    /** True between a successful [start] and [stop]: disconnects resume advertising only while running. */
+    @Volatile
+    private var running = false
+
+    private fun startAdvertising() {
+        val a = advertiser ?: return
+        val s = advSettings ?: return
+        val d = advData ?: return
+        runCatching { a.startAdvertising(s, d, advScanResponse, advertiseCallback) }
+    }
+
+    private fun stopAdvertising() {
+        val a = advertiser ?: return
+        runCatching { a.stopAdvertising(advertiseCallback) }
+    }
+
     fun start(): StartResult {
         val a = adapter ?: return StartResult.Unsupported("この端末には Bluetooth アダプターがありません")
         if (!a.isEnabled) return StartResult.Unsupported("Bluetooth がオフです。設定でオンにしてください")
@@ -157,7 +189,12 @@ class BleSetupServer(
             .addManufacturerData(PAIRED_FLAG_COMPANY_ID, byteArrayOf(0))
             .build()
         val scanResponse = AdvertiseData.Builder().setIncludeDeviceName(true).build()
-        advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback)
+        this.advertiser = advertiser
+        advSettings = settings
+        advData = data
+        advScanResponse = scanResponse
+        running = true
+        startAdvertising()
         return StartResult.Ok
     }
 
@@ -280,7 +317,12 @@ class BleSetupServer(
     }
 
     fun stop() {
-        runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback) }
+        running = false
+        stopAdvertising()
+        advertiser = null
+        advSettings = null
+        advData = null
+        advScanResponse = null
         device?.let { d -> runCatching { server?.cancelConnection(d) } }
         runCatching { server?.close() }
         server = null
@@ -324,12 +366,20 @@ class BleSetupServer(
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 log("phone connected")
                 device = d
+                // Nobody needs to discover us while the one peer
+                // is connected (round 10): stop advertising until
+                // the disconnect below resumes it.
+                stopAdvertising()
                 onConnected()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED && (device == null || device == d)) {
                 log("phone disconnected")
                 device = null
                 notifying = false
                 mtu = BleFraming.DEFAULT_ATT_MTU
+                // Discovery matters again (round 10): resume the
+                // advertisement, unless stop() already ran (the
+                // pairing flow finished and tore the server down).
+                if (running) startAdvertising()
                 onDisconnect()
             }
         }

@@ -137,8 +137,20 @@ private val nightFilter = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
     0f, 0f, 0f, 1f, 0f,
 )))
 
+/**
+ * The slideshow's clock overlay, isolated (round-10
+ * lightweighting): it reads the shared per-second tick itself, so
+ * the tick recomposes only the clock — not the whole slideshow
+ * (photo crossfades, prefetch state and all) every second.
+ */
 @Composable
-internal fun SlideshowContent(actions: UiActions, now: Date) {
+private fun LiveFrameClock(fc: FrameClock, weather: com.rusty.museecho.integrations.WeatherNow?) {
+    val tick by com.rusty.museecho.gadget.SecondTick.nowMs.collectAsStateWhileVisible()
+    FrameClockOverlay(fc, Date(tick), weather)
+}
+
+@Composable
+internal fun SlideshowContent(actions: UiActions) {
     val ctx = LocalContext.current
     val favs by GadgetState.frameFavs.collectAsStateWhileVisible()
     val hidden by GadgetState.frameHidden.collectAsStateWhileVisible()
@@ -240,7 +252,7 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
         val style by GadgetState.frameClock.collectAsStateWhileVisible()
         val weather by GadgetState.weather.collectAsStateWhileVisible()
         Crossfade(targetState = FrameClock.of(style), animationSpec = tween(600), label = "frameClock") { fc ->
-            Box(Modifier.graphicsLayer { alpha = if (night) 0.75f else 1f }) { FrameClockOverlay(fc, now, weather) }
+            Box(Modifier.graphicsLayer { alpha = if (night) 0.75f else 1f }) { LiveFrameClock(fc, weather) }
         }
         val s = slide
         AnimatedVisibility(menuOpen && s != null, Modifier.align(Alignment.Center),

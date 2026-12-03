@@ -223,7 +223,7 @@ private fun FriendsContent(actions: UiActions, modifier: Modifier) {
     androidx.compose.foundation.lazy.LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // The adventure they're in the middle of.
         data.story?.takeIf { !it.done }?.let { s ->
-            item {
+            item(contentType = "story") {
                 Column(Modifier.fillMaxWidth().background(Palette.amber.copy(alpha = 0.15f), RoundedCornerShape(14.dp)).padding(10.dp)) {
                     Text("📖 ${s.title}", color = Palette.amber, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text("第${s.at}章 / 全${s.chapters.size}章" + if (s.at > 0) ": \"${s.chapters[s.at - 1].line}\"" else "（次の訪問から始まります）",
@@ -231,7 +231,7 @@ private fun FriendsContent(actions: UiActions, modifier: Modifier) {
                 }
             }
         }
-        lazyItems(data.friends, key = { it.id }) { f ->
+        lazyItems(data.friends, key = { it.id }, contentType = { "friend" }) { f ->
             Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).clickable { open = f.id }.padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Blob(Modifier.size(52.dp), actions, mini = true, moodOverride = com.rusty.museecho.gadget.Mood.HAPPY,

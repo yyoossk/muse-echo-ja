@@ -58,6 +58,15 @@ object SttProtocol {
     const val KEY_SHM = "shm"
 
     /**
+     * The payload's true length inside [KEY_SHM]'s region
+     * (round-10 lightweighting): staging regions are pooled and
+     * reused, so a region may be larger than the note it carries;
+     * the service reads exactly this many bytes. Absent (an older
+     * client), the service reads the whole region, as before.
+     */
+    const val KEY_LENGTH = "length"
+
+    /**
      * The one-shot request's per-frame energy map (round-8
      * lightweighting, see [AudioPrep]): the main process computed
      * it in the same pass that trimmed the note, and the :stt side

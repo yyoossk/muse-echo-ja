@@ -16,4 +16,30 @@ object SttTransport {
     /** Whether to try shared memory for a payload of [sizeBytes] on [sdkInt]. */
     fun useSharedMemory(sdkInt: Int, sizeBytes: Int): Boolean =
         sdkInt >= MIN_SDK && sizeBytes > 0
+
+    // -- Region reuse (round-10 lightweighting) ----------------------------
+
+    /**
+     * Staging regions are allocated once per process and reused
+     * (see SenseVoice's region pool): a region's capacity is the
+     * payload size rounded up to a [CAPACITY_STEP_BYTES] step, so
+     * notes of similar size share one region instead of each note
+     * paying a fresh ashmem allocation. The payload's true length
+     * rides the message separately (SttProtocol.KEY_LENGTH) — the
+     * region may be larger than the note it carries.
+     */
+    const val CAPACITY_STEP_BYTES = 256 * 1024
+
+    /** How many freed regions the pool keeps for reuse; extras are closed on return. */
+    const val MAX_POOLED_REGIONS = 2
+
+    /** The capacity a fresh region gets for a payload of [sizeBytes] (≥ 1 step, step-rounded). */
+    fun capacityFor(sizeBytes: Int): Int {
+        if (sizeBytes <= 0) return CAPACITY_STEP_BYTES
+        val steps = (sizeBytes + CAPACITY_STEP_BYTES - 1) / CAPACITY_STEP_BYTES
+        return steps * CAPACITY_STEP_BYTES
+    }
+
+    /** Whether a returned region is kept when [freeCount] regions are already pooled. */
+    fun poolKeeps(freeCount: Int): Boolean = freeCount < MAX_POOLED_REGIONS
 }

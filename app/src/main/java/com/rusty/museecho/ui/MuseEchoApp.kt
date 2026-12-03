@@ -482,12 +482,65 @@ fun MuseEchoApp(actions: UiActions) {
     }
 }
 
+/**
+ * The home face's clock cluster — greeting, date, the clock face
+ * itself, the weather line and the glance line (round-10
+ * lightweighting: clock isolation). Everything in here derives
+ * from the per-second tick, so the tick lives HERE: this
+ * composable reads the time state itself ([rememberNow]) and the
+ * 1-second tick recomposes only this cluster, not the whole idle
+ * face around it (the blob, its room, the friend layer and the
+ * cards no longer redraw every second).
+ */
+@Composable
+private fun HomeClockHeader(
+    hasNote: Boolean,
+    weather: com.rusty.museecho.integrations.WeatherNow?,
+    glanceLine: com.rusty.museecho.integrations.GlanceLine,
+) {
+    val now = rememberNow()
+    val faceName by GadgetState.clockFace.collectAsStateWhileVisible()
+    // "Good evening, Rusty" and the date, set above the clock.
+    val looks by GadgetState.looks.collectAsStateWhileVisible()
+    val hourNow = java.util.Calendar.getInstance().apply { time = now }.get(java.util.Calendar.HOUR_OF_DAY)
+    val greeting = when (hourNow) { in 5..11 -> "おはようございます"; in 12..16 -> "こんにちは"; in 17..21 -> "こんばんは"; else -> "こんばんは" }
+    val who = looks.userName.trim()
+    Text(if (hourNow in 5..21) { if (who.isEmpty()) greeting else "$greeting、${who}さん" } else "$greeting 🌙", color = Palette.ink, fontSize = if (hasNote) 17.sp else 20.sp,
+        fontWeight = FontWeight.Medium)
+    Text(SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(now), color = Palette.amber.copy(alpha = 0.85f), fontSize = 12.sp,
+        letterSpacing = 2.sp, modifier = Modifier.padding(bottom = 4.dp))
+    // Hold the clock for 3 seconds: the screen ignores touches for 30, so it can be wiped.
+    ClockFaceView(ClockFace.of(faceName), now, compact = hasNote, modifier = Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            // A quick tap opens the timer / alarm pad; holding 3 s starts cleaning mode.
+            val letGo = withTimeoutOrNull(CLEAN_HOLD_MS) { if (waitForUpOrCancellation() != null) 1 else 0 }
+            when (letGo) {
+                null -> GadgetState.startCleaning(CLEAN_SECONDS)
+                1 -> GadgetState.setTimePad(true)
+                else -> {}
+            }
+        }
+    })
+    if (faceName != ClockFace.CLASSIC.name) Spacer(Modifier.height(8.dp))
+    weather?.let { w ->
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+            WeatherIcon(skyOf(w.summary, hourNow !in 7..18), 28.dp)
+            Text("  ${Weather.toC(w.tempF)}° ${Weather.summaryJa(w.summary)}  ·  最高 ${Weather.toC(w.highF)}° 最低 ${Weather.toC(w.lowF)}°", color = Palette.ink.copy(alpha = 0.85f), fontSize = 17.sp)
+        }
+    }
+    val line = glanceLine.text.takeIf { glanceLine.untilMs == 0L || now.time < glanceLine.untilMs }.orEmpty()
+    if (line.isNotEmpty()) {
+        Text(line, color = Palette.amber, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
 @Composable
 private fun IdleFace(actions: UiActions) {
     val link by GadgetState.link.collectAsStateWhileVisible()
     val micOff by GadgetState.micOff.collectAsStateWhileVisible()
     val name by GadgetState.museName.collectAsStateWhileVisible()
-    val now = rememberNow()
 
     val note by actions.notes().collectAsStateWhileVisible()
     val glanceLine by actions.glance().collectAsStateWhileVisible()
@@ -599,41 +652,7 @@ private fun IdleFace(actions: UiActions) {
         }
         Spacer(Modifier.width(if (hasNote) 20.dp else 36.dp))
         Column(Modifier.weight(1f)) {
-            val faceName by GadgetState.clockFace.collectAsStateWhileVisible()
-            // "Good evening, Rusty" and the date, set above the clock.
-            val looks by GadgetState.looks.collectAsStateWhileVisible()
-            val hourNow = java.util.Calendar.getInstance().apply { time = now }.get(java.util.Calendar.HOUR_OF_DAY)
-            val greeting = when (hourNow) { in 5..11 -> "おはようございます"; in 12..16 -> "こんにちは"; in 17..21 -> "こんばんは"; else -> "こんばんは" }
-            val who = looks.userName.trim()
-            Text(if (hourNow in 5..21) { if (who.isEmpty()) greeting else "$greeting、${who}さん" } else "$greeting 🌙", color = Palette.ink, fontSize = if (hasNote) 17.sp else 20.sp,
-                fontWeight = FontWeight.Medium)
-            Text(SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(now), color = Palette.amber.copy(alpha = 0.85f), fontSize = 12.sp,
-                letterSpacing = 2.sp, modifier = Modifier.padding(bottom = 4.dp))
-            // Hold the clock for 3 seconds: the screen ignores touches for 30, so it can be wiped.
-            ClockFaceView(ClockFace.of(faceName), now, compact = hasNote, modifier = Modifier.pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    // A quick tap opens the timer / alarm pad; holding 3 s starts cleaning mode.
-                    val letGo = withTimeoutOrNull(CLEAN_HOLD_MS) { if (waitForUpOrCancellation() != null) 1 else 0 }
-                    when (letGo) {
-                        null -> GadgetState.startCleaning(CLEAN_SECONDS)
-                        1 -> GadgetState.setTimePad(true)
-                        else -> {}
-                    }
-                }
-            })
-            if (faceName != ClockFace.CLASSIC.name) Spacer(Modifier.height(8.dp))
-            weather?.let { w ->
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                    WeatherIcon(skyOf(w.summary, hourNow !in 7..18), 28.dp)
-                    Text("  ${Weather.toC(w.tempF)}° ${Weather.summaryJa(w.summary)}  ·  最高 ${Weather.toC(w.highF)}° 最低 ${Weather.toC(w.lowF)}°", color = Palette.ink.copy(alpha = 0.85f), fontSize = 17.sp)
-                }
-            }
-            val line = glanceLine.text.takeIf { glanceLine.untilMs == 0L || now.time < glanceLine.untilMs }.orEmpty()
-            if (line.isNotEmpty()) {
-                Text(line, color = Palette.amber, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp))
-            }
+            HomeClockHeader(hasNote, weather, glanceLine)
             Spacer(Modifier.height(10.dp))
             // The how-to line fills the space only when there are no chips there.
             val internetUp by WatchState.internet.collectAsStateWhileVisible()
@@ -1332,7 +1351,15 @@ private fun HistoryPanel(actions: UiActions, onClose: () -> Unit) {
                 out
             }
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(rows, key = { it.key }) { row ->
+                // Day pills and exchange rows are different kinds
+                // (round-10 lightweighting): contentType lets the
+                // list recycle each kind's rows separately.
+                items(rows, key = { it.key }, contentType = { row ->
+                    when (row) {
+                        is HistoryRow.Day -> "day"
+                        is HistoryRow.Entry -> "entry"
+                    }
+                }) { row ->
                     when (row) {
                         is HistoryRow.Day -> Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                             Text(row.label, color = Palette.muted, fontSize = 12.sp, modifier = Modifier.glass(RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp))
@@ -2300,12 +2327,6 @@ private fun IdleFrameWatcher(actions: UiActions) {
 private fun Slideshow(actions: UiActions) {
     val showing by GadgetState.frameShowing.collectAsStateWhileVisible()
     AnimatedVisibility(showing, enter = fadeIn(tween(900)), exit = fadeOut(tween(600))) { SlideshowContent(actions) }
-}
-
-@Composable
-private fun SlideshowContent(actions: UiActions) {
-    val now = rememberNow()
-    SlideshowContent(actions, now)
 }
 
 /** Full-screen while a timer or alarm rings; any tap silences it. */

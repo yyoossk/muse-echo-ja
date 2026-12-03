@@ -65,11 +65,10 @@ object AutoExport {
      * remain. Only this feature's own names count (timestamped, so sorting
      * by name sorts by age); anything else in the folder is never touched.
      */
-    fun pruneCandidates(names: List<String>, keep: Int): List<String> {
-        val ours = names.filter { it.startsWith("muse-echo-backup-") && it.endsWith(".json") }
-            .sortedDescending()
-        return ours.drop(keep.coerceAtLeast(1))
-    }
+    fun pruneCandidates(names: List<String>, keep: Int): List<String> =
+        ArchiveRetention.deletionsByName(names, keep) {
+            it.startsWith("muse-echo-backup-") && it.endsWith(".json")
+        }
 
     /** Delete the exports [pruneCandidates] selects from the picked folder. */
     private fun pruneOldExports(context: Context, treeUri: Uri, keep: Int) {
