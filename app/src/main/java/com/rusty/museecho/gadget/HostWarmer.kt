@@ -22,10 +22,21 @@ import java.net.InetAddress
  *    fetch will resolve it the ordinary way).
  */
 object HostWarmer {
+    /**
+     * The update-check host (round-11 lightweighting): the GitHub
+     * API the auto-update check polls (see update/GithubUpdate).
+     * Kept here, next to the weather host in [FetchCadence], so the
+     * set of warmed hosts is auditable in one place.
+     */
+    const val UPDATE_HOST = "api.github.com"
+
     /** Resolve [host]'s addresses ahead of the next fetch, on the shared background pool. */
     fun warm(host: String) {
         AppExecutors.scheduler.execute {
             runCatching { InetAddress.getAllByName(host) }
         }
     }
+
+    /** Warm the update-check host after a check, so the next one doesn't wait on a cold resolver. */
+    fun warmUpdateHost() = warm(UPDATE_HOST)
 }

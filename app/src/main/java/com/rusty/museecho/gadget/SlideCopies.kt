@@ -29,8 +29,14 @@ object SlideCopies {
     /** The copies' folder inside the app cache. */
     const val DIR_NAME = "slide-copies"
 
-    /** Quality for the copies: they are shown at 960×480, never edited or enlarged. */
-    const val QUALITY = 82
+    /**
+     * Quality for the copies: they are shown at 960×480, never edited or enlarged.
+     * Round-11 lightweighting: 82 → 76, one notch lower — at display
+     * size the difference is not visible (the copies are never
+     * enlarged or edited), and every copy the frame caches is
+     * smaller on disk and in the cache cap's budget.
+     */
+    const val QUALITY = 76
 
     /** The copies' file suffix (WebP since round 8; the name change also orphans old JPEG copies to the cache cap). */
     const val SUFFIX = ".webp"

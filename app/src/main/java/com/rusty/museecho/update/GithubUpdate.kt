@@ -160,6 +160,10 @@ class GithubUpdater(private val context: Context) {
                 }
                 .build()
             http.newCall(req).execute().use { resp ->
+                // The check reached GitHub: warm its DNS for the next
+                // check (round-11 lightweighting, see HostWarmer),
+                // mirroring what the weather loop does after a fetch.
+                com.rusty.museecho.gadget.HostWarmer.warmUpdateHost()
                 if (resp.code == 304) {
                     return@use when (val d = UpdateETagCache.outcomeFor(UpdateETagCache.entry(context), currentTag)) {
                         is UpdateETagCache.Decision.UpToDate -> GithubCheck.UpToDate(d.tag)

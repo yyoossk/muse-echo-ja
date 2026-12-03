@@ -321,7 +321,14 @@ private fun SlideView(s: Slide, night: Boolean) {
         translationX = s.panX * size.width * (e - 0.5f) * strength
         translationY = s.panY * size.height * (e - 0.5f) * strength
     }
-    Box(Modifier.fillMaxSize()) {
+    // The whole slide in its own layer (round-11 lightweighting,
+    // mirroring round 9's waveform layering): the Crossfade above
+    // animates between slides by re-compositing the two slides'
+    // layers, so a transition redraws only the slide region's
+    // layer content — the photo, its backdrop and the night
+    // shading — instead of re-recording the surrounding slideshow
+    // chrome (clock overlay, menu) with it.
+    Box(Modifier.fillMaxSize().graphicsLayer()) {
         if (s.backdrop != null) {
             Image(s.backdrop, null, Modifier.fillMaxSize().drift(1.3f), contentScale = ContentScale.Crop,
                 filterQuality = FilterQuality.High, colorFilter = filter)

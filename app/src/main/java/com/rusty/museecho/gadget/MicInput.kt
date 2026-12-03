@@ -23,6 +23,15 @@ import android.media.MediaRecorder
  *
  * The ordering and the dead-input decision are pure logic so they can be
  * unit-tested; only [tryOpen]/[openFrom] touch the platform.
+ *
+ * Round-11 audit (wake-path power saving): AudioRecord has NO
+ * performance-mode API in the public SDK — PERFORMANCE_MODE_* and
+ * Builder.setPerformanceMode exist only on AudioTrack (playback),
+ * verified against the API 36 android.jar (javap: AudioRecord and
+ * AudioRecord.Builder expose neither). So the wake listener cannot
+ * request PERFORMANCE_MODE_POWER_SAVING; it stays on the plain
+ * constructor open, exactly as before. (The low-power lever the
+ * wake path does have is its small buffer and 100 ms reads.)
  */
 object MicInput {
     /** The sources to try, best first. Values are [MediaRecorder.AudioSource]. */

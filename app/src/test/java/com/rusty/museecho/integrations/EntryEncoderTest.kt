@@ -80,12 +80,16 @@ class EntryEncoderTest {
         )
         exchanges.forEach { history.add(it) }
         history.flush()
+        // Round-11: History.add stamps each entry's precomputed
+        // display strings (HistoryDisplay), so the document on disk
+        // is the encoding of the STAMPED entries, not the raw ones.
+        val stamped = exchanges.map { HistoryDisplay.withDisplay(it) }
         assertEquals(
-            json.encodeToString(ListSerializer(Exchange.serializer()), exchanges),
+            json.encodeToString(ListSerializer(Exchange.serializer()), stamped),
             file.readText(),
         )
         // And a second History over the file reads them back.
-        assertEquals(exchanges, History(file).value.value)
+        assertEquals(stamped, History(file).value.value)
     }
 
     @Test

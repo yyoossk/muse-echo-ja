@@ -347,7 +347,7 @@ class Chores(
         // No hub was ever set up: don't aimlessly try the default address.
         // The nightly loop skips silently; a manual tap gets this message.
         if (!hub.configured) return "ハブが設定されていません"
-        val bundle = withContext(Dispatchers.IO) { EchoBackup.collect(context, BuildConfig.VERSION_NAME) }
+        val bundle = withContext(AppExecutors.storeIo) { EchoBackup.collect(context, BuildConfig.VERSION_NAME) } // store work (round-11)
         val problem = hub.backup(bundle)
         if (problem == null) prefs.edit().putLong("last_backup_ms", System.currentTimeMillis()).apply()
         GadgetState.log(problem?.let { "バックアップに失敗： $it" } ?: "Latitude にバックアップしました（${bundle.length / 1024} KB）")
@@ -360,7 +360,7 @@ class Chores(
         val (bundle, problem) = hub.restore()
         if (bundle == null) return problem ?: "nothing to restore"
         return runCatching {
-            val n = withContext(Dispatchers.IO) { EchoBackup.apply(context, bundle) }
+            val n = withContext(AppExecutors.storeIo) { EchoBackup.apply(context, bundle) } // store work (round-11)
             GadgetState.log("Latitude のバックアップから $n ファイルを復元しました")
             null
         }.getOrElse { "restore failed: ${it.message}" }

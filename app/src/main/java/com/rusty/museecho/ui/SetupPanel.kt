@@ -91,7 +91,14 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
     val linkDetail by GadgetState.linkDetail.collectAsStateWhileVisible()
     val ble by GadgetState.ble.collectAsStateWhileVisible()
     val bleDetail by GadgetState.bleDetail.collectAsStateWhileVisible()
-    val log by GadgetState.log.collectAsStateWhileVisible()
+    // The connection log is NOT collected here (round-11
+    // lightweighting): it was the panel's one whole-list read at the
+    // top level, so every new log line recomposed the entire
+    // settings panel. The log column is its own composable now
+    // (LogPanel, below) and collects the flow itself — a new log
+    // line recomposes only that column. The panel's other reads are
+    // scalars (link/ble state, the pending update) or section-local
+    // already (see the audit note on LogPanel).
     // Re-read on each link change: pairing and token state live in files.
     val paired = remember(link, ble) { actions.isPaired() }
     var hasToken by remember(link, ble) { mutableStateOf(actions.hasToken()) }
@@ -1533,21 +1540,47 @@ fun SetupPanel(actions: UiActions, onClose: () -> Unit) {
                 }
             }
             Spacer(Modifier.width(16.dp))
-            Column(
-                Modifier.weight(1f).fillMaxHeight().glass(RoundedCornerShape(14.dp)).padding(10.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("ログ", color = Palette.amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { GadgetState.clearLog() }) { Text("ログを消す") }
-                }
-                Spacer(Modifier.height(4.dp))
-                log.asReversed().forEach { Mono(it) }
-            }
+            LogPanel(Modifier.weight(1f))
         }
         if (showQrReceive) PairingQrReceiveDialog(onDismiss = { showQrReceive = false })
         if (showQrSend) PairingQrSendDialog(onDismiss = { showQrSend = false })
+    }
+}
+
+/**
+ * The settings panel's log column, as its own composable
+ * (round-11 lightweighting, settings recomposition audit):
+ *
+ *  - This column collects the log flow itself. Before this round
+ *    SetupPanel collected it at its top level — a whole-list read
+ *    that recomposed the ENTIRE panel (all 20+ sections) on every
+ *    new log line, which during pairing is several a second. Now a
+ *    log line recomposes only this column.
+ *  - The rest of the audit: SetupPanel's remaining top-level reads
+ *    are scalars (link, linkDetail, ble, bleDetail, update,
+ *    museName) whose changes genuinely repaint the sections that
+ *    show them, and every row's own state is a local `remember`
+ *    inside its section (voice/rate choices, quiet-hours fields,
+ *    hub host, …) or a section-scoped collection further down
+ *    (theme/background/clockFace/frameClock/pageOrder collectors
+ *    sit inside their picker composables, not in SetupPanel).
+ *    No other whole-list read exists in the panel, so no other
+ *    hoisting/derivedStateOf change was warranted.
+ */
+@Composable
+private fun LogPanel(modifier: Modifier = Modifier) {
+    val log by GadgetState.log.collectAsStateWhileVisible()
+    Column(
+        modifier.fillMaxHeight().glass(RoundedCornerShape(14.dp)).padding(10.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("ログ", color = Palette.amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { GadgetState.clearLog() }) { Text("ログを消す") }
+        }
+        Spacer(Modifier.height(4.dp))
+        log.asReversed().forEach { Mono(it) }
     }
 }
 
@@ -1640,7 +1673,16 @@ private fun FrameClockPicker(actions: UiActions) {
         photo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             actions.framePhotos().randomOrNull()?.let { f ->
                 runCatching {
-                    android.graphics.BitmapFactory.decodeFile(f.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap()
+                    // Sample matched to the miniature's display size
+                    // (round-11 lightweighting): the picker shows the
+                    // photo at 205dp wide, so decode for a 410×240 box
+                    // (2× for density) via the shared Downscale rule
+                    // instead of the old fixed inSampleSize = 4, which
+                    // over- or under-sampled depending on the photo.
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(f.path, bounds)
+                    val sample = com.rusty.museecho.gadget.Downscale.sampleSize(bounds.outWidth, bounds.outHeight, 410, 240)
+                    android.graphics.BitmapFactory.decodeFile(f.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
                 }.getOrNull()
             }
         }

@@ -1099,7 +1099,7 @@ class GadgetService : Service() {
         if (GadgetState.weather.value == null) {
             loadStoredWeather()?.let { GadgetState.setWeather(it) }
         }
-        delay(PeriodicStagger.offsetMs("refreshWeather", 60_000L))
+        delay(WatcherCadence.firstDelayMs(PeriodicStagger.offsetMs("refreshWeather", 60_000L))) // first check waits for the first screen (round-11)
         while (true) {
             val prefs = Prefs(this)
             val fetched = weather.fetch(prefs.weatherLat, prefs.weatherLon)
@@ -1150,7 +1150,7 @@ class GadgetService : Service() {
      * poll); announce when it goes down.
      */
     private suspend fun watchServer() {
-        delay(PeriodicStagger.offsetMs("watchServer", WatcherCadence.SERVER_MS))
+        delay(WatcherCadence.firstDelayMs(PeriodicStagger.offsetMs("watchServer", WatcherCadence.SERVER_MS))) // round-11 first-check floor
         var lastOverall: String? = null
         while (true) {
             // Paused during quiet hours (round-6 lightweighting, see
@@ -2785,7 +2785,7 @@ class GadgetService : Service() {
 
     /** Rusty's phone joining or leaving the home Wi-Fi (echo-hub watches for it), and visitors. Also counts TV minutes. */
     private suspend fun watchPresence() {
-        delay(PeriodicStagger.offsetMs("watchPresence", 60_000L))
+        delay(WatcherCadence.firstDelayMs(PeriodicStagger.offsetMs("watchPresence", 60_000L))) // round-11 first-check floor
         var last: com.rusty.museecho.integrations.Presence? = null
         var tvWas = false
         val greeted = HashSet<String>()
@@ -2867,7 +2867,7 @@ class GadgetService : Service() {
 
     /** The laptop's colours and wallpaper from the echo-hub (sent by tools/desktop-sync). */
     private suspend fun watchDesktop() {
-        delay(PeriodicStagger.offsetMs("watchDesktop", 60_000L))
+        delay(WatcherCadence.firstDelayMs(PeriodicStagger.offsetMs("watchDesktop", 60_000L))) // round-11 first-check floor
         while (true) {
             // Paused during quiet hours (round-6 lightweighting, see WatcherCadence).
             if (isQuietNow()) {
@@ -2926,7 +2926,7 @@ class GadgetService : Service() {
 
     /** The laptop coming and going: the blob says hi when it shows up and waves bye when it leaves. */
     private suspend fun watchLaptop() {
-        delay(PeriodicStagger.offsetMs("watchLaptop", 60_000L))
+        delay(WatcherCadence.firstDelayMs(PeriodicStagger.offsetMs("watchLaptop", 60_000L))) // round-11 first-check floor
         var was: Boolean? = null
         while (true) {
             if (laptop.configured && !isQuietNow()) {
@@ -2951,7 +2951,7 @@ class GadgetService : Service() {
 
     /** New photos in the frame (frame.add or pushed from the laptop) get an excited look. */
     private suspend fun watchFrame() {
-        delay(PeriodicStagger.offsetMs("watchFrame", 60_000L))
+        delay(WatcherCadence.firstDelayMs(PeriodicStagger.offsetMs("watchFrame", 60_000L))) // round-11 first-check floor
         var known = frame.photos().map { it.name }.toSet()
         var wasQuiet = false
         while (true) {
@@ -2981,7 +2981,7 @@ class GadgetService : Service() {
 
     /** Asks the echo-hub whether Muse is busy on the Latitude, so the blob can show it. */
     private suspend fun watchMuseElsewhere() {
-        delay(PeriodicStagger.offsetMs("watchMuseElsewhere", 60_000L))
+        delay(WatcherCadence.firstDelayMs(PeriodicStagger.offsetMs("watchMuseElsewhere", 60_000L))) // round-11 first-check floor
         while (true) {
             val busy = !isQuietNow() && hub.activity()?.busy == true
             WatchState.setMuseBusy(busy)
@@ -3090,7 +3090,7 @@ class GadgetService : Service() {
 
     /** Polls the Roku now and then, so the blob can watch along. Never searches the network for it. */
     private suspend fun watchTv() {
-        delay(PeriodicStagger.offsetMs("watchTv", 60_000L))
+        delay(WatcherCadence.firstDelayMs(PeriodicStagger.offsetMs("watchTv", 60_000L))) // round-11 first-check floor
         while (true) {
             // Paused during quiet hours (round-6 lightweighting, see
             // WatcherCadence): the TV counts as not playing — the

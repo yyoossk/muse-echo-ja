@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.File
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -152,7 +151,7 @@ object ModelBackup {
      * Copy the wake-word model dir into [treeUri] under [FOLDER_NAME].
      * Returns null on success, else a Japanese error message.
      */
-    suspend fun backup(context: Context, treeUri: Uri): String? = withContext(Dispatchers.IO) {
+    suspend fun backup(context: Context, treeUri: Uri): String? = withContext(AppExecutors.storeIo) { // store/copy work (round-11)
         val appCtx = context.applicationContext
         try {
             val wakeDir = WakeModel.dir(appCtx)
@@ -197,7 +196,7 @@ object ModelBackup {
      * backup folder itself or its parent). Staging first, completeness
      * check, then swap — see the class doc. Returns null on success.
      */
-    suspend fun restore(context: Context, treeUri: Uri): String? = withContext(Dispatchers.IO) {
+    suspend fun restore(context: Context, treeUri: Uri): String? = withContext(AppExecutors.storeIo) { // store/copy work (round-11)
         val appCtx = context.applicationContext
         val staging = File(appCtx.cacheDir, "model-restore")
         try {

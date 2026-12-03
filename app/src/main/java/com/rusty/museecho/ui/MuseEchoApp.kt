@@ -1341,7 +1341,11 @@ private fun HistoryPanel(actions: UiActions, onClose: () -> Unit) {
                 val out = ArrayList<HistoryRow>()
                 var lastDay = ""
                 for ((e, key) in keyed.asReversed()) {
-                    val d = day.format(Date(e.at))
+                    // The stored day label (round-11, see
+                    // HistoryDisplay); entries written before the
+                    // precompute existed have it empty and are
+                    // formatted here, exactly as all entries were.
+                    val d = e.dayLabel.ifEmpty { day.format(Date(e.at)) }
                     if (d != lastDay) {
                         out.add(HistoryRow.Day(d))
                         lastDay = d
@@ -1366,7 +1370,8 @@ private fun HistoryPanel(actions: UiActions, onClose: () -> Unit) {
                         }
                         is HistoryRow.Entry -> {
                             val e = row.e
-                            val at = time.format(Date(e.at))
+                            // Stored time label when present (round-11); on-the-fly for older entries.
+                            val at = e.timeLabel.ifEmpty { time.format(Date(e.at)) }
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (e.heard.isNotEmpty()) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                                     Text(e.heard, color = Palette.ink, fontSize = 16.sp, lineHeight = 22.sp,

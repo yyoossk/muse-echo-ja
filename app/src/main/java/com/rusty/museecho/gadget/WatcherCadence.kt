@@ -41,6 +41,21 @@ object WatcherCadence {
     /** While quiet hours last, a paused watcher re-checks at most this often. */
     const val QUIET_POLL_MS = 60_000L
 
+    /**
+     * The earliest a watcher's FIRST check may run after startup
+     * (round-11 lightweighting): the first screen must be displayed
+     * before any watcher spends CPU/network on its first poll.
+     * Round 5's PeriodicStagger already spreads the first runs, but
+     * a stagger offset can land within milliseconds of startup;
+     * [firstDelayMs] floors every watcher's first delay at this
+     * short, bounded value. Cadences after the first check are
+     * unchanged.
+     */
+    const val FIRST_CHECK_MIN_MS = 10_000L
+
+    /** A watcher's first delay: its stagger offset, floored at [FIRST_CHECK_MIN_MS]. */
+    fun firstDelayMs(staggerMs: Long): Long = maxOf(staggerMs, FIRST_CHECK_MIN_MS)
+
     /** The delay a watcher takes: its normal cadence, or the quiet-hours re-check while quiet. */
     fun delayFor(quiet: Boolean, normalMs: Long): Long =
         if (quiet) minOf(normalMs, QUIET_POLL_MS) else normalMs

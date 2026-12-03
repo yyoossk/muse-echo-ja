@@ -73,6 +73,30 @@
         <!-- Plain HTTP is needed on the LAN: the Roku's ECP API (port 8060), the
              laptop companion, and http:// images and radio streams. -->
 
+        <!-- androidx.startup audit (round-11 lightweighting): the
+             merged manifest's InitializationProvider auto-ran three
+             initialisers — EmojiCompat (nothing in the app calls
+             EmojiCompat; verified by source search), ProcessLifecycle
+             (KEPT: lifecycle-runtime is used throughout) and
+             ProfileInstaller (the APK ships no baseline profile —
+             no assets/dexopt/baseline.prof — so it had nothing to
+             install). The two unused ones are removed here by name;
+             ProcessLifecycleInitializer still runs as before. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+            <meta-data
+                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

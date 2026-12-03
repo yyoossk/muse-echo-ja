@@ -40,6 +40,19 @@ object AppExecutors {
         Executors.newScheduledThreadPool(AppExecutorPolicy.poolSize(Runtime.getRuntime().availableProcessors(), 0), factory)
 
     /**
+     * The coroutine dispatcher for store/copy work (round-11
+     * lightweighting): file copies and store reads/writes that used
+     * to fan out over the whole [kotlinx.coroutines.Dispatchers.IO]
+     * pool (64 threads) now share a view capped at
+     * [AppExecutorPolicy.STORE_PARALLELISM] concurrent operations —
+     * on the Echo's storage, more parallel copies than that only
+     * thrash the card. Deliberately NOT used by the segmented model
+     * download (its parallelism is its speed) or by network fetches.
+     */
+    val storeIo: kotlinx.coroutines.CoroutineDispatcher =
+        kotlinx.coroutines.Dispatchers.IO.limitedParallelism(AppExecutorPolicy.STORE_PARALLELISM)
+
+    /**
      * Re-size the pool for this device (round-8 lightweighting,
      * see [AppExecutorPolicy]): called once from the service's
      * startup with the device's memory class, which the object
@@ -72,6 +85,9 @@ object AppExecutors {
 object AppExecutorPolicy {
     const val MIN_THREADS = 2
     const val MAX_THREADS = 4
+
+    /** Concurrent store/copy operations on [AppExecutors.storeIo] (round-11 lightweighting). */
+    const val STORE_PARALLELISM = 2
 
     fun poolSize(cores: Int, memoryClassMb: Int): Int {
         var size = MIN_THREADS

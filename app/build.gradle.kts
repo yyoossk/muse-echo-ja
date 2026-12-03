@@ -62,6 +62,13 @@ tasks.register<JavaExec>("runUnitTestsDirect") {
     }
 }
 
+// Round-11 lightweighting: tell the Compose compiler which of the
+// app's own types are provably stable (see app/compose-stability.conf),
+// so composables taking them can skip when their inputs are unchanged.
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
 android {
     namespace = "com.rusty.museecho"
 
