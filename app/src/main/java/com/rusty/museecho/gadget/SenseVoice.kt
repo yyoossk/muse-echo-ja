@@ -458,9 +458,6 @@ object SenseVoice {
         send(msg)
     }
 
-    /** Whether a transcription is currently claimed at the gate (the model download waits for it). */
-    fun transcriptionInFlight(): Boolean = HeavyWorkGate.isTranscriptionActive()
-
     private fun requestTranscript(ctx: Context, id: Int, staged: Staged, frameRms: DoubleArray): String {
         if (!ensureBound(ctx)) return ""
         val p = Pending()

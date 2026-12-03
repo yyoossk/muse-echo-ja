@@ -174,7 +174,6 @@ internal fun Blob(
 
     val state = rememberUpdatedState(Triple(quiet, speaking, talk))
     val reactionNow = rememberUpdatedState(reaction)
-    val glowNow = rememberUpdatedState(alertGlow)
     val musicOn = rememberUpdatedState(nowPlaying != null || laptopVibe.isNotEmpty())
     val timerSoon = rememberUpdatedState(timers.filter { it.kind == "timer" }.minOfOrNull { it.dueAtMs })
     val thinking = remember { object { var value = 0f } }

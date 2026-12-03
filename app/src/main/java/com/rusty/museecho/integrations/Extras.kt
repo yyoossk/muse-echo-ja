@@ -53,10 +53,6 @@ data class QuickActionSets(
         in 12..16 -> afternoon
         else -> evening
     }
-
-    companion object {
-        fun periodOf(hour: Int) = when (hour) { in 5..11 -> "morning"; in 12..16 -> "afternoon"; else -> "evening" }
-    }
 }
 
 class QuickActionTimes(file: File) : JsonFileState<QuickActionSets>(file, QuickActionSets.serializer(), QuickActionSets()) {
@@ -131,9 +127,5 @@ class PhotoFrame(
 
     companion object {
         const val MAX_PHOTOS = 200
-
-        /** The display box imported photos are copied at (the Echo's 960×480 screen; see SlideCopies). */
-        const val DISPLAY_W = 960
-        const val DISPLAY_H = 480
     }
 }

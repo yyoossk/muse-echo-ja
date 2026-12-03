@@ -362,10 +362,6 @@ internal fun outfitLabelJa(name: String): String = when (name) {
     else -> name.lowercase().replace('_', ' ')
 }
 
-private fun propEmoji(p: String) = when (p) {
-    "umbrella" -> "☂️"; "coffee" -> "☕"; "letter" -> "✉️"; "gift" -> "🎁"; "cake" -> "🎂"; "star" -> "⭐"; "heart" -> "💛"
-    "note" -> "📝"; "hourglass" -> "⏳"; "balloon" -> "🎈"; "package" -> "📦"; "sunglasses" -> "😎"; else -> ""
-}
 
 /** Play against Puff by touch: tic-tac-toe (you're X) or rock-paper-scissors, with a scoreboard. */
 @Composable

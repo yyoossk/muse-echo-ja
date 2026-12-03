@@ -21,7 +21,6 @@ import com.rusty.museecho.gadget.Talk
 import com.rusty.museecho.protocol.Store
 import com.rusty.museecho.ui.MuseEchoApp
 import com.rusty.museecho.ui.UiActions
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlinx.coroutines.flow.combine
@@ -33,7 +32,6 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private var autoLaunched = false
     private var pendingTalk = false
-    private var retreatJob: Job? = null
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && pendingTalk) startTalking()
@@ -613,7 +611,6 @@ class MainActivity : ComponentActivity() {
             GadgetService.instance?.hub?.host = host
         }
 
-        private val emptyActions = kotlinx.coroutines.flow.MutableStateFlow(com.rusty.museecho.integrations.QuickActions.DEFAULTS)
         override fun quickActions() = GadgetState.quickNow
 
         override fun allDayQuickActions() = GadgetService.instance?.quickActions?.value?.value.orEmpty()

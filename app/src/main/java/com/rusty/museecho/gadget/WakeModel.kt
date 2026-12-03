@@ -106,6 +106,21 @@ object WakeModel {
     /** Same check [WakeWord.modelPresent] does, without needing the service. */
     fun present(context: Context): Boolean = presentIn(dir(context))
 
+    /** The corrupt-zip verdict [download] returns (and [VerifyRetry] retries once on). */
+    const val CORRUPT_ZIP_MESSAGE = "モデルの zip が不正でした"
+
+    /**
+     * The verdict for an exception thrown while the downloaded zip
+     * was being extracted, or null when the exception isn't the
+     * zip's fault (a cancel, a disk error) and must propagate as
+     * before. A [java.util.zip.ZipException] (bad CRC, bad header)
+     * or an [java.io.EOFException] (a truncated entry) means the
+     * kept file's bytes are wrong — the same verdict the structural
+     * checks in [download] return. Pure, for tests.
+     */
+    fun extractionFailureMessage(e: Throwable): String? =
+        if (e is java.util.zip.ZipException || e is java.io.EOFException) CORRUPT_ZIP_MESSAGE else null
+
     private val http = SharedHttp.client(connectSeconds = 20, readSeconds = 120)
 
     /**
@@ -235,6 +250,23 @@ object WakeModel {
                     tmp.copyRecursively(modelDir, overwrite = true)
                     tmp.deleteRecursively()
                 }
+            } catch (e: Exception) {
+                // A zip that fails WHILE being read (bad CRC, a
+                // truncated entry) is the same verdict as the two
+                // structural ones above: the kept file's bytes are
+                // wrong. Without this, the exception fell into the
+                // generic download-failure catch, the corrupt zip
+                // was KEPT, and — once its length reached the hosted
+                // zip's — every later attempt took the HTTP 416
+                // "already complete" path and failed extraction
+                // identically, forever. Drop it and let VerifyRetry
+                // make the one fresh attempt, exactly like the
+                // structural verdicts. Anything else (a cancel, a
+                // disk error) is rethrown untouched.
+                val verdict = extractionFailureMessage(e)
+                if (verdict == null) throw e
+                zipFile.delete() // corrupt: don't keep it for a resume
+                return@withContext verdict
             } finally {
                 if (tmp.exists()) tmp.deleteRecursively()
             }

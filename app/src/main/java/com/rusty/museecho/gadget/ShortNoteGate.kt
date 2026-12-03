@@ -55,9 +55,6 @@ class ShortNoteGate(private val thresholdBytes: Int = THRESHOLD_BYTES) {
     private var bufferedBytes = 0
     private var flushedCount = 0
 
-    /** Sealed speech so far, in bytes (diagnostics/tests). */
-    val pendingBytes: Int get() = synchronized(this) { bufferedBytes }
-
     @Synchronized
     fun offer(segment: ByteArray): Offer {
         if (segment.isEmpty() || state == State.CLOSED) return Offer.Buffered

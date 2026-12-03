@@ -257,18 +257,6 @@ object FriendsBrain {
 
     fun isBirthday(f: Friend, date: java.time.LocalDate) = f.birthday == "%02d-%02d".format(date.monthValue, date.dayOfMonth)
 
-    /** What each personality does at the talent show (a few lines, in order). */
-    fun talentAct(f: Friend): List<String> = when (f.p) {
-        Personality.BOUNCY -> listOf("🎤 ぼくの芸は… 跳ねる歌！", "♪ ぴょんぴょん、ららら ♪", "♪ ぴょーん！♪ 🎉")
-        Personality.SHY -> listOf("…あの。手品をします。🪄", "（帽子から小石を取り出す）", "じゃーん… ☺️")
-        Personality.SLEEPY -> listOf("ぼくの特技は… *あくび*…", "…合図で眠ること。😴", "すー…（決まった）")
-        Personality.SPARKLY -> listOf("目を見張って！✨", "（ラメの雲の中で回る）💫", "ありがとう、ありがとう！👑")
-        Personality.TINY -> listOf("見てて！！💪", "（小さなバク宙をする）", "着地成功！！🏅")
-    }
-
-    val COMIC_MOODS = setOf("happy", "sleepy", "surprised", "sad", "curious", "wink", "worried", "neutral")
-    val COMIC_PROPS = setOf("", "umbrella", "coffee", "letter", "gift", "cake", "star", "heart", "note", "hourglass", "balloon", "package", "sunglasses")
-    val COMIC_PLACES = setOf("room", "window", "neighbourhood", "night", "outside")
     enum class Where(val label: String) { HOME("家にいる"), OUT("外出中"), AWAY("旅行中"), VISITING("訪問中"), ASLEEP("寝てる") }
 
     /** Where a friend is right now, for the neighbourhood: a little routine of its own, steady within the hour. */
@@ -389,8 +377,6 @@ object FriendsBrain {
             else -> null
         }
     }
-
-    val PET_SHOW_CATEGORIES = listOf("Shiniest shell", "Fastest snail", "Fluffiest", "Best trick", "Sleepiest", "Best dressed", "Most splashy")
 
     /** A doodle for the day's weather. */
     fun weatherDoodle(summary: String?, tempF: Int?): String {
@@ -515,16 +501,6 @@ object FriendsBrain {
     /** Colours friends get (one each, in turn). */
     val COLORS = listOf(0xFFFF9EC7, 0xFF7FE0A8, 0xFFFFC266, 0xFF9AB8FF, 0xFFFF8A65, 0xFFC79BFF)
 
-    fun colorName(c: Long) = when (c) {
-        0xFFFF9EC7 -> "pink"
-        0xFF7FE0A8 -> "mint green"
-        0xFFFFC266 -> "golden yellow"
-        0xFF9AB8FF -> "periwinkle blue"
-        0xFFFF8A65 -> "coral orange"
-        0xFFC79BFF -> "lavender"
-        else -> "pastel"
-    }
-
     /** A tic-tac-toe game played out: the moves in order (cell 0..8, X first) and the winner ('X', 'O' or null for a draw). */
     fun ticTacToe(rnd: java.util.Random): Pair<List<Int>, Char?> {
         val board = CharArray(9) { ' ' }
@@ -587,8 +563,6 @@ object FriendsBrain {
 
     val STORY = listOf("むかしむかし…", "…とても丸いブロブがいました…", "…棚の上に住んでいました…", "…月に行くのが夢でした…",
         "…だから跳んで、跳んで…", "…ずっと上まで…", "…月が「こんにちは」と言いました。🌙", "おしまい。💤")
-
-    val MAKE_UP = listOf(true to "…ごめんね。分け合える？🥺", false to "半分こ！🍪 友だち？", true to "大親友。💛")
 
     val POSTCARDS = listOf("ビーチからこんにちは！🏖️ 砂があちこちに入る。", "山から挨拶！🏔️ ここは肌寒い。",
         "冷蔵庫のいとこを訪問中。🧊 寒っ！", "図書館からこんにちは！📚 しーっ。", "船の上！⛵ ちょっと船酔い。",

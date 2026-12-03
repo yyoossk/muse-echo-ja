@@ -48,10 +48,6 @@ object AdaptiveNoteThreshold {
     const val MIN_BYTES = 64_000 // MIN_SECONDS of speech
     const val MAX_BYTES = 320_000 // MAX_SECONDS of speech
 
-    /** The boundary in the gate's byte units for a note length of [seconds] seconds, clamped to the safe range. */
-    fun bytesForSeconds(seconds: Double): Int =
-        (seconds * BYTES_PER_SECOND).roundToInt().coerceIn(MIN_BYTES, MAX_BYTES)
-
     /**
      * The boundary (seconds of speech) a device decoding at
      * [rtf] should use. A non-positive or non-finite RTF means

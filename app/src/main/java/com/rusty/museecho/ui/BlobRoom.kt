@@ -407,9 +407,6 @@ private fun DrawScope.drawLamp(at: Offset, u: Float, lit: Boolean, dim: Float) {
 }
 
 
-/** Where a friend's pet would sit, in room units from the blob's centre (x) and the floor (y). */
-internal val PET_SPOT = Offset(-60f, 2f)
-
 private fun DrawScope.drawGarden(at: Offset, u: Float, stage: Int, dim: Float, t: Float) {
     val w = 54 * u
     drawRoundRect(Color(0xFF8A5A3C).copy(alpha = 0.6f * dim), at, Size(w, 7 * u), CornerRadius(2 * u))

@@ -164,9 +164,6 @@ class Hub(private val context: Context) {
         get("/homelab")?.let { runCatching { json.decodeFromString(Homelab.serializer(), it) }.getOrNull() }
     }
 
-    /** The last 7 days on the Latitude, as raw JSON for Pixel to write up. */
-    suspend fun weekFacts(): String? = withContext(Dispatchers.IO) { get("/homelab/week") }
-
     /** The diary, things of the day and today's timeline, for the settings page. */
     suspend fun postJournal(j: JsonObject): Boolean = withContext(Dispatchers.IO) { post("/echo/journal", j.toString()).first == 200 }
 

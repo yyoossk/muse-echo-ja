@@ -75,8 +75,6 @@ class CipherState {
         nonce = 0
     }
 
-    fun hasKey() = key != null
-
     @Synchronized
     fun encryptWithAd(ad: ByteArray, plaintext: ByteArray): ByteArray {
         alive()

@@ -60,8 +60,6 @@ class PairingSession(
 
     val confirmed: Boolean get() = currentState == State.READY || currentState == State.PROVISIONING
 
-    fun isCurrent(gen: Int): Boolean = synchronized(lock) { gen != 0 && gen == generation }
-
     fun reset() = synchronized(lock) { resetLocked() }
 
     /** Start a session from `pairing_client_hello`; returns `pairing_ready`. */

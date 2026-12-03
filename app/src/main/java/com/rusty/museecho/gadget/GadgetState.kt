@@ -175,14 +175,6 @@ object GadgetState {
         _quiet.value = quiet
     }
 
-    /** True while an on-device transcription is running (2026-12-02 speed pass). */
-    private val _transcribing = MutableStateFlow(false)
-    val transcribing: StateFlow<Boolean> = _transcribing.asStateFlow()
-
-    fun setTranscribing(on: Boolean) {
-        _transcribing.value = on
-    }
-
     /** The Echo is speaking right now (the orb pulses with it). */
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking.asStateFlow()

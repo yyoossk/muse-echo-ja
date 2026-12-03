@@ -2015,7 +2015,6 @@ class GadgetService : Service() {
             return
         }
         enterWaiting()
-        GadgetState.setTranscribing(true)
         transcribeJob = scope.launch {
             try {
                 wakeWord.pause()
@@ -2054,7 +2053,6 @@ class GadgetService : Service() {
                 // the turn that replaced it.
                 if (transcribeJob === currentCoroutineContext()[Job]) {
                     transcribeJob = null
-                    GadgetState.setTranscribing(false)
                     wakeWord.resume()
                     applyWakeWord()
                 }
@@ -2100,7 +2098,6 @@ class GadgetService : Service() {
         transcribeJob = null
         job.cancel()
         SenseVoice.cancelCurrent()
-        GadgetState.setTranscribing(false)
     }
 
     /**
@@ -2696,9 +2693,6 @@ class GadgetService : Service() {
     /** Yawn, wave, tuck in, then fade the screen out over a minute and sleep until touched. */
     /** Run [block] on the service's own scope (outlives a command's timeout). */
     fun scopeLaunch(block: suspend () -> Unit) = scope.launch { block() }
-
-    /** Bring the Echo app to the front (a friend visit started from the phone). */
-    fun showApp() = bringToFront(force = true)
 
     fun goodnight() = scope.launch {
         // A one-line bedtime story first, in its bubble while it settles down.
