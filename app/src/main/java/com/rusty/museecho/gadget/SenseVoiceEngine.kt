@@ -34,6 +34,23 @@ object SenseVoiceConfig {
      */
     fun threadsFor(cores: Int, seconds: Int): Int =
         if (seconds >= LONG_NOTE_SECONDS) threadsFor(cores) else MIN_THREADS.coerceAtMost(threadsFor(cores))
+
+    /** Threads for a streamed segment decode (round-7): few — segments are small and arrive in a stream. */
+    const val STREAMING_THREADS = 2
+
+    /**
+     * Decode threads by PATH (round-7 lightweighting): a one-shot
+     * recogniser is built with the device's full share
+     * ([threadsFor] — the cores, clamped to 2..4), because the
+     * one-shot decode is the only work in flight and its latency
+     * is the user's wait; a streaming recogniser is built with
+     * [STREAMING_THREADS], because its segments are small, arrive
+     * while the user is still talking, and extra threads there
+     * mostly contend with the recorder. ThermalPolicy's reduction
+     * still applies on top of either, at recogniser build time.
+     */
+    fun threadsForPath(cores: Int, streaming: Boolean): Int =
+        if (streaming) minOf(STREAMING_THREADS, threadsFor(cores)) else threadsFor(cores)
 }
 
 /**
@@ -139,7 +156,7 @@ object SenseVoiceEngine {
      * ones. A cancelled decode returns "" (its result would be
      * discarded by the caller anyway).
      */
-    fun transcribe(context: Context, pcm16le: ByteArray, cancelled: () -> Boolean = { false }): String {
+    fun transcribe(context: Context, pcm16le: ByteArray, streaming: Boolean = false, cancelled: () -> Boolean = { false }): String {
         if (!SenseVoiceModel.present(context)) return ""
         // Memory gate: with little memory free, holding or loading the
         // model risks the whole process; free it and let the note go
@@ -150,15 +167,28 @@ object SenseVoiceEngine {
         }
         useLock.readLock().lock()
         try {
-            return transcribeLocked(context, pcm16le, cancelled)
+            return transcribeLocked(context, pcm16le, streaming, cancelled)
         } finally {
             useLock.readLock().unlock()
         }
     }
 
-    private fun transcribeLocked(context: Context, pcm16le: ByteArray, cancelled: () -> Boolean): String {
+    private fun transcribeLocked(context: Context, pcm16le: ByteArray, streaming: Boolean, cancelled: () -> Boolean): String {
         val seconds = pcm16le.size / 2 / VoiceRecorder.RATE
-        val rec = recognizer(context, SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), seconds)) ?: return ""
+        // Per-path thread counts (round-7 lightweighting, see
+        // SenseVoiceConfig.threadsForPath): a streamed segment is
+        // one of many small decodes racing the recording, so it
+        // gets the few-thread build; a one-shot note is the only
+        // work in flight, so it gets the device's full share (its
+        // length sizing from round 2 applies within that path).
+        // ThermalPolicy's cap still applies on top, at build time
+        // in recognizer().
+        val threads = if (streaming) {
+            SenseVoiceConfig.threadsForPath(Runtime.getRuntime().availableProcessors(), streaming = true)
+        } else {
+            SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), seconds)
+        }
+        val rec = recognizer(context, threads) ?: return ""
         lastUsedMs = System.currentTimeMillis()
         val totalSamples = pcm16le.size / 2
         val ranges = VoiceChunks.splitRanges(totalSamples, VoiceTrim.frameRms(pcm16le), VoiceTrim.FRAME_SAMPLES)

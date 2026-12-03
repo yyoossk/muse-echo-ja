@@ -44,6 +44,36 @@ class ErrorLog(private val file: File) {
     /** The loaded file was in the legacy whole-array format: the next [add] rewrites it as lines instead of appending. */
     private var legacyFormat = false
 
+    /**
+     * Entries recorded but not yet written to the file (round-7
+     * lightweighting: write buffering). [add] used to append to the
+     * file on every entry; an error burst — the same failure
+     * retried across subsystems in the same second — paid a file
+     * open + write + close per line. Entries now accumulate here
+     * briefly and are written in one batch. The in-memory cache
+     * ([load]) already holds every buffered entry, so reads in
+     * this process see them immediately; only the file lags, and
+     * never past a flush point:
+     *
+     *  - [FLUSH_COUNT] entries buffered, or [FLUSH_MS] elapsed
+     *    since the last flush (both judged on the next [add]);
+     *  - a SEVERE entry (a crash record — see [isSevere]) flushes
+     *    immediately, in its own [add], before anything else can
+     *    go wrong;
+     *  - [flush] is called explicitly: GadgetService calls it when
+     *    the service stops, and [clear] / [pruneOld] flush first
+     *    so their rewrites start from a file that matches memory.
+     *
+     * A failed batch write never silently drops entries: the
+     * batch is retried entry by entry (the old direct-write
+     * path), and whatever still fails stays in [pending] for the
+     * next flush attempt — and in the read cache either way.
+     */
+    private val pending = mutableListOf<String>()
+
+    /** When the pending buffer last flushed (0 = never this run). */
+    private var lastFlushMs = 0L
+
     private fun fileStamp(): Pair<Long, Long> = file.lastModified() to file.length()
 
     private fun storeCache(list: MutableList<String>) {
@@ -63,19 +93,79 @@ class ErrorLog(private val file: File) {
         // is enough to know it happened, and the file stops churning.
         if (isDuplicate(list.lastOrNull(), entry, System.currentTimeMillis())) return
         val next = (list + entry).takeLast(MAX)
-        runCatching {
-            if (legacyFormat || file.length() > ROTATE_BYTES) {
-                // One-time migration off the array format, or the
-                // size rotation: rewrite with just the kept entries.
-                writeAll(next)
-            } else {
-                FileOutputStream(file, true).use { it.write((encodeLine(entry) + "\n").toByteArray(Charsets.UTF_8)) }
-            }
-        }
         storeCache(next.toMutableList())
+        // Buffer the write (see [pending]): flush on the documented
+        // bounds — the count, the elapsed time, or a severe entry.
+        pending += entry
+        val nowMs = System.currentTimeMillis()
+        if (isSevere(entry) || pending.size >= FLUSH_COUNT ||
+            (lastFlushMs > 0L && nowMs - lastFlushMs >= FLUSH_MS) ||
+            legacyFormat || file.length() > ROTATE_BYTES
+        ) {
+            flushLocked()
+        } else if (lastFlushMs == 0L) {
+            lastFlushMs = nowMs
+        }
         // Let the service react (the error cue sound, see ErrorCue). Best
         // effort only: this also runs on the crash path, on a dying thread.
         runCatching { onAdded?.invoke() }
+    }
+
+    /**
+     * Write every buffered entry to the file now (see [pending]
+     * for the flush points). Safe to call when nothing is pending.
+     */
+    @Synchronized
+    fun flush() {
+        flushLocked()
+    }
+
+    /** The batch write behind [flush] and [add]'s flush bounds; the caller holds the lock. */
+    private fun flushLocked() {
+        if (pending.isEmpty()) {
+            lastFlushMs = System.currentTimeMillis()
+            return
+        }
+        val batch = pending.toList()
+        val all = load()
+        val written = runCatching {
+            if (legacyFormat || file.length() > ROTATE_BYTES) {
+                // One-time migration off the array format, or the
+                // size rotation: rewrite with just the kept entries.
+                writeAll(all)
+            } else {
+                FileOutputStream(file, true).use { out ->
+                    for (e in batch) out.write((encodeLine(e) + "\n").toByteArray(Charsets.UTF_8))
+                }
+            }
+        }.isSuccess
+        if (written) {
+            pending.clear()
+            lastFlushMs = System.currentTimeMillis()
+            // Our own write changed the file: re-stamp the cache so
+            // [load] keeps trusting it (the capped in-memory list)
+            // instead of reloading the appended file wholesale —
+            // the same re-stamp the integrated build performs.
+            cacheStamp = fileStamp()
+            return
+        }
+        // The batch failed: fall back to the old direct write, one
+        // entry at a time. Whatever still fails stays buffered for
+        // the next flush attempt — it is never silently dropped
+        // (and it remains visible through [read] regardless).
+        val remaining = mutableListOf<String>()
+        for (e in batch) {
+            val ok = runCatching {
+                FileOutputStream(file, true).use { it.write((encodeLine(e) + "\n").toByteArray(Charsets.UTF_8)) }
+            }.isSuccess
+            if (!ok) remaining += e
+        }
+        pending.clear()
+        pending.addAll(remaining)
+        if (remaining.isEmpty()) {
+            lastFlushMs = System.currentTimeMillis()
+            cacheStamp = fileStamp()
+        }
     }
 
     @Synchronized
@@ -122,6 +212,10 @@ class ErrorLog(private val file: File) {
     /** Forget everything recorded so far (the Setup error viewer's clear button). */
     @Synchronized
     fun clear() {
+        // Buffered entries are forgotten with the rest: clearing
+        // the buffer first keeps a later flush from resurrecting
+        // what the user just cleared.
+        pending.clear()
         runCatching { writeAll(emptyList()) }
         storeCache(mutableListOf())
     }
@@ -135,6 +229,8 @@ class ErrorLog(private val file: File) {
      */
     @Synchronized
     fun pruneOld(nowMs: Long, maxAgeMs: Long = THIRTY_DAYS_MS): Int {
+        // Start from a file that matches memory (see [pending]).
+        flushLocked()
         val entries = read()
         val cutoff = nowMs - maxAgeMs
         val kept = entries.filter { e -> entryTimeMs(e)?.let { it >= cutoff } ?: true }
@@ -186,6 +282,20 @@ class ErrorLog(private val file: File) {
 
         /** The same entry inside this window is recorded once (see [isDuplicate]). */
         const val DEDUPE_WINDOW_MS = 10_000L
+
+        /** Buffered entries that trigger a batch write (see [add]). */
+        const val FLUSH_COUNT = 5
+
+        /** Elapsed time since the last flush that triggers a batch write, judged on the next [add]. */
+        const val FLUSH_MS = 3_000L
+
+        /**
+         * Whether an entry is severe enough to flush the buffer
+         * immediately: a crash record (the crash handler's entries
+         * carry "CRASH"), which must reach the file before the
+         * process dies, not after a batching bound.
+         */
+        fun isSevere(entry: String): Boolean = entry.contains("CRASH")
 
         const val THIRTY_DAYS_MS = 30L * 24 * 3600_000L
         private const val RELAUNCH_GAP_MS = 60_000L

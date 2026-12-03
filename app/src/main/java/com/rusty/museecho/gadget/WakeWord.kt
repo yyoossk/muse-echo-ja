@@ -181,6 +181,29 @@ class WakeWord(
     }
 
     /**
+     * Quiet hours (round-7 lightweighting): while they run, the
+     * grammar narrows further than playback's — to the stop family
+     * alone (see [grammarEntriesStopOnly]) — reusing the same
+     * recognizer-rebuild mechanism as [setPlaybackActive]. The
+     * service currently stops the listener outright in quiet hours
+     * (see GadgetService.applyWakeWord), so this is the grammar the
+     * listener would use if it is ever running then (a temporarily
+     * skipped quiet window, a settings change mid-window): only
+     * "stop" needs hearing overnight, and it is the cheapest
+     * grammar the recognizer can run. The full grammar returns when
+     * quiet hours end. Cheap and idempotent, like the playback flag.
+     */
+    @Volatile
+    private var quietNarrow = false
+
+    fun setQuietHoursActive(active: Boolean) {
+        quietNarrow = active
+    }
+
+    /** Where the built wake grammars are cached between starts (see [GrammarCache]). */
+    private val grammarCacheDir: File = File(modelDir.parentFile ?: modelDir, "wake-grammar-cache")
+
+    /**
      * The microphone this listener just stopped because the wake
      * phrase fired (round-5 lightweighting): parked instead of
      * released, so the note recorder can take the already-open
@@ -204,22 +227,42 @@ class WakeWord(
         // grammar at construction, so a flip means a new Recognizer
         // over the same model — cheap next to loading the model.
         var rec: Recognizer? = null
-        var recNarrow: Boolean? = null
+        // The grammar mode the resident recognizer was built with:
+        // 0 = full, 1 = playback-narrowed, 2 = quiet-hours (stop only).
+        var recMode: Int? = null
+        // The wake model's stamp for the grammar cache (see
+        // GrammarCache): computed once per listen() run, so a model
+        // swapped while the listener is down invalidates the cache.
+        val modelStamp = GrammarCache.modelStamp(modelDir)
         fun currentRec(): Recognizer {
-            val narrow = playbackNarrow
+            val mode = when {
+                quietNarrow -> 2
+                playbackNarrow -> 1
+                else -> 0
+            }
             val cur = rec
-            if (cur != null && recNarrow == narrow) return cur
+            if (cur != null && recMode == mode) return cur
             cur?.close()
             // Everyday words sit alongside the phrases so ordinary speech has somewhere else to
             // land, instead of being squeezed into the closest thing to a phrase — except while
-            // music/radio plays, when the grammar narrows to the phrases alone (see above).
-            val grammar = JsonArray(
-                grammarEntriesMulti(phrases, sensitivity, includeDistractors = !narrow)
-                    .map { JsonPrimitive(it) }).toString()
+            // music/radio plays, when the grammar narrows to the phrases alone (see above), and
+            // in quiet hours, when it narrows to the stop word alone (see setQuietHoursActive).
+            val entries = when (mode) {
+                2 -> grammarEntriesStopOnly()
+                1 -> grammarEntriesMulti(phrases, sensitivity, includeDistractors = false)
+                else -> grammarEntriesMulti(phrases, sensitivity, includeDistractors = true)
+            }
+            // The built grammar is cached on disk (round-7
+            // lightweighting, see GrammarCache): an unchanged word
+            // set over an unchanged model reads it back instead of
+            // rebuilding it at every start and every mode flip.
+            val grammar = GrammarCache.grammar(grammarCacheDir, entries, modelStamp) {
+                JsonArray(entries.map { JsonPrimitive(it) }).toString()
+            }
             val r = Recognizer(m, RATE.toFloat(), grammar)
             r.setWords(true)
             rec = r
-            recNarrow = narrow
+            recMode = mode
             return r
         }
         val bufBytes = WakeMemory.audioBufferBytes(
@@ -244,6 +287,12 @@ class WakeWord(
         // heard, all day — the ring allocates once, here, and the
         // steady-state listen loop allocates nothing per buffer.
         val preRoll = ChunkRing(WakeMemory.preRollChunks(lowMemory), chunk.size)
+        // The pre-Vosk segment gate (round-7 lightweighting, see
+        // SpeechSegmentGate): Vosk is fed only once the sound has
+        // proven to be a sustained segment, not a single loud chunk.
+        // Its pre-roll size matches the ring above, so the onset
+        // that opens the gate is replayed whole, never clipped.
+        val segmentGate = SpeechSegmentGate()
         // The handoff ring (see recentAudio): the last ~1 s heard,
         // whatever the gate did with it.
         val recent = ChunkRing(RECENT_CHUNKS, chunk.size)
@@ -353,7 +402,15 @@ class WakeWord(
                 // Track the floor: fall fast toward quiet, rise slowly with steady noise (a fan, a TV).
                 noiseFloor = if (level < noiseFloor) noiseFloor * 0.7 + level * 0.3 else noiseFloor * 0.995 + level * 0.005
                 noiseFloor = noiseFloor.coerceIn(5.0, 2_000.0)
-                if (WakeGate.isLoud(level, sensitivity.gateRms, noiseFloor, sensitivity.overFloor)) {
+                // The volume judgement is the existing one (the
+                // sensitivity's floor against the room's); the
+                // segment gate decides whether it may open the feed:
+                // a lone loud chunk (a door, a cup) never does, a
+                // sustained segment does — and when it opens, the
+                // pre-roll replay below hands Vosk the onset whole.
+                val decision = segmentGate.onFrame(
+                    WakeGate.isLoud(level, sensitivity.gateRms, noiseFloor, sensitivity.overFloor))
+                if (decision != SpeechSegmentGate.Decision.BLOCKED) {
                     if (now >= feedUntil) {
                         // Waking from quiet: replay the pre-roll first.
                         // acceptWaveForm consumes each buffer before
@@ -588,6 +645,14 @@ class WakeWord(
                 (if (includeDistractors) DISTRACTORS.filter { it !in allWords } else emptyList()) +
                 "[unk]").distinct()
         }
+
+        /**
+         * The quiet-hours grammar (round-7 lightweighting): the
+         * stop family alone plus [unk] — overnight, stopping speech
+         * is the only thing the listener needs to hear (see
+         * [setQuietHoursActive]).
+         */
+        fun grammarEntriesStopOnly(): List<String> = listOf(STOP_WORD, "[unk]")
 
         /** Root-mean-square level of 16-bit little-endian PCM, 0..32768. */
         /** The shared computation (round-6 lightweighting, see PcmEnergy). */

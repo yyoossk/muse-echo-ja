@@ -41,6 +41,55 @@ object WakeModel {
     /** Top-level parts a complete model folder has; the startup check (ModelCheck) uses this list. */
     val REQUIRED_PARTS = listOf("am", "graph", "conf", "ivector")
 
+    /**
+     * The verification stamp inside the model folder (round-7
+     * lightweighting): the same verified-stamp approach
+     * [SenseVoiceModel] uses for its model, applied to the wake
+     * model. Written once the installed model has been PROVEN —
+     * the post-download load test ([WakeWord.testLoad]) passed —
+     * its content is the [stampOf] of the files it proved, so
+     * replacing, truncating or adding a part invalidates it and
+     * the next check runs in full again. While the stamp matches,
+     * the startup completeness scan and the load test are skipped:
+     * both were already paid for exactly these bytes.
+     */
+    const val VERIFIED_FILE = "verified.stamp"
+
+    /**
+     * A fingerprint of the installed model's parts: each required
+     * part's (entry count, last-modified), with -1s for an absent
+     * part, in [ModelCheck.fingerprint] shape. The parts are
+     * folders, so their size is their entry count rather than a
+     * byte length — a file added to or removed from any part
+     * changes the stamp.
+     */
+    fun stampOf(dir: File): String {
+        val parts = REQUIRED_PARTS.map { name ->
+            val f = File(dir, name)
+            Triple(name, if (f.isDirectory) (f.list()?.size ?: 0).toLong() else -1L, if (f.exists()) f.lastModified() else -1L)
+        }
+        return ModelCheck.fingerprint(parts)
+    }
+
+    /** True when [dir]'s stamp file matches its current parts (kept pure for tests). */
+    fun verifiedIn(dir: File): Boolean {
+        if (!presentIn(dir)) return false
+        val stamp = File(dir, VERIFIED_FILE)
+        if (!stamp.isFile) return false
+        return runCatching { stamp.readText().trim() }.getOrNull() == stampOf(dir)
+    }
+
+    /**
+     * Note a successful proof of [dir]'s model (the load test
+     * passed): write its stamp. Best-effort — a folder this app
+     * cannot write (the shared folder in some setups) just means
+     * the proof is re-run next time, exactly as before the stamp
+     * existed.
+     */
+    fun markVerified(dir: File) {
+        runCatching { File(dir, VERIFIED_FILE).writeText(stampOf(dir)) }
+    }
+
     /** The completeness check over a directory, kept pure for tests. */
     fun presentIn(d: File): Boolean =
         File(d, "am").isDirectory && File(d, "graph").isDirectory

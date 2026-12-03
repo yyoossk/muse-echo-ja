@@ -72,7 +72,12 @@ class QuickActionTimes(file: File) : JsonFileState<QuickActionSets>(file, QuickA
  * Photos for the idle slideshow: files pushed to the app's `frame/` folder
  * (adb or the laptop) plus pictures Muse adds by URL, cached locally.
  */
-class PhotoFrame(val dir: File, private val http: OkHttpClient = com.rusty.museecho.gadget.SharedHttp.client(callSeconds = 60)) {
+class PhotoFrame(
+    val dir: File,
+    private val http: OkHttpClient = com.rusty.museecho.gadget.SharedHttp.client(callSeconds = 60),
+    /** The app cache, when the caller has one: imported photos get their display-sized copy at import time (see [add]). */
+    private val cacheDir: File? = null,
+) {
     init {
         dir.mkdirs()
     }
@@ -97,7 +102,36 @@ class PhotoFrame(val dir: File, private val http: OkHttpClient = com.rusty.musee
             }
             val name = "url-" + MessageDigest.getInstance("SHA-1").digest(url.toByteArray())
                 .joinToString("") { "%02x".format(it) }.take(12) + "." + ext
-            File(dir, name).writeBytes(bytes)
+            val saved = File(dir, name)
+            saved.writeBytes(bytes)
+            // The display-sized copy is made NOW, at import time
+            // (round-7 lightweighting, see SlideCopies): the
+            // slideshow's first display of an imported photo used
+            // to pay the full-resolution decode and only then write
+            // its copy. Import already holds the bytes, so the copy
+            // is decoded from them here — sampled to the display's
+            // size with Downscale — and the first display reads the
+            // copy like every later one. Best-effort: a photo that
+            // won't decode still imports, and its copy is made on
+            // first display exactly as before.
+            val cache = cacheDir
+            if (cache != null) {
+                runCatching {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        val sample = com.rusty.museecho.gadget.Downscale.sampleSize(
+                            bounds.outWidth, bounds.outHeight, DISPLAY_W, DISPLAY_H)
+                        val bmp = android.graphics.BitmapFactory.decodeByteArray(
+                            bytes, 0, bytes.size,
+                            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                        if (bmp != null) {
+                            com.rusty.museecho.gadget.SlideCopies.writeCopy(cache, saved, bmp)
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
             name
         }
     }
@@ -111,5 +145,9 @@ class PhotoFrame(val dir: File, private val http: OkHttpClient = com.rusty.musee
 
     companion object {
         const val MAX_PHOTOS = 200
+
+        /** The display box imported photos are copied at (the Echo's 960×480 screen; see SlideCopies). */
+        const val DISPLAY_W = 960
+        const val DISPLAY_H = 480
     }
 }

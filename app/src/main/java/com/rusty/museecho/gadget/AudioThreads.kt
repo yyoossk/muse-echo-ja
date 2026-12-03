@@ -24,4 +24,17 @@ object AudioThreads {
     fun pinAudioPriority() {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
     }
+
+    /**
+     * Lower the CALLING thread to background priority (round-7
+     * lightweighting): the counterpart of [pinAudioPriority] for a
+     * worker that is about to sit idle — in the :stt process, the
+     * decode thread between notes (see SttService). An idle thread
+     * at audio priority still wins scheduling it doesn't need;
+     * background priority gives the cycles back until the next
+     * decode pins it again. Best-effort, like everything here.
+     */
+    fun lowerToBackground() {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+    }
 }

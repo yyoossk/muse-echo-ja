@@ -95,6 +95,9 @@ class Speaker(
         applySpeechPitch()
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String) {
+                // A fixed-phrase cache capture (see FixedPhraseSpeech)
+                // is not speech: it must not flip the speaking state.
+                if (utteranceId.startsWith(FIXED_CAPTURE_PREFIX)) return
                 GadgetState.setSpeaking(true)
                 pieceIndexById[utteranceId]?.let { index ->
                     currentPiece = index
@@ -103,6 +106,10 @@ class Speaker(
                 startedAt.remove(utteranceId)?.let { GadgetState.log("発話開始まで ${System.currentTimeMillis() - it} ミリ秒") }
             }
             override fun onDone(utteranceId: String) {
+                if (utteranceId.startsWith(FIXED_CAPTURE_PREFIX)) {
+                    finishFixedCapture(utteranceId, ok = true)
+                    return
+                }
                 GadgetState.setSpeaking(false)
                 current = ""
                 if (utteranceId == lastPieceId) GadgetState.clearSpeechProgress()
@@ -111,6 +118,10 @@ class Speaker(
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String) {
+                if (utteranceId.startsWith(FIXED_CAPTURE_PREFIX)) {
+                    finishFixedCapture(utteranceId, ok = false)
+                    return
+                }
                 GadgetState.setSpeaking(false)
                 current = ""
                 if (utteranceId == lastPieceId) GadgetState.clearSpeechProgress()
@@ -198,6 +209,18 @@ class Speaker(
         when (route()) {
             TtsRoute.SYSTEM -> {
                 lastSilentReason = null
+                // Fixed phrases (round-7 lightweighting, see
+                // FixedPhraseSpeech): an exact-match constant with
+                // a finished cache file plays the file instead of
+                // synthesising live; without one, this live
+                // synthesis is ALSO captured to the cache for the
+                // next time. Anything not on the allowlist never
+                // reaches either path and is always spoken live.
+                if (FixedPhraseSpeech.isFixed(text)) {
+                    val cached = FixedPhraseSpeech.fileFor(appContext.cacheDir, text)
+                    if (FixedPhraseSpeech.isPlayable(cached) && playFixedFile(cached, text)) return
+                    synthesizeFixedToCache(text)
+                }
                 applySpeechRate()
                 applySpeechPitch()
                 current = text
@@ -312,6 +335,81 @@ class Speaker(
         }
     }
 
+    /**
+     * Play a fixed phrase's cached synthesis (see
+     * [FixedPhraseSpeech]) instead of synthesising it live.
+     * Returns false on any failure — the caller then speaks live,
+     * exactly as if the cache didn't exist.
+     */
+    private fun playFixedFile(file: java.io.File, text: String): Boolean {
+        val player = android.media.MediaPlayer()
+        return try {
+            player.setDataSource(file.absolutePath)
+            player.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            val volume = speechVolume().coerceIn(0f, 1f)
+            player.setVolume(volume, volume)
+            player.setOnCompletionListener { p ->
+                GadgetState.setSpeaking(false)
+                current = ""
+                p.release()
+            }
+            player.setOnErrorListener { p, _, _ ->
+                GadgetState.setSpeaking(false)
+                current = ""
+                p.release()
+                true
+            }
+            player.prepare()
+            current = text
+            GadgetState.setSpeaking(true)
+            player.start()
+            true
+        } catch (e: Exception) {
+            runCatching { player.release() }
+            false
+        }
+    }
+
+    /**
+     * Capture [text]'s live synthesis to its cache file for next
+     * time: the engine renders it to a staging file in the
+     * background (no audio plays — synthesizeToFile never speaks),
+     * and [finishFixedCapture] renames it into place when the
+     * render completes. A capture already in flight is left alone.
+     */
+    private fun synthesizeFixedToCache(text: String) {
+        if (!systemAvailable) return
+        val staging = FixedPhraseSpeech.stagingFileFor(appContext.cacheDir, text)
+        if (staging.isFile) return
+        runCatching {
+            staging.parentFile?.mkdirs()
+            tts.synthesizeToFile(text, null, staging, FIXED_CAPTURE_PREFIX + FixedPhraseSpeech.fileNameFor(text))
+        }
+    }
+
+    /** A fixed-phrase capture finished: a good render becomes the cache file; a failed one is dropped. */
+    private fun finishFixedCapture(utteranceId: String, ok: Boolean) {
+        val name = utteranceId.removePrefix(FIXED_CAPTURE_PREFIX)
+        val dir = java.io.File(appContext.cacheDir, FixedPhraseSpeech.DIR_NAME)
+        val staging = java.io.File(dir, "$name.tmp")
+        val target = java.io.File(dir, name)
+        if (ok && staging.isFile && staging.length() > 0L) {
+            runCatching {
+                if (!staging.renameTo(target)) {
+                    staging.copyTo(target, overwrite = true)
+                    staging.delete()
+                }
+            }
+        } else {
+            runCatching { staging.delete() }
+        }
+    }
+
     /** Speak [text] and wait (up to 2 minutes) until it has been said. */
     suspend fun speakAndWait(rawText: String): Boolean {
         // Clean and pre-split on arrival, off the caller's thread
@@ -367,5 +465,10 @@ class Speaker(
 
     fun shutdown() {
         tts.shutdown()
+    }
+
+    private companion object {
+        /** Utterance id prefix for fixed-phrase cache captures (see [FixedPhraseSpeech]). */
+        const val FIXED_CAPTURE_PREFIX = "fixedcache-"
     }
 }

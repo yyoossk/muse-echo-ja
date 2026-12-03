@@ -84,7 +84,7 @@ class SttService : Service() {
                     val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
                     if (id >= 0) {
                         if (streams.isOpen(id) || (!cancelled.isCancelled(id) && streams.begin(id))) {
-                            payloadBytes(msg.data)?.let { streams.addPart(id, decodeBytes(id, it)) }
+                            payloadBytes(msg.data)?.let { streams.addPart(id, decodeBytes(id, it, streaming = true)) }
                         } else {
                             discardPayload(msg.data)
                         }
@@ -95,7 +95,7 @@ class SttService : Service() {
                     val replyTo = msg.replyTo
                     var text: String? = null
                     if (id >= 0 && !cancelled.isCancelled(id)) {
-                        val tail = payloadBytes(msg.data)?.let { decodeBytes(id, it) } ?: ""
+                        val tail = payloadBytes(msg.data)?.let { decodeBytes(id, it, streaming = true) } ?: ""
                         text = streams.finish(id, tail)
                     } else {
                         discardPayload(msg.data)
@@ -105,7 +105,14 @@ class SttService : Service() {
                     // client sends the note as audio, as always.
                     replyResult(replyTo, id, text ?: "")
                 }
-                SttProtocol.MSG_PRELOAD -> runCatching { SenseVoiceEngine.preload(applicationContext) }
+                SttProtocol.MSG_PRELOAD -> {
+                    // Building the recogniser is decode-class work:
+                    // pin for it, then back to idle (round-7, see
+                    // decodeBytes).
+                    AudioThreads.pinAudioPriority()
+                    runCatching { SenseVoiceEngine.preload(applicationContext) }
+                    AudioThreads.lowerToBackground()
+                }
                 SttProtocol.MSG_RELEASE -> SenseVoiceEngine.release()
                 SttProtocol.MSG_CANCEL -> {
                     msg.data.getIntArray(SttProtocol.KEY_IDS)?.forEach {
@@ -157,11 +164,25 @@ class SttService : Service() {
          * between the decode's chunks (round 4): a request the user
          * talked over stops starting new chunks instead of running
          * to the end for a result that will be thrown away.
+         *
+         * Thread priority follows the work (round-7
+         * lightweighting): this thread sits at background priority
+         * while idle (see [AudioThreads.lowerToBackground]) and is
+         * pinned back to audio priority for the decode itself, so
+         * an idle :stt process never holds a priority it isn't
+         * using. [streaming] selects the recogniser's per-path
+         * thread count (see SenseVoiceConfig.threadsForPath).
          */
-        private fun decodeBytes(id: Int, pcm: ByteArray): String =
-            runCatching {
-                SenseVoiceEngine.transcribe(applicationContext, pcm) { cancelled.isCancelled(id) }
-            }.getOrDefault("")
+        private fun decodeBytes(id: Int, pcm: ByteArray, streaming: Boolean = false): String {
+            AudioThreads.pinAudioPriority()
+            try {
+                return runCatching {
+                    SenseVoiceEngine.transcribe(applicationContext, pcm, streaming) { cancelled.isCancelled(id) }
+                }.getOrDefault("")
+            } finally {
+                AudioThreads.lowerToBackground()
+            }
+        }
 
         private fun replyResult(replyTo: Messenger?, id: Int, text: String) {
             if (replyTo == null || id < 0) return

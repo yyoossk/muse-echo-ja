@@ -24,10 +24,51 @@ class ErrorLogTest {
     @Test
     fun survivesReopenAndClears() {
         val file = Files.createTempFile("errors", ".json").toFile()
-        ErrorLog(file).add("boom")
+        val log = ErrorLog(file)
+        log.add("boom")
+        // Round-7: writes are buffered — a flush (a documented
+        // flush point, as at service stop) puts the entry on disk.
+        log.flush()
         assertEquals(1, ErrorLog(file).read().size)
         ErrorLog(file).clear()
         assertTrue(ErrorLog(file).read().isEmpty())
+        file.delete()
+    }
+
+    @Test
+    fun bufferedEntriesAreReadableBeforeTheyReachTheFile() {
+        val file = Files.createTempFile("errors", ".json").toFile()
+        val log = ErrorLog(file)
+        log.add("first")
+        log.add("second")
+        // In-process reads see buffered entries immediately…
+        assertEquals(2, log.read().size)
+        // …while a fresh instance (the file alone) does not, until
+        // a flush point.
+        assertTrue(ErrorLog(file).read().isEmpty())
+        log.flush()
+        assertEquals(2, ErrorLog(file).read().size)
+        file.delete()
+    }
+
+    @Test
+    fun severeEntriesFlushImmediately() {
+        val file = Files.createTempFile("errors", ".json").toFile()
+        val log = ErrorLog(file)
+        log.add("CRASH in main: IllegalStateException: boom @ somewhere")
+        // No explicit flush: a crash record is on disk at once.
+        assertEquals(1, ErrorLog(file).read().size)
+        assertTrue(ErrorLog.isSevere("2026-11-30 12:00:00  CRASH in main"))
+        assertFalse(ErrorLog.isSevere("2026-11-30 12:00:00  普通のエラー"))
+        file.delete()
+    }
+
+    @Test
+    fun countBoundFlushesTheBatch() {
+        val file = Files.createTempFile("errors", ".json").toFile()
+        val log = ErrorLog(file)
+        repeat(ErrorLog.FLUSH_COUNT) { log.add("burst $it") }
+        assertEquals(ErrorLog.FLUSH_COUNT, ErrorLog(file).read().size)
         file.delete()
     }
 
