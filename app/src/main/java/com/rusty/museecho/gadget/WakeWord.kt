@@ -44,6 +44,13 @@ class WakeWord(
     private val preferredSource: () -> Int? = { null },
     /** A source delivered real (non-zero) input: remember it as the preferred one. */
     private val onWorkingSource: (Int) -> Unit = {},
+    /**
+     * The Vosk model finished loading (round-8 lightweighting):
+     * the service serialises model expansion at startup — the
+     * SenseVoice preload waits for this signal, so the two models
+     * never expand at the same time (see GadgetService).
+     */
+    private val onModelLoaded: () -> Unit = {},
 ) {
     @Volatile
     private var running = false
@@ -76,15 +83,10 @@ class WakeWord(
      */
     fun recentAudio(): ByteArray {
         val ring = recentRing ?: return ByteArray(0)
-        val parts = synchronized(recentLock) { ring.snapshot() }
-        if (parts.isEmpty()) return ByteArray(0)
-        val out = ByteArray(parts.sumOf { it.size })
-        var pos = 0
-        for (p in parts) {
-            System.arraycopy(p, 0, out, pos, p.size)
-            pos += p.size
-        }
-        return out
+        // One copy, not two (round-8 lightweighting, see
+        // ChunkRing.copyOut): the snapshot-then-join shape copied
+        // every pre-roll chunk twice on every wake.
+        return synchronized(recentLock) { ring.copyOut() }
     }
 
     /**
@@ -152,6 +154,9 @@ class WakeWord(
             try {
                 LibVosk.setLogLevel(LogLevel.WARNINGS)
                 val m = model ?: Model(modelDir.absolutePath).also { model = it }
+                // Loaded (or already resident): the startup
+                // serialisation gate may proceed (round-8).
+                onModelLoaded()
                 listen(m, phrases, targets, shortTargets)
             } catch (e: Throwable) {
                 log("wake word stopped: ${e.message}")
@@ -594,6 +599,9 @@ class WakeWord(
     }
 
     companion object {
+        // Compiled once (round-8 lightweighting): phrase splitting
+        // runs at every listener start and settings change.
+        private val WORD_SPLIT = Regex("[^\\p{L}']+")
         /** RMS (16-bit) that counts as a bang, whatever the room's floor. */
         const val LOUD_RMS = 4_000.0
 
@@ -609,7 +617,7 @@ class WakeWord(
          * stays a single token.
          */
         fun phraseWords(phrase: String): List<String> =
-            phrase.lowercase().split(Regex("[^\\p{L}']+")).filter { it.isNotBlank() }
+            phrase.lowercase().split(WORD_SPLIT).filter { it.isNotBlank() }
 
         /**
          * At the most eager sensitivity the phrase's last word alone can wake

@@ -728,7 +728,7 @@ internal fun Blob(
                 sm.think += (thinkTarget - sm.think) * ease(8f)
                 thinking.value = sm.think
                 if (sm.think > 0.02f) {
-                    val words = if (streaming) replyText.split(Regex("\\s+")).take(6).joinToString(" ") + "…" else null
+                    val words = if (streaming) replyText.split(BLOB_WS_SPLIT).take(6).joinToString(" ") + "…" else null
                     drawThought(body + Offset(r * 0.5f, -r * 0.92f), r, t, sm.think, words, textMeasurer)
                 }
             }
@@ -933,6 +933,8 @@ private fun hiccupSpike(p: Float): Float {
 }
 
 private val eyeInk = Palette.night.copy(alpha = 0.88f)
+/** Whitespace runs for the thought-cloud word split, compiled once (round-8 lightweighting): it ran per frame while streaming. */
+private val BLOB_WS_SPLIT = Regex("\\s+")
 
 private fun DrawScope.drawFace(
     at: Offset, r: Float, mood: Mood, look: Offset, lid: Float,

@@ -124,7 +124,13 @@ class PhotoFrame(
                             bounds.outWidth, bounds.outHeight, DISPLAY_W, DISPLAY_H)
                         val bmp = android.graphics.BitmapFactory.decodeByteArray(
                             bytes, 0, bytes.size,
-                            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                            android.graphics.BitmapFactory.Options().apply {
+                                inSampleSize = sample
+                                // Opaque sources decode as RGB_565 (round-8, see OpaqueDecodePolicy).
+                                if (com.rusty.museecho.gadget.OpaqueDecodePolicy.allowsRgb565(bounds.outMimeType)) {
+                                    inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                                }
+                            })
                         if (bmp != null) {
                             com.rusty.museecho.gadget.SlideCopies.writeCopy(cache, saved, bmp)
                             bmp.recycle()

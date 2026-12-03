@@ -230,6 +230,16 @@ object MemoryStages {
     const val STAGE_IMAGES = 1
     const val STAGE_ALL = 2
 
+    /**
+     * The deepest stage (round-8 lightweighting): everything
+     * [STAGE_ALL] releases, plus the retained holders that are
+     * pure rebuild cost — the blob's rendered-sound cache and the
+     * on-disk wake-grammar cache files. Only the system's
+     * strongest signal (TRIM_COMPLETE: the process is next in
+     * line to be killed) asks for this rung.
+     */
+    const val STAGE_DEEP = 3
+
     // ComponentCallbacks2 levels.
     const val TRIM_UI_HIDDEN = 20
     const val TRIM_BACKGROUND = 40
@@ -240,6 +250,7 @@ object MemoryStages {
     const val TRIM_RUNNING_CRITICAL = 15
 
     fun stageFor(level: Int): Int = when {
+        level >= TRIM_COMPLETE -> STAGE_DEEP
         level >= TRIM_MODERATE || level == TRIM_RUNNING_CRITICAL -> STAGE_ALL
         level >= TRIM_UI_HIDDEN -> STAGE_IMAGES
         else -> STAGE_NONE

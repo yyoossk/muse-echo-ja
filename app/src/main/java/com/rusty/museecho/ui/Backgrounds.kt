@@ -128,8 +128,17 @@ internal fun AppBackgroundView(style: AppBackground, actions: UiActions) {
 
 /** Shrunk hard and stretched back up: a soft blur without RenderEffect (Android 11). */
 private fun blurred(f: java.io.File): ImageBitmap? = runCatching {
-    val bmp = android.graphics.BitmapFactory.decodeFile(f.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 })
-        ?: return@runCatching null
+    // Opaque sources decode as RGB_565 (round-8, see
+    // OpaqueDecodePolicy): the wallpaper is a JPEG photo with no
+    // alpha to lose, and this decode is immediately shrunk anyway.
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeFile(f.path, bounds)
+    val bmp = android.graphics.BitmapFactory.decodeFile(f.path, android.graphics.BitmapFactory.Options().apply {
+        inSampleSize = 8
+        if (com.rusty.museecho.gadget.OpaqueDecodePolicy.allowsRgb565(bounds.outMimeType)) {
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+        }
+    }) ?: return@runCatching null
     android.graphics.Bitmap.createScaledBitmap(bmp, 40, (40f * bmp.height / bmp.width).toInt().coerceAtLeast(1), true).asImageBitmap()
 }.getOrNull()
 

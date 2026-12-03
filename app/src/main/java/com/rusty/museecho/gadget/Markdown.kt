@@ -16,6 +16,17 @@ object Markdown {
     private val INLINE = Regex("""\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|~~(.+?)~~|\*(\S(?:.*?\S)?)\*|_(\S(?:.*?\S)?)_""")
     private val TABLE_SEPARATOR = Regex("""^[\s|:\-]+$""")
 
+    // The shaping patterns below used to be compiled on every
+    // call (round-8 lightweighting): a reply's speech text is
+    // shaped sentence by sentence, so each pattern was rebuilt
+    // per reply. Compiled once here, reused forever — identical
+    // patterns, identical results.
+    private val LIST_MARKER = Regex("""^\s*([-*+]|\d+[.)])\s+""")
+    private val SPACE_RUN = Regex("""[ \t]+""")
+    private val SPACE_BEFORE_COMMA = Regex("""\s+,""")
+    private val BLANK_LINES = Regex("\n{2,}")
+    private val BULLET = Regex("""^(\s*)[-*+]\s+""")
+
     /**
      * For speech: no symbols, no URLs, list markers read as pauses.
      * URLs collapse to 「リンク」 (never read letter by letter), Markdown
@@ -31,14 +42,14 @@ object Markdown {
         var line = raw.replace(IMAGE, "").replace(LINK) { it.groupValues[1] }.replace(BARE_URL, "リンク")
         line = line.trimStart().removePrefix("#").trimStart('#', ' ')
         line = line.trimStart('>', ' ')
-        line = line.replace(Regex("""^\s*([-*+]|\d+[.)])\s+"""), "")
+        line = line.replace(LIST_MARKER, "")
         // Table pipes become pauses; the ones at the edges are trimmed off.
         stripSymbols(line.replace(INLINE) { m -> m.groupValues.drop(1).first { it.isNotEmpty() } }
             .replace("|", ", "))
-            .replace(Regex("""[ \t]+"""), " ").replace(Regex("""\s+,"""), ",")
+            .replace(SPACE_RUN, " ").replace(SPACE_BEFORE_COMMA, ",")
             .trim().trim(',').trim()
             .takeIf { it.isNotEmpty() }
-    }.joinToString("\n").replace(Regex("\n{2,}"), "\n").trim()
+    }.joinToString("\n").replace(BLANK_LINES, "\n").trim()
 
     /**
      * Drop code points no speech engine should meet: emoji and pictographs
@@ -68,7 +79,7 @@ object Markdown {
             var line = raw.replace(LINK) { it.groupValues[1] }
             val heading = line.trimStart().startsWith("#")
             line = if (heading) line.trimStart().trimStart('#').trim() else line
-            line = line.replace(Regex("""^(\s*)[-*+]\s+"""), "$1• ")
+            line = line.replace(BULLET, "$1• ")
             if (heading) withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { inline(line) } else inline(line)
         }
     }

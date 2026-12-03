@@ -53,7 +53,7 @@ class Roku(private val context: Context) {
     /** True while the Roku's media player is playing, false if not, null if it didn't answer. */
     suspend fun playing(ip: String): Boolean? = withContext(Dispatchers.IO) {
         val xml = get(ip, "/query/media-player") ?: return@withContext null
-        Regex("<player[^>]*\\sstate=\"([a-z]+)\"").find(xml)?.groupValues?.get(1) == "play"
+        PLAYER_STATE.find(xml)?.groupValues?.get(1) == "play"
     }
 
     suspend fun keypress(ip: String, key: String): Boolean = withContext(Dispatchers.IO) {
@@ -118,6 +118,7 @@ class Roku(private val context: Context) {
 
     companion object {
         private val APP_RE = Regex("<app\\s+id=\"([^\"]*)\"[^>]*>([^<]*)</app>")
+        private val PLAYER_STATE = Regex("<player[^>]*\\sstate=\"([a-z]+)\"")
         private val FLAT_RE = Regex("<([a-zA-Z0-9_-]+)>([^<]+)</\\1>")
         private val LOCATION_RE = Regex("(?i)LOCATION:\\s*http://([0-9.]+):8060")
 

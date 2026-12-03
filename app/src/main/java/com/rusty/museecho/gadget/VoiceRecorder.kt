@@ -239,6 +239,7 @@ class VoiceRecorder(
             val bytes = readBytes
             val started = System.currentTimeMillis()
             var heardSpeech = false
+            var drainCheckCounter = 0
             var quietSince = 0L
             // Adaptive: speech is well above the room's background, silence is back near it.
             var floor = noiseFloor
@@ -279,14 +280,28 @@ class VoiceRecorder(
                         // goes out at ~2 s of sealed speech or at a
                         // pause boundary, not on every read buffer.
                         if (streamSink != null) {
-                            val sealed = live.sealedFrameCount()
-                            val drain = VoiceChunks.streamDrainFrames(
-                                sealed, live.sealedRms(sealed), VoiceTrim.FRAME_SAMPLES,
-                                live.trailingSilenceFrames())
-                            if (drain > 0) {
-                                val (segPcm, _) = live.drainSealed(drain)
-                                drainedBytes += segPcm.size
-                                streamSink(segPcm)
+                            // The drain DECISION is evaluated every
+                            // DRAIN_CHECK_FRAMES buffers, not every
+                            // buffer (round-8 hot-loop audit): the
+                            // sealed-RMS copy it needs is O(sealed)
+                            // and the batching policy only ever acts
+                            // on ~2 s of sealed speech or a pause
+                            // boundary, so checking at 500 ms
+                            // intervals sends the same parts, at most
+                            // half a second later within the same
+                            // note — the finish path is unchanged.
+                            drainCheckCounter++
+                            if (drainCheckCounter >= DRAIN_CHECK_FRAMES) {
+                                drainCheckCounter = 0
+                                val sealed = live.sealedFrameCount()
+                                val drain = VoiceChunks.streamDrainFrames(
+                                    sealed, live.sealedRms(sealed), VoiceTrim.FRAME_SAMPLES,
+                                    live.trailingSilenceFrames())
+                                if (drain > 0) {
+                                    val (segPcm, _) = live.drainSealed(drain)
+                                    drainedBytes += segPcm.size
+                                    streamSink(segPcm)
+                                }
                             }
                         }
                     } else {
@@ -390,6 +405,9 @@ class VoiceRecorder(
     }
 
     companion object {
+        /** Buffers between streamed-drain decisions (10 × 50 ms = 500 ms; see the read loop). */
+        const val DRAIN_CHECK_FRAMES = 10
+
         const val RATE = 16_000
         const val MAX_SECONDS = 90
         const val MIN_MS = 400

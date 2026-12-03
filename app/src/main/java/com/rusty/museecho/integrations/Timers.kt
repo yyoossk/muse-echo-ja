@@ -96,6 +96,16 @@ class Timers(private val file: File, private val now: () -> Long = System::curre
     /** Moves due items to [ringing]; repeating alarms are rescheduled. Returns the ones that just rang. */
     fun tick(): List<Countdown> {
         val t = now()
+        // Hot-loop audit (round-8 lightweighting): this runs every
+        // second, and the overwhelmingly common tick — nothing
+        // due — used to pay for partition's two fresh lists each
+        // time. Scan first without allocating; only a tick with
+        // something actually due takes the partitioning path.
+        var anyDue = false
+        for (item in _items.value) {
+            if (item.dueAtMs <= t) { anyDue = true; break }
+        }
+        if (!anyDue) return emptyList()
         val (due, rest) = _items.value.partition { it.dueAtMs <= t }
         if (due.isEmpty()) return emptyList()
         val rescheduled = due.filter { it.isAlarm && it.days.isNotEmpty() }

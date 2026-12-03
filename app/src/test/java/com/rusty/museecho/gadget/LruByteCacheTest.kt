@@ -91,6 +91,6 @@ class LruByteCacheTest {
         assertEquals(MemoryStages.STAGE_IMAGES, MemoryStages.stageFor(MemoryStages.TRIM_BACKGROUND))
         assertEquals(MemoryStages.STAGE_ALL, MemoryStages.stageFor(MemoryStages.TRIM_RUNNING_CRITICAL))
         assertEquals(MemoryStages.STAGE_ALL, MemoryStages.stageFor(MemoryStages.TRIM_MODERATE))
-        assertEquals(MemoryStages.STAGE_ALL, MemoryStages.stageFor(MemoryStages.TRIM_COMPLETE))
+        assertEquals(MemoryStages.STAGE_DEEP, MemoryStages.stageFor(MemoryStages.TRIM_COMPLETE))
     }
 }

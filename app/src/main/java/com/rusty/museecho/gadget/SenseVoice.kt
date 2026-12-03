@@ -163,12 +163,17 @@ object SenseVoice {
             // the note's own leading frames.
             val ambient = if (ambientRms > 0.0) ambientRms
                 else NoiseCalibrator.ambientOf(frameRms ?: VoiceTrim.frameRms(pcm16le))
-            val trimmed = VoiceTrim.trim(pcm16le, VoiceTrim.FRAME_SAMPLES, frameRms, NoiseCalibrator.speechFloor(ambient))
+            // One pass (round-8 lightweighting, see AudioPrep):
+            // the trim and the trimmed audio's own energy map come
+            // out of the same analysis, and the map rides to :stt
+            // with the request so the decode side never rescans
+            // the audio for its chunk splitting.
+            val prepared = AudioPrep.prepare(pcm16le, VoiceTrim.FRAME_SAMPLES, frameRms, NoiseCalibrator.speechFloor(ambient))
             val id = nextId.incrementAndGet()
-            val staged = stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, trimmed)
+            val staged = stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, prepared.pcm)
                 ?: return ""
             return try {
-                requestTranscript(ctx, id, staged)
+                requestTranscript(ctx, id, staged, prepared.frameRms)
             } finally {
                 staged.close()
             }
@@ -308,13 +313,19 @@ object SenseVoice {
                 return ""
             }
         } else null
-        val msg = Message.obtain(null, SttProtocol.MSG_STREAM_FINISH)
-        msg.data = Bundle().apply {
-            putInt(SttProtocol.KEY_ID, id)
-            staged?.fill(this)
+        // One rebind retry, like the one-shot path (round-8): the
+        // finish is the one message a stream cannot afford to lose
+        // to a :stt shutdown window — its parts are already there.
+        val sent = sendOrRebind(ctx) {
+            Message.obtain(null, SttProtocol.MSG_STREAM_FINISH).also { msg ->
+                msg.data = Bundle().apply {
+                    putInt(SttProtocol.KEY_ID, id)
+                    staged?.fill(this)
+                }
+                msg.replyTo = replies
+            }
         }
-        msg.replyTo = replies
-        if (!send(msg)) {
+        if (!sent) {
             pending.remove(id)
             staged?.close()
             return ""
@@ -386,23 +397,52 @@ object SenseVoice {
     /** Whether a transcription is currently claimed at the gate (the model download waits for it). */
     fun transcriptionInFlight(): Boolean = HeavyWorkGate.isTranscriptionActive()
 
-    private fun requestTranscript(ctx: Context, id: Int, staged: Staged): String {
+    private fun requestTranscript(ctx: Context, id: Int, staged: Staged, frameRms: DoubleArray): String {
         if (!ensureBound(ctx)) return ""
         val p = Pending()
         pending[id] = p
-        val msg = Message.obtain(null, SttProtocol.MSG_TRANSCRIBE)
-        msg.data = Bundle().apply {
-            putInt(SttProtocol.KEY_ID, id)
-            staged.fill(this)
+        val sent = sendOrRebind(ctx) {
+            Message.obtain(null, SttProtocol.MSG_TRANSCRIBE).also { msg ->
+                msg.data = Bundle().apply {
+                    putInt(SttProtocol.KEY_ID, id)
+                    putDoubleArray(SttProtocol.KEY_FRAME_RMS, frameRms)
+                    staged.fill(this)
+                }
+                msg.replyTo = replies
+            }
         }
-        msg.replyTo = replies
-        if (!send(msg)) {
+        if (!sent) {
             pending.remove(id)
             return ""
         }
         val done = p.latch.await(TRANSCRIBE_WAIT_MS, TimeUnit.MILLISECONDS)
         pending.remove(id)
         return if (done) p.text.orEmpty() else ""
+    }
+
+    /**
+     * Send a request message, with ONE rebind retry (round-8
+     * lightweighting): the :stt process now exits after a long
+     * idle (see [SttIdleExit]), and a request whose send lands in
+     * the shutdown window — or just after an OS reclaim the
+     * disconnect callback hasn't delivered yet — would otherwise
+     * fail a note that a fresh process could have served. The
+     * stale handle is dropped, the binding re-established (which
+     * restarts the process), and a freshly built message sent.
+     * A second failure is final: the note falls back to audio,
+     * as always.
+     */
+    private fun sendOrRebind(ctx: Context, build: () -> Message): Boolean {
+        if (send(build())) return true
+        dropBinding()
+        if (!ensureBound(ctx)) return false
+        return send(build())
+    }
+
+    /** Forget the current binding handle (it proved dead); the next [ensureBound] rebinds. */
+    private fun dropBinding() {
+        remote = null
+        bound = false
     }
 
     /** Bind to [SttService] if not bound; wait briefly for the connection. True when ready. */
@@ -500,6 +540,12 @@ class StreamSession internal constructor(
     fun fullPcm(tail: ByteArray): ByteArray {
         val all = synchronized(segments) { segments.toList() }
         if (all.isEmpty()) return tail
+        // Copy audit (round-8 lightweighting): the common shapes
+        // need no reassembly copy at all — one segment and an
+        // empty tail IS the note; an empty segment list with a
+        // tail returned above. Only a genuinely multi-part note
+        // pays for the joined array the audio fallback requires.
+        if (all.size == 1 && tail.isEmpty()) return all[0]
         var size = tail.size
         for (s in all) size += s.size
         val out = ByteArray(size)

@@ -124,6 +124,9 @@ object SenseVoiceEngine {
     /** (model length, model mtime, tokens length, threads) of the files [recognizer] was built from. */
     private var stamp: LongArray? = null
 
+    /** Whether a recogniser is currently resident (the :stt idle exit asks, see [SttIdleExit]). */
+    val recognizerResident: Boolean get() = recognizer != null
+
     /** When the recogniser last finished (or started) real work; 0 = not resident / never used. */
     @Volatile
     private var lastUsedMs = 0L
@@ -156,7 +159,19 @@ object SenseVoiceEngine {
      * ones. A cancelled decode returns "" (its result would be
      * discarded by the caller anyway).
      */
-    fun transcribe(context: Context, pcm16le: ByteArray, streaming: Boolean = false, cancelled: () -> Boolean = { false }): String {
+    fun transcribe(context: Context, pcm16le: ByteArray, streaming: Boolean = false, cancelled: () -> Boolean = { false }): String =
+        transcribe(context, pcm16le, streaming, null, cancelled)
+
+    /**
+     * [transcribe] with the note's per-frame energy map supplied by
+     * the caller (round-8 lightweighting, see [AudioPrep]): the
+     * main process computed it in the same single pass that
+     * trimmed the note, so the chunk splitting below uses it
+     * instead of scanning the whole PCM again. Used only when its
+     * frame count matches the audio at [VoiceTrim.FRAME_SAMPLES]
+     * — anything else is recomputed here, exactly as before.
+     */
+    fun transcribe(context: Context, pcm16le: ByteArray, streaming: Boolean, frameRms: DoubleArray?, cancelled: () -> Boolean = { false }): String {
         if (!SenseVoiceModel.present(context)) return ""
         // Memory gate: with little memory free, holding or loading the
         // model risks the whole process; free it and let the note go
@@ -167,13 +182,13 @@ object SenseVoiceEngine {
         }
         useLock.readLock().lock()
         try {
-            return transcribeLocked(context, pcm16le, streaming, cancelled)
+            return transcribeLocked(context, pcm16le, streaming, frameRms, cancelled)
         } finally {
             useLock.readLock().unlock()
         }
     }
 
-    private fun transcribeLocked(context: Context, pcm16le: ByteArray, streaming: Boolean, cancelled: () -> Boolean): String {
+    private fun transcribeLocked(context: Context, pcm16le: ByteArray, streaming: Boolean, frameRms: DoubleArray?, cancelled: () -> Boolean): String {
         val seconds = pcm16le.size / 2 / VoiceRecorder.RATE
         // Per-path thread counts (round-7 lightweighting, see
         // SenseVoiceConfig.threadsForPath): a streamed segment is
@@ -191,7 +206,11 @@ object SenseVoiceEngine {
         val rec = recognizer(context, threads) ?: return ""
         lastUsedMs = System.currentTimeMillis()
         val totalSamples = pcm16le.size / 2
-        val ranges = VoiceChunks.splitRanges(totalSamples, VoiceTrim.frameRms(pcm16le), VoiceTrim.FRAME_SAMPLES)
+        // The caller's energy map when it describes this audio
+        // (round-8, see AudioPrep); a fresh pass otherwise.
+        val frameCount = (totalSamples + VoiceTrim.FRAME_SAMPLES - 1) / VoiceTrim.FRAME_SAMPLES
+        val energy = frameRms?.takeIf { it.size == frameCount } ?: VoiceTrim.frameRms(pcm16le)
+        val ranges = VoiceChunks.splitRanges(totalSamples, energy, VoiceTrim.FRAME_SAMPLES)
         val texts = ArrayList<String>(ranges.size)
         // Decode at audio priority: on the Echo's four A53s an
         // unprioritised decode queues behind everything else the

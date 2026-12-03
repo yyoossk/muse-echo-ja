@@ -160,17 +160,26 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
         var prefetchedFile: File? = null
         var prefetchedSlide: Slide? = null
         var prefetchJob: kotlinx.coroutines.Job? = null
+        // The prefetch's LAUNCH waits for the main queue to go
+        // idle (round-8 lightweighting, see IdleLaunch): decoding
+        // the next slide is speculation and never competes with
+        // interaction or playback. This cancels a registration
+        // that hasn't fired yet.
+        var cancelIdlePrefetch: (() -> Unit)? = null
         while (true) {
             val (f, h) = marks.value
             if (queue.isEmpty()) queue.addAll(frameOrder(actions.framePhotos(), f, h, slide?.file?.name))
             val next = generateSequence { queue.removeFirstOrNull() }.firstOrNull { it.name !in h && it.isFile }
             if (next == null) {
                 if (slide == null) {
+                    cancelIdlePrefetch?.invoke()
                     GadgetState.showFrame(false)
                     return@LaunchedEffect
                 }
             } else {
                 val loaded = if (prefetchedFile == next) {
+                    cancelIdlePrefetch?.invoke()
+                    cancelIdlePrefetch = null
                     prefetchJob?.join()
                     val ps = prefetchedSlide
                     prefetchedFile = null
@@ -178,6 +187,8 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
                     prefetchJob = null
                     ps ?: loadSlide(next, ctx.cacheDir)
                 } else {
+                    cancelIdlePrefetch?.invoke()
+                    cancelIdlePrefetch = null
                     prefetchJob?.cancel()
                     prefetchJob = null
                     prefetchedFile = null
@@ -191,7 +202,10 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
                 val upcoming = queue.firstOrNull { it.name !in h && it.isFile }
                 if (upcoming != null) {
                     prefetchedFile = upcoming
-                    prefetchJob = launch { prefetchedSlide = loadSlide(upcoming, ctx.cacheDir) }
+                    cancelIdlePrefetch = com.rusty.museecho.gadget.IdleLaunch.post {
+                        cancelIdlePrefetch = null
+                        prefetchJob = launch { prefetchedSlide = loadSlide(upcoming, ctx.cacheDir) }
+                    }
                 }
             }
             // Wait out the slide; a hide skips ahead, and the menu holds the photo still.
@@ -203,6 +217,7 @@ internal fun SlideshowContent(actions: UiActions, now: Date) {
             }
             // Stop when something else needs the screen.
             if (GadgetState.talk.value != Talk.IDLE || GadgetState.ringing.value || GadgetState.quiet.value) {
+                cancelIdlePrefetch?.invoke()
                 GadgetState.showFrame(false)
                 return@LaunchedEffect
             }

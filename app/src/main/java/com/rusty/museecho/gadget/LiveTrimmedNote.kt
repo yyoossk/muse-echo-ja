@@ -31,6 +31,17 @@ package com.rusty.museecho.gadget
  * the finished pair is exactly what [VoiceTrim.trim]'s
  * precomputed-RMS path expects. Pure and unit-tested; the recorder
  * only supplies frames and takes the finished note out.
+ *
+ * Storage (round-8 hot-loop audit): the RMS/length lists used to be
+ * boxed `MutableList<Double>`/`MutableList<Int>`, and draining the
+ * sealed head removed from the FRONT of them — an O(n) shift of
+ * boxed values on every drain, on the recorder's thread, for the
+ * whole note. They are primitive arrays now, with a head offset:
+ * appends write into the arrays (grown by doubling, like the
+ * recorder's own RMS buffer), a drain just advances the offset
+ * (compacting only when the dead prefix outweighs the live part),
+ * and a tail truncation just lowers the count. No boxing, no
+ * per-frame allocation in steady state.
  */
 class LiveTrimmedNote(
     private val speechRmsMin: Double = VoiceTrim.SPEECH_RMS_MIN,
@@ -39,8 +50,14 @@ class LiveTrimmedNote(
     private val longSilenceFrames: Int = VoiceTrim.LONG_SILENCE_FRAMES,
 ) {
     private val pcm = PcmBuffer()
-    private val rms = mutableListOf<Double>()
-    private val frameLens = mutableListOf<Int>()
+
+    // Primitive frame store: frame i (0-based over the stored
+    // frames) lives at rmsHead + i in both arrays; rmsCount frames
+    // are stored. See the class doc.
+    private var rmsBuf = DoubleArray(64)
+    private var lensBuf = IntArray(64)
+    private var rmsHead = 0
+    private var rmsCount = 0
 
     /** Quiet frames held back before the first speech (at most [padFrames]). */
     private val pending = ArrayDeque<ByteArray>()
@@ -62,7 +79,7 @@ class LiveTrimmedNote(
     val sizeBytes: Int get() = pcm.size + pending.sumOf { it.size }
 
     /** Frames stored so far (note plus the pre-speech pad). */
-    val frameCount: Int get() = rms.size + pendingRms.size
+    val frameCount: Int get() = rmsCount + pendingRms.size
 
     /**
      * How many leading stored frames are FINAL (round-3
@@ -79,12 +96,14 @@ class LiveTrimmedNote(
      */
     fun sealedFrameCount(): Int {
         if (!seenSpeech) return 0
-        return (rms.size - silenceRun).coerceAtLeast(0)
+        return (rmsCount - silenceRun).coerceAtLeast(0)
     }
 
     /** The RMS of the first [frames] stored frames (the sealed head's energy map). */
-    fun sealedRms(frames: Int): DoubleArray =
-        rms.subList(0, frames.coerceIn(0, rms.size)).toDoubleArray()
+    fun sealedRms(frames: Int): DoubleArray {
+        val n = frames.coerceIn(0, rmsCount)
+        return rmsBuf.copyOfRange(rmsHead, rmsHead + n)
+    }
 
     /**
      * Quiet frames currently at the stored tail (the run the speaker
@@ -103,17 +122,14 @@ class LiveTrimmedNote(
      * are never part of a drain.
      */
     fun drainSealed(frames: Int): Pair<ByteArray, DoubleArray> {
-        val n = frames.coerceIn(0, rms.size)
+        val n = frames.coerceIn(0, rmsCount)
         if (n == 0) return ByteArray(0) to DoubleArray(0)
         var bytes = 0
-        for (i in 0 until n) bytes += frameLens[i]
+        for (i in 0 until n) bytes += lensBuf[rmsHead + i]
         val headPcm = pcm.head(bytes)
         val headRms = sealedRms(n)
         pcm.dropFront(bytes)
-        repeat(n) {
-            rms.removeAt(0)
-            frameLens.removeAt(0)
-        }
+        dropFrontFrames(n)
         return headPcm to headRms
     }
 
@@ -174,22 +190,52 @@ class LiveTrimmedNote(
             return out.toByteArray() to outRms
         }
         if (silenceRun > padFrames) truncateTail(silenceRun - padFrames)
-        return pcm.toByteArray() to rms.toDoubleArray()
+        return pcm.toByteArray() to rmsBuf.copyOfRange(rmsHead, rmsHead + rmsCount)
     }
 
     private fun append(frame: ByteArray, length: Int, frameRmsValue: Double) {
         pcm.write(frame, 0, length)
-        rms.add(frameRmsValue)
-        frameLens.add(length)
+        ensureFrameCapacity(rmsHead + rmsCount + 1)
+        rmsBuf[rmsHead + rmsCount] = frameRmsValue
+        lensBuf[rmsHead + rmsCount] = length
+        rmsCount++
+    }
+
+    /** Advance the head past [n] drained frames, compacting when the dead prefix dominates. */
+    private fun dropFrontFrames(n: Int) {
+        rmsHead += n
+        rmsCount -= n
+        if (rmsCount == 0) {
+            rmsHead = 0
+        } else if (rmsHead >= 1024 && rmsHead >= rmsCount) {
+            System.arraycopy(rmsBuf, rmsHead, rmsBuf, 0, rmsCount)
+            System.arraycopy(lensBuf, rmsHead, lensBuf, 0, rmsCount)
+            rmsHead = 0
+        }
     }
 
     private fun truncateTail(frames: Int) {
         var remaining = frames
-        while (remaining > 0 && frameLens.isNotEmpty()) {
-            val len = frameLens.removeAt(frameLens.size - 1)
-            rms.removeAt(rms.size - 1)
+        while (remaining > 0 && rmsCount > 0) {
+            val len = lensBuf[rmsHead + rmsCount - 1]
+            rmsCount--
             pcm.truncate(pcm.size - len)
             remaining--
         }
+    }
+
+    private fun ensureFrameCapacity(endExclusive: Int) {
+        if (endExclusive <= rmsBuf.size) return
+        // Out of room at the tail: reclaim the dead prefix first,
+        // grow only if that isn't enough.
+        if (rmsHead > 0) {
+            System.arraycopy(rmsBuf, rmsHead, rmsBuf, 0, rmsCount)
+            System.arraycopy(lensBuf, rmsHead, lensBuf, 0, rmsCount)
+            rmsHead = 0
+            if (rmsCount + 1 <= rmsBuf.size) return
+        }
+        val grown = maxOf(rmsBuf.size * 2, rmsCount + 1)
+        rmsBuf = rmsBuf.copyOf(grown)
+        lensBuf = lensBuf.copyOf(grown)
     }
 }

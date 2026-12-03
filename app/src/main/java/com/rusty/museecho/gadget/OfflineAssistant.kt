@@ -87,23 +87,23 @@ class OfflineAssistant(
         val t = normalise(raw)
         return when {
             t.isBlank() -> "聞き取れませんでした。"
-            Regex("""\b(cancel|stop|delete|clear)\b.*\b(timers?|alarms?)\b""").containsMatchIn(t) -> cancel(t)
-            Regex("""\b(how (much|long)|time left|remaining)\b""").containsMatchIn(t) && Regex("""\btimers?\b""").containsMatchIn(t) -> left()
-            Regex("""\btimer\b""").containsMatchIn(t) || Regex("""\b(set|start).*\bfor\b.*\b(seconds?|minutes?|hours?)\b""").containsMatchIn(t) -> timer(t)
-            Regex("""\b(alarm|wake me)\b""").containsMatchIn(t) -> alarm(t)
-            Regex("""\bwhat('?s| is) the (date|day)|what day|today's date\b""").containsMatchIn(t) ->
+            CANCEL_TIMER.containsMatchIn(t) -> cancel(t)
+            TIME_LEFT.containsMatchIn(t) && TIMERS_WORD.containsMatchIn(t) -> left()
+            TIMER_WORD.containsMatchIn(t) || SET_FOR.containsMatchIn(t) -> timer(t)
+            ALARM_WORD.containsMatchIn(t) -> alarm(t)
+            DATE_ASK.containsMatchIn(t) ->
                 "${SimpleDateFormat("M月d日（E）", Locale.JAPANESE).format(Date(now()))}です。"
-            Regex("""\b(what time|the time|time is it)\b""").containsMatchIn(t) ->
+            TIME_ASK.containsMatchIn(t) ->
                 "${SimpleDateFormat("H:mm", Locale.JAPANESE).format(Date(now()))}です。"
-            Regex("""\btomorrow\b""").containsMatchIn(t) && Regex("""\b(weather|temperature|rain)\b""").containsMatchIn(t) -> tomorrowLine()
-            Regex("""\b(weather|temperature|outside|rain)\b""").containsMatchIn(t) -> weatherLine()
+            TOMORROW_WORD.containsMatchIn(t) && WEATHER_WORDS.containsMatchIn(t) -> tomorrowLine()
+            WEATHER_WORDS_OUT.containsMatchIn(t) -> weatherLine()
             else -> "今は ${name()} に届きません。オフラインではタイマーとアラームの設定、時刻と天気の確認ができます。"
         }
     }
 
     private fun timer(t: String): String {
         val ms = duration(t) ?: return "タイマーはどのくらいの長さにしますか？"
-        val label = Regex("""\b(?:for|called|named) (?:the |my )?([a-z ]+?)\s*$""").find(t)?.groupValues?.get(1)
+        val label = TIMER_LABEL.find(t)?.groupValues?.get(1)
             ?.takeIf { l -> !DURATION_WORD.containsMatchIn(l) && NUMBER_WORD.find(l) == null }?.trim().orEmpty()
         return runCatching { timers.addTimer(ms, label) }.fold(
             onSuccess = { "${Timers.formatDuration(ms)}のタイマーをセットしました。" },
@@ -121,7 +121,7 @@ class OfflineAssistant(
 
     private fun cancel(t: String): String {
         val kind = when {
-            Regex("""\balarms?\b""").containsMatchIn(t) -> "alarm"
+            ALARMS_WORD.containsMatchIn(t) -> "alarm"
             else -> "timer"
         }
         return cancelKind(kind)
@@ -274,6 +274,34 @@ class OfflineAssistant(
         private val DURATION_WORD = Regex("""\b(seconds?|minutes?|hours?|mins?|secs?|hrs?)\b""")
         private val NUMBER_WORD = Regex("""\b(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|a|an|half)\b""")
 
+        // The English command-matching patterns, compiled once
+        // (round-8 lightweighting): every transcribed utterance
+        // runs the whole chain, and each used to rebuild its
+        // patterns per call. Identical patterns, hoisted.
+        private val CANCEL_TIMER = Regex("""\b(cancel|stop|delete|clear)\b.*\b(timers?|alarms?)\b""")
+        private val TIME_LEFT = Regex("""\b(how (much|long)|time left|remaining)\b""")
+        private val TIMERS_WORD = Regex("""\btimers?\b""")
+        private val TIMER_WORD = Regex("""\btimer\b""")
+        private val SET_FOR = Regex("""\b(set|start).*\bfor\b.*\b(seconds?|minutes?|hours?)\b""")
+        private val ALARM_WORD = Regex("""\b(alarm|wake me)\b""")
+        private val ALARMS_WORD = Regex("""\balarms?\b""")
+        private val DATE_ASK = Regex("""\bwhat('?s| is) the (date|day)|what day|today's date\b""")
+        private val TIME_ASK = Regex("""\b(what time|the time|time is it)\b""")
+        private val TOMORROW_WORD = Regex("""\btomorrow\b""")
+        private val WEATHER_WORDS = Regex("""\b(weather|temperature|rain)\b""")
+        private val WEATHER_WORDS_OUT = Regex("""\b(weather|temperature|outside|rain)\b""")
+        private val NON_WORD_CHARS = Regex("""[^a-z0-9: ]""")
+        private val WS_RUN = Regex("""\s+""")
+        private val JA_STRIP = Regex("""[\s、。？！・「」『』:：]""")
+        private val NOON_WORD = Regex("""\bnoon\b""")
+        private val MIDNIGHT_WORD = Regex("""\bmidnight\b""")
+        private val CLOCK_HM = Regex("""\b(\d{1,2}):(\d{2})\s*(a ?m|p ?m)?\b""")
+        private val AM_WORDS = Regex("""\b(a m|am|in the morning)\b""")
+        private val PM_WORDS = Regex("""\b(p m|pm|in the (afternoon|evening)|tonight)\b""")
+        private val TIMER_LABEL = Regex("""\b(?:for|called|named) (?:the |my )?([a-z ]+?)\s*$""")
+        private val JA_DURATION = Regex("""(\d+|[$KANJI_NUM]+)(時間|秒|分)""")
+        private val JA_CLOCK = Regex("""(午前|午後)?(\d+|[$KANJI_NUM]+)時(?:(\d+|[$KANJI_NUM]+)分|(半))?""")
+
         private val UNITS = mapOf(
             "zero" to 0, "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6, "seven" to 7,
             "eight" to 8, "nine" to 9, "ten" to 10, "eleven" to 11, "twelve" to 12, "thirteen" to 13,
@@ -284,13 +312,13 @@ class OfflineAssistant(
             "eighty" to 80, "ninety" to 90,
         )
 
-        fun normalise(s: String) = s.lowercase(Locale.US).replace(Regex("""[^a-z0-9: ]"""), " ")
-            .replace(Regex("""\s+"""), " ").trim()
+        fun normalise(s: String) = s.lowercase(Locale.US).replace(NON_WORD_CHARS, " ")
+            .replace(WS_RUN, " ").trim()
 
         /** Compact Japanese for matching: full-width digits to ASCII, spaces and punctuation gone. */
         fun normaliseJa(s: String): String = s
             .map { c -> if (c in '０'..'９') '0' + (c - '０') else c }.joinToString("")
-            .replace(Regex("""[\s、。？！・「」『』:：]"""), "")
+            .replace(JA_STRIP, "")
 
         private const val KANJI_NUM = "一二三四五六七八九十百"
 
@@ -318,7 +346,7 @@ class OfflineAssistant(
         fun durationJa(t: String): Long? {
             var ms = 0L
             var found = false
-            val re = Regex("""(\d+|[$KANJI_NUM]+)(時間|秒|分)""")
+            val re = JA_DURATION
             for (m in re.findAll(t)) {
                 val n = jaNumber(m.groupValues[1]) ?: continue
                 val factor = when (m.groupValues[2]) {
@@ -384,7 +412,7 @@ class OfflineAssistant(
 
         /** "7時30分", "七時半", "午後6時", "午前6時45分" -> 24-hour "H:mm" Timers.addAlarm understands. */
         fun clockJa(t: String): String? {
-            val m = Regex("""(午前|午後)?(\d+|[$KANJI_NUM]+)時(?:(\d+|[$KANJI_NUM]+)分|(半))?""").find(t) ?: return null
+            val m = JA_CLOCK.find(t) ?: return null
             var hour = jaNumber(m.groupValues[2]) ?: return null
             val minute = when {
                 m.groupValues[4] == "半" -> 30
@@ -460,9 +488,9 @@ class OfflineAssistant(
 
         /** "seven thirty a m", "7:30 pm", "six", "noon" -> "7:30 am" style text Timers.parseTime understands. */
         fun clockTime(t: String): String? {
-            if (Regex("""\bnoon\b""").containsMatchIn(t)) return "12:00 pm"
-            if (Regex("""\bmidnight\b""").containsMatchIn(t)) return "12:00 am"
-            Regex("""\b(\d{1,2}):(\d{2})\s*(a ?m|p ?m)?\b""").find(t)?.let { m ->
+            if (NOON_WORD.containsMatchIn(t)) return "12:00 pm"
+            if (MIDNIGHT_WORD.containsMatchIn(t)) return "12:00 am"
+            CLOCK_HM.find(t)?.let { m ->
                 return "${m.groupValues[1]}:${m.groupValues[2]}" + ampm(m.groupValues[3], t)
             }
             val after = t.substringAfter(" for ", t.substringAfter(" at ", t)).split(' ')
@@ -483,8 +511,8 @@ class OfflineAssistant(
         private fun ampm(given: String, t: String): String {
             val g = given.replace(" ", "")
             return when {
-                g == "am" || Regex("""\b(a m|am|in the morning)\b""").containsMatchIn(t) -> " am"
-                g == "pm" || Regex("""\b(p m|pm|in the (afternoon|evening)|tonight)\b""").containsMatchIn(t) -> " pm"
+                g == "am" || AM_WORDS.containsMatchIn(t) -> " am"
+                g == "pm" || PM_WORDS.containsMatchIn(t) -> " pm"
                 else -> ""
             }
         }

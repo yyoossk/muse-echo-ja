@@ -57,6 +57,17 @@ object SttProtocol {
      */
     const val KEY_SHM = "shm"
 
+    /**
+     * The one-shot request's per-frame energy map (round-8
+     * lightweighting, see [AudioPrep]): the main process computed
+     * it in the same pass that trimmed the note, and the :stt side
+     * uses it for chunk splitting instead of scanning the audio
+     * again. Additive: older builds ignore it, and a request
+     * without it (streamed parts never carry one — each segment is
+     * small and pre-trimmed) is decoded exactly as before.
+     */
+    const val KEY_FRAME_RMS = "frame_rms"
+
     /** Cache-file name prefix for the PCM handed to the :stt process. */
     const val FILE_PREFIX = "stt-note-"
     const val FILE_SUFFIX = ".pcm"

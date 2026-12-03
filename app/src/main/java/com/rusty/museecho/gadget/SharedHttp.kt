@@ -32,8 +32,28 @@ import okhttp3.OkHttpClient
  */
 object SharedHttp {
 
+    /**
+     * How long the shared pool holds an idle connection (round-8
+     * lightweighting, see [HostWarmer]): OkHttp's default is 5
+     * minutes, just short of the hub's 5-minute poll and well
+     * short of the weather cadence — the periodic hosts kept
+     * paying a fresh TCP+TLS handshake. Ten minutes bridges the
+     * periodic gaps; the pool's connection COUNT stays the
+     * default (5 idle), so the extra warmth costs no sockets in
+     * the steady state beyond the ones already open.
+     */
+    const val KEEP_ALIVE_MINUTES = 10L
+
     /** The shared base: default timeouts, the pool and dispatcher everyone derives from. */
-    val base: OkHttpClient = OkHttpClient.Builder().build()
+    val base: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(
+            okhttp3.ConnectionPool(
+                5,
+                KEEP_ALIVE_MINUTES,
+                java.util.concurrent.TimeUnit.MINUTES,
+            ),
+        )
+        .build()
 
     /** The disk-cache budget for [cachedClient]: weather payloads are kilobytes; 10 MB is generous. */
     const val DISK_CACHE_BYTES = 10L * 1024 * 1024

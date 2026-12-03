@@ -69,7 +69,7 @@ object BlobBrain {
         if (s == "noon") return 12 * 60
         if (s == "midnight") return 0
         // Japanese style from Claude: "9時30分", "14時", "午前9時半".
-        Regex("""(午前|午後)?\s*(\d{1,2})時\s*(半|\d{1,2}分)?""").find(s)?.let { m ->
+        JA_TIME.find(s)?.let { m ->
             var hour = m.groupValues[2].toInt()
             val minute = when (m.groupValues[3]) { "半" -> 30; "" -> 0; else -> m.groupValues[3].dropLast(1).toInt() }
             if (minute > 59) return null
@@ -97,6 +97,8 @@ object BlobBrain {
 
     private val ISO = Regex("""\d{4}-\d{2}-\d{2}""")
     private val SLASHED = Regex("""^(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?$""")
+    private val JA_TIME = Regex("""(午前|午後)?\s*(\d{1,2})時\s*(半|\d{1,2}分)?""")
+    private val JA_DATE = Regex("""(\d{1,2})月(\d{1,2})日""")
     private val DAY_NUM = Regex("""\b(\d{1,2})(st|nd|rd|th)?\b""")
     private val MONTHS = listOf("january", "february", "march", "april", "may", "june", "july", "august",
         "september", "october", "november", "december")
@@ -109,7 +111,7 @@ object BlobBrain {
         val d = date.trim().lowercase()
         if (d.isEmpty() || d == "today" || d == "今日") return true
         // Japanese style from Claude: "10月10日" / "2026年10月10日（土）".
-        Regex("""(\d{1,2})月(\d{1,2})日""").find(d)?.let { m ->
+        JA_DATE.find(d)?.let { m ->
             return m.groupValues[1].toInt() == today.monthValue && m.groupValues[2].toInt() == today.dayOfMonth
         }
         if (ISO.matches(d.take(10))) runCatching { return java.time.LocalDate.parse(d.take(10)) == today }

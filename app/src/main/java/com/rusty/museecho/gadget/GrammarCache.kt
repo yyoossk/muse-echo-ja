@@ -69,6 +69,17 @@ object GrammarCache {
      * throughout — a cache that can't be read or written just means
      * the grammar is rebuilt, exactly as before this cache existed.
      */
+    /**
+     * Drop every cached grammar under [cacheDir] (deep memory
+     * pressure, round-8 lightweighting): the files are pure
+     * rebuild cost — the next listener start rebuilds and
+     * re-caches — so the deepest trim stage lets them go.
+     * Best-effort.
+     */
+    fun clear(cacheDir: File) {
+        runCatching { cacheDir.listFiles()?.forEach { it.delete() } }
+    }
+
     fun grammar(cacheDir: File, entries: List<String>, modelStamp: String, build: () -> String): String {
         val file = File(cacheDir, fileNameFor(fingerprint(entries, modelStamp)))
         if (isUsable(file)) {

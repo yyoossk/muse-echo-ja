@@ -595,7 +595,16 @@ class EchoCommands(
                 })
             }.getOrNull()
             if (hw != null) return hw
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                // Opaque sources decode as RGB_565 in the software
+                // fallback too (round-8, see OpaqueDecodePolicy and
+                // decodeSampledFile): half the memory, and a JPEG
+                // has no alpha to lose.
+                if (OpaqueDecodePolicy.allowsRgb565(bounds.outMimeType)) {
+                    inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                }
+            })
         }
 
         /**
@@ -629,7 +638,18 @@ class EchoCommands(
                 }.getOrNull()
                 if (hw != null) return hw
             }
-            return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                // Opaque sources decode as RGB_565 (round-8
+                // lightweighting, see OpaqueDecodePolicy): half
+                // the memory of ARGB_8888, and a JPEG — the
+                // wallpaper/slideshow/photo case — has no alpha
+                // to lose. Anything that might carry alpha keeps
+                // the default config.
+                if (OpaqueDecodePolicy.allowsRgb565(bounds.outMimeType)) {
+                    inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                }
+            })
         }
 
         private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray? {

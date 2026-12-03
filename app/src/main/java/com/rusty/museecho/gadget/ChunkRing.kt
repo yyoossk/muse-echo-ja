@@ -65,6 +65,25 @@ class ChunkRing(capacity: Int, private val chunkBytes: Int) {
         return out
     }
 
+    /**
+     * The held chunks joined into ONE fresh array, oldest first
+     * (round-8 lightweighting): the wake handoff used to go
+     * through [snapshot] and then copy every chunk a second time
+     * into the joined array — two full copies of the pre-roll for
+     * every wake. This writes each chunk exactly once.
+     */
+    fun copyOut(): ByteArray {
+        var total = 0
+        forEachInOrder { _, n -> total += n }
+        val out = ByteArray(total)
+        var pos = 0
+        forEachInOrder { buf, n ->
+            System.arraycopy(buf, 0, out, pos, n)
+            pos += n
+        }
+        return out
+    }
+
     fun clear() {
         head = 0
         size = 0

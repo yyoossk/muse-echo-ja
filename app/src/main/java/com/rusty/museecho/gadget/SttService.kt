@@ -38,7 +38,10 @@ import java.io.File
  * [SenseVoiceEngine] whether the resident recogniser has sat unused
  * past [SenseVoiceMemory]'s bound for the current memory situation),
  * because the state it watches — the recogniser and its last use —
- * lives in this process. The same ticker runs the process's memory
+ * lives in this process. The same ticker runs the whole-process
+ * idle exit (round-8, see [SttIdleExit]): long after the
+ * recogniser release, an untouched process exits and is restarted
+ * by the client's next bind. The same ticker runs the process's memory
  * self-watch (round 4): over [SttMemoryWatch]'s high watermark the
  * recogniser is released, and a process still over the critical
  * mark after that exits so the next note rebinds to a fresh one.
@@ -66,6 +69,15 @@ class SttService : Service() {
     @Volatile
     private var releasedForMemory = false
 
+    /**
+     * When this process last did transcription work (a decode or
+     * a preload); 0 until the first request. The idle exit
+     * ([SttIdleExit]) reads it — written on the decode thread,
+     * read on the same thread's ticker.
+     */
+    @Volatile
+    private var lastActivityMs = 0L
+
     private val handler = object : Handler(thread.looper) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
@@ -74,7 +86,9 @@ class SttService : Service() {
                     val replyTo = msg.replyTo
                     var text = ""
                     if (!cancelled.isCancelled(id)) {
-                        payloadBytes(msg.data)?.let { text = decodeBytes(id, it) }
+                        payloadBytes(msg.data)?.let {
+                            text = decodeBytes(id, it, frameRms = msg.data.getDoubleArray(SttProtocol.KEY_FRAME_RMS))
+                        }
                     } else {
                         discardPayload(msg.data)
                     }
@@ -109,6 +123,7 @@ class SttService : Service() {
                     // Building the recogniser is decode-class work:
                     // pin for it, then back to idle (round-7, see
                     // decodeBytes).
+                    lastActivityMs = System.currentTimeMillis()
                     AudioThreads.pinAudioPriority()
                     runCatching { SenseVoiceEngine.preload(applicationContext) }
                     AudioThreads.lowerToBackground()
@@ -173,11 +188,12 @@ class SttService : Service() {
          * using. [streaming] selects the recogniser's per-path
          * thread count (see SenseVoiceConfig.threadsForPath).
          */
-        private fun decodeBytes(id: Int, pcm: ByteArray, streaming: Boolean = false): String {
+        private fun decodeBytes(id: Int, pcm: ByteArray, streaming: Boolean = false, frameRms: DoubleArray? = null): String {
+            lastActivityMs = System.currentTimeMillis()
             AudioThreads.pinAudioPriority()
             try {
                 return runCatching {
-                    SenseVoiceEngine.transcribe(applicationContext, pcm, streaming) { cancelled.isCancelled(id) }
+                    SenseVoiceEngine.transcribe(applicationContext, pcm, streaming, frameRms) { cancelled.isCancelled(id) }
                 }.getOrDefault("")
             } finally {
                 AudioThreads.lowerToBackground()
@@ -208,6 +224,23 @@ class SttService : Service() {
             } ?: Long.MAX_VALUE
             SenseVoiceEngine.releaseIfIdle(System.currentTimeMillis(), avail)
             watchOwnMemory()
+            // Whole-process idle exit (round-8 lightweighting, see
+            // SttIdleExit): long after the recogniser's own idle
+            // release, with nothing resident and no stream open,
+            // the process itself goes — the client's next request
+            // rebinds (restarting it) through the existing path,
+            // exactly as after an OS reclaim. stopSelf first so
+            // the service bookkeeping unwinds the ordinary way.
+            if (SttIdleExit.shouldExit(
+                    lastActivityMs = lastActivityMs,
+                    nowMs = System.currentTimeMillis(),
+                    recognizerResident = SenseVoiceEngine.recognizerResident,
+                    streamsOpen = streams.openCount() > 0,
+                )
+            ) {
+                stopSelf()
+                Process.killProcess(Process.myPid())
+            }
             handler.postDelayed(this, IDLE_TICK_MS)
         }
     }

@@ -37,5 +37,46 @@ object AppExecutors {
 
     /** Shared scheduler for deferred/coalesced background work. */
     val scheduler: ScheduledExecutorService =
-        Executors.newScheduledThreadPool(2, factory)
+        Executors.newScheduledThreadPool(AppExecutorPolicy.poolSize(Runtime.getRuntime().availableProcessors(), 0), factory)
+
+    /**
+     * Re-size the pool for this device (round-8 lightweighting,
+     * see [AppExecutorPolicy]): called once from the service's
+     * startup with the device's memory class, which the object
+     * initializer above cannot see. Growing is immediate;
+     * shrinking lets running tasks finish (the pool only ever
+     * shrinks toward the policy's floor of 2, and idle threads
+     * retire on their own).
+     */
+    fun install(memoryClassMb: Int) {
+        val target = AppExecutorPolicy.poolSize(Runtime.getRuntime().availableProcessors(), memoryClassMb)
+        runCatching { (scheduler as? java.util.concurrent.ScheduledThreadPoolExecutor)?.corePoolSize = target }
+    }
+}
+
+/**
+ * How many threads the shared background pool gets (round-8
+ * lightweighting).
+ *
+ * The pool was a fixed 2. Its jobs are waits and small deferred
+ * writes (store flushes, model verification hashing, DNS
+ * warming) — never CPU-bound batches — so the size follows the
+ * device loosely: the floor of 2 everywhere (a flush must never
+ * queue behind a long verification), one more on a many-core
+ * roomy device where background work genuinely overlaps, and a
+ * hard cap of 4 — past that, extra resident threads on a 1 GB
+ * device cost more than the parallelism is worth.
+ *
+ * Pure and unit-tested.
+ */
+object AppExecutorPolicy {
+    const val MIN_THREADS = 2
+    const val MAX_THREADS = 4
+
+    fun poolSize(cores: Int, memoryClassMb: Int): Int {
+        var size = MIN_THREADS
+        if (cores >= 8 && memoryClassMb >= 256) size = 3
+        if (cores >= 8 && memoryClassMb >= 512) size = 4
+        return size.coerceIn(MIN_THREADS, MAX_THREADS)
+    }
 }

@@ -42,8 +42,19 @@ object WatchState {
     private val _homelab = MutableStateFlow<com.rusty.museecho.integrations.Homelab?>(null)
     val homelab: StateFlow<com.rusty.museecho.integrations.Homelab?> = _homelab.asStateFlow()
 
+    /**
+     * When the current homelab value was fetched (round-8
+     * lightweighting, see [WatcherFreshness]): the page reads the
+     * cached value instead of refetching on open while it is
+     * younger than the page's own poll cadence.
+     */
+    @Volatile
+    var homelabAtMs: Long = 0L
+        private set
+
     fun setHomelab(h: com.rusty.museecho.integrations.Homelab?) {
         _homelab.value = h
+        if (h != null) homelabAtMs = System.currentTimeMillis()
     }
 
     /** The living-room Roku is playing something (polled while it's on). */

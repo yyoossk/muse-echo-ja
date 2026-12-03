@@ -11,8 +11,11 @@ import java.security.MessageDigest
  * opened the original file every time — several megabytes of JPEG
  * off the card, parsed and sampled down, for a picture the frame
  * shows again and again. Now the first display of a photo also
- * writes a display-sized JPEG copy into the app cache; later
- * displays decode the copy (a few hundred KB) instead.
+ * writes a display-sized copy into the app cache; later
+ * displays decode the copy (a few hundred KB) instead. The copies
+ * are WebP since round 8 (see [formatFor]): at the same quality
+ * a WebP copy is meaningfully smaller than the JPEG it replaced,
+ * on disk and in the cache cap's budget.
  *
  * A copy's name carries a fingerprint of its source (path, length,
  * modification stamp), so replacing a photo under the same name
@@ -26,14 +29,27 @@ object SlideCopies {
     /** The copies' folder inside the app cache. */
     const val DIR_NAME = "slide-copies"
 
-    /** JPEG quality for the copies: they are shown at 960×480, never edited or enlarged. */
+    /** Quality for the copies: they are shown at 960×480, never edited or enlarged. */
     const val QUALITY = 82
+
+    /** The copies' file suffix (WebP since round 8; the name change also orphans old JPEG copies to the cache cap). */
+    const val SUFFIX = ".webp"
+
+    /**
+     * The compress format for a copy on [sdkInt] (round-8
+     * lightweighting): lossy WebP everywhere — the dedicated
+     * WEBP_LOSSY constant from API 30, the original WEBP (also
+     * lossy at a quality below 100) below it. Pure, so the choice
+     * is unit-tested without a device.
+     */
+    fun formatFor(sdkInt: Int): Bitmap.CompressFormat =
+        if (sdkInt >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
 
     /** The copy's file name for [source]: a hash of its path and stamp, so a changed source names a new copy. */
     fun copyName(source: File): String {
         val key = "${source.absolutePath}|${source.length()}|${source.lastModified()}"
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }.take(24) + ".jpg"
+        return digest.joinToString("") { "%02x".format(it) }.take(24) + SUFFIX
     }
 
     /** The copy file for [source] under [cacheDir] (whether or not it exists yet). */
@@ -53,7 +69,7 @@ object SlideCopies {
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, target.name + ".tmp")
         tmp.outputStream().buffered().use { out ->
-            check(bitmap.compress(Bitmap.CompressFormat.JPEG, QUALITY, out)) { "compress failed" }
+            check(bitmap.compress(formatFor(android.os.Build.VERSION.SDK_INT), QUALITY, out)) { "compress failed" }
         }
         if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)

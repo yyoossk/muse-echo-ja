@@ -2,6 +2,7 @@ package com.rusty.museecho.gadget
 
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -164,6 +165,14 @@ class GadgetService : Service() {
     @Volatile
     private var pendingPreRoll: ByteArray? = null
 
+    /**
+     * Fires when the wake-word model has finished loading
+     * (round-8 lightweighting): the SenseVoice preload waits on
+     * it, so the two models' expansions never overlap at startup
+     * (see [preloadSenseVoice]).
+     */
+    private val wakeModelReady = java.util.concurrent.CountDownLatch(1)
+
     /** The notification's current visible text; re-posts happen only on change. */
     @Volatile
     private var lastNotificationText: String? = null
@@ -227,10 +236,18 @@ class GadgetService : Service() {
         // Size the decoded-image cache for this device's memory
         // class (round-5 lightweighting, see ImageCachePolicy): the
         // Echo's small heap gets a small cap, a roomy phone a bigger
-        // one. Before the first decode of the run.
+        // one. Before the first decode of the run. The same memory
+        // class sizes the shared executor pool and the history
+        // retention (round-8 lightweighting, see AppExecutorPolicy
+        // and History.retentionFor).
+        val memoryClassMb = runCatching {
+            (getSystemService(android.app.ActivityManager::class.java) as? android.app.ActivityManager)?.memoryClass
+        }.getOrNull() ?: 0
         runCatching {
-            val am = getSystemService(android.app.ActivityManager::class.java)
-            if (am != null) ImageCache.install(am.memoryClass)
+            if (memoryClassMb > 0) {
+                ImageCache.install(memoryClassMb)
+                AppExecutors.install(memoryClassMb)
+            }
         }
         // One shared per-second tick (round-5 lightweighting, see
         // SecondTick): the UI's clocks and countdown labels collect
@@ -268,7 +285,10 @@ class GadgetService : Service() {
         importDroppedSettings()
         GadgetState.setMuseName(Prefs(this).museName)
         notes = com.rusty.museecho.integrations.Notes(java.io.File(filesDir, "notes.json"))
-        history = com.rusty.museecho.integrations.History(java.io.File(filesDir, "history.json"))
+        history = com.rusty.museecho.integrations.History(
+            java.io.File(filesDir, "history.json"),
+            com.rusty.museecho.integrations.History.retentionFor(memoryClassMb),
+        )
         glance = com.rusty.museecho.integrations.Glance(java.io.File(filesDir, "glance.json"))
         GadgetState.setMicOff(Prefs(this).micOff)
         GadgetState.setReduceAnimations(Prefs(this).reduceAnimations)
@@ -327,6 +347,7 @@ class GadgetService : Service() {
             onLevel = { rms -> GadgetState.pushMicLevel(MicWaveform.normalizeRms(rms)) },
             preferredSource = { Prefs(this@GadgetService).micSource.takeIf { it >= 0 } },
             onWorkingSource = { src -> Prefs(this@GadgetService).micSource = src },
+            onModelLoaded = { wakeModelReady.countDown() },
         )
         applyWakeWord()
         // While music or the TV plays, the wake grammar narrows to
@@ -434,6 +455,11 @@ class GadgetService : Service() {
             // (round-7 lightweighting): stage two is where store
             // reads that no first frame waits on belong.
             runCatching { errors.pruneOld(System.currentTimeMillis()) }
+            // Reclaim private model copies the shared folder has
+            // superseded (round-8, see PrivateModelReclaim): a
+            // background deletion of up to ~290 MB has no business
+            // in stage 1 either.
+            runCatching { reclaimPrivateModelCopies() }
             if (preloadPending) requestPreload()
         }
         scope.launch {
@@ -662,6 +688,7 @@ class GadgetService : Service() {
                 GadgetState.log(if (quiet) "おやすみ時間を開始しました" else "おやすみ時間を終了しました")
                 applyWakeWord()
             } else if (prefs.wakeWordEnabled && !quiet && !wakeWord.listening && micAllowed() &&
+                store.loadPairing() != null &&
                 !WakePause.isActive(prefs.wakePauseUntil, System.currentTimeMillis()) &&
                 GadgetState.talk.value != Talk.LISTENING
             ) {
@@ -766,6 +793,37 @@ class GadgetService : Service() {
         lastErrorPruneMs = now
         val dropped = runCatching { errors.pruneOld(now) }.getOrDefault(0)
         if (dropped > 0) GadgetState.log("古いエラー記録を${dropped}件整理しました")
+    }
+
+    /**
+     * Delete the private wake/SenseVoice model copies when the
+     * SHARED folder's copy is the one in use and verified
+     * (round-8 lightweighting, see [PrivateModelReclaim] for the
+     * exact checks): devices that downloaded the models before
+     * the shared folder existed carry ~290 MB of duplicates.
+     * Runs in stage 2; each model is decided independently, and
+     * nothing is deleted unless the shared copy is verified for
+     * its exact current fingerprint.
+     */
+    private fun reclaimPrivateModelCopies() {
+        var freedTotal = 0L
+        runCatching {
+            val resolved = WakeModel.dir(this)
+            val priv = WakeModel.privateDir(this)
+            if (PrivateModelReclaim.shouldReclaim(priv, resolved, WakeModel.verifiedIn(resolved), WakeModel.presentIn(priv))) {
+                freedTotal += PrivateModelReclaim.deleteRecursively(priv)
+            }
+        }
+        runCatching {
+            val resolved = SenseVoiceModel.dir(this)
+            val priv = SenseVoiceModel.privateDir(this)
+            if (PrivateModelReclaim.shouldReclaim(priv, resolved, SenseVoiceModel.verifiedIn(resolved), SenseVoiceModel.presentIn(priv))) {
+                freedTotal += PrivateModelReclaim.deleteRecursively(priv)
+            }
+        }
+        if (freedTotal > 0) {
+            GadgetState.log("共有フォルダのモデルを使うため、古いモデルコピー（約${freedTotal / (1024 * 1024)}MB）を削除しました")
+        }
     }
 
     /**
@@ -973,7 +1031,7 @@ class GadgetService : Service() {
     private fun onStopWord() {
         // Only while speaking, and not when the Echo itself is saying "stop".
         if (!GadgetState.speaking.value) return
-        if (Regex("\\bstop\\b", RegexOption.IGNORE_CASE).containsMatchIn(speaker.current) || "ストップ" in speaker.current) return
+        if (STOP_WORD.containsMatchIn(speaker.current) || "ストップ" in speaker.current) return
         GadgetState.log("「止めて」を聞き取りました")
         speaker.stop()
         GadgetState.setFollowUp(false)
@@ -1006,11 +1064,24 @@ class GadgetService : Service() {
         delay(PeriodicStagger.offsetMs("refreshWeather", 60_000L))
         while (true) {
             val prefs = Prefs(this)
-            weather.fetch(prefs.weatherLat, prefs.weatherLon)?.let {
-                GadgetState.setWeather(it)
-                storeWeather(it)
+            val fetched = weather.fetch(prefs.weatherLat, prefs.weatherLon)
+            if (fetched != null) {
+                GadgetState.setWeather(fetched)
+                storeWeather(fetched)
+                // Keep the source host warm for the next cycle
+                // (round-8 lightweighting, see HostWarmer): its
+                // DNS answer is resolved now, in the background,
+                // and the shared pool holds the connection.
+                HostWarmer.warm(FetchCadence.WEATHER_HOST)
+                // Sleep until the source's next publication cycle
+                // (round-8, see FetchCadence): Open-Meteo
+                // republishes about hourly, so the old flat
+                // 30-minute cadence fetched the same data twice.
+                // The 30 minutes remain the floor.
+                delay(FetchCadence.afterSuccessMs(fetched.atMs, System.currentTimeMillis()))
+            } else {
+                delay(if (GadgetState.weather.value == null) 2 * 60_000L else FetchCadence.WEATHER_FLOOR_MS)
             }
-            delay(if (GadgetState.weather.value == null) 2 * 60_000L else 30 * 60_000L)
         }
     }
 
@@ -1157,7 +1228,28 @@ class GadgetService : Service() {
                     speaker.speak(TimerCountdown.word(n))
                 }
             }
-            delay(1_000)
+            // The tick coarsens while the screen is off (round-8
+            // lightweighting, see TimerTickPolicy): far from any
+            // deadline the loop sleeps up to 30 s instead of
+            // waking every second all night. The sleep NEVER
+            // exceeds the time to the nearest deadline, so a
+            // timer still rings at its exact moment, and a change
+            // to the timer set wakes the loop immediately, so a
+            // newly set short timer is never late either.
+            val snapshot = timers.items.value
+            val screenOff = getSystemService(android.os.PowerManager::class.java)?.isInteractive == false
+            val sleepMs = TimerTickPolicy.delayMs(
+                screenOff = screenOff,
+                nearestDueInMs = TimerTickPolicy.nearestDueInMs(snapshot.map { it.dueAtMs }, System.currentTimeMillis()),
+                ringing = timers.ringing.value.isNotEmpty(),
+            )
+            if (sleepMs > TimerTickPolicy.FINE_MS) {
+                kotlinx.coroutines.withTimeoutOrNull(sleepMs) {
+                    timers.items.first { it != snapshot }
+                }
+            } else {
+                delay(sleepMs)
+            }
         }
     }
 
@@ -1374,6 +1466,12 @@ class GadgetService : Service() {
             GadgetState.setReply("")
             GadgetState.setReplyImages(emptyList())
             GadgetState.setTurnActive(true)
+            // Streamed caption partials are published at most once
+            // per display frame (round-8 lightweighting, see
+            // CaptionThrottle): the snapshots are cumulative, so a
+            // skipped one loses nothing — and the final reply goes
+            // through deliver(), unthrottled, as always.
+            var lastPartialMs = 0L
             try {
                 var heardText = if (label != null) label else text.orEmpty()
                 val reply = chat.turn(text, wav) { heard, partial ->
@@ -1382,7 +1480,13 @@ class GadgetService : Service() {
                         GadgetState.setHeard(heard)
                     }
                     if (partial == null || partial.text.isEmpty()) enterWaiting() else GadgetState.setTalk(Talk.REPLIED)
-                    partial?.let { GadgetState.setReply(it.text) }
+                    partial?.let {
+                        val nowMs = System.currentTimeMillis()
+                        if (CaptionThrottle.shouldPublish(lastPartialMs, nowMs)) {
+                            lastPartialMs = nowMs
+                            GadgetState.setReply(it.text)
+                        }
+                    }
                 }
                 if (reply != null) {
                     history.add(com.rusty.museecho.integrations.Exchange(System.currentTimeMillis(), heardText, reply.text, label))
@@ -1495,7 +1599,7 @@ class GadgetService : Service() {
         val isAlert = p.startsWith("URGENT server alert") || p.startsWith("Server notice")
         if (!isAlert) return "サーバーから"
         // "URGENT server alert from my homelab (Title): body" -> "Alert: Title"
-        val title = Regex("""\(([^)]*)\)""").find(p)?.groupValues?.get(1)
+        val title = ALERT_TITLE.find(p)?.groupValues?.get(1)
         return "警報" + (title?.let { ": ${it.take(80)}" } ?: "")
     }
 
@@ -1910,8 +2014,31 @@ class GadgetService : Service() {
         preloadPending = false
         scope.launch {
             if (Prefs(this@GadgetService).transcribeOnDevice) {
+                awaitWakeModelLoaded()
                 runCatching { SenseVoice.preload(this@GadgetService) }
             }
+        }
+    }
+
+    /**
+     * Serialised model loading (round-8 lightweighting): the wake
+     * model (48 MB) and the SenseVoice model (239 MB) both expand
+     * into memory at startup; on a 1 GB device their peaks must
+     * not overlap. When the wake listener is set to run and its
+     * model is present, the preload waits — bounded — for the
+     * listener's load to finish (see WakeWord's onModelLoaded).
+     * When the listener is off, or its model was already loaded,
+     * there is nothing to wait for; the bound (30 s) means a
+     * wedged wake load can delay the preload, never block it.
+     */
+    private suspend fun awaitWakeModelLoaded() {
+        if (!::wakeWord.isInitialized) return
+        val prefs = Prefs(this)
+        if (!prefs.wakeWordEnabled || prefs.micOff) return
+        if (!wakeWord.modelPresent) return
+        if (wakeModelReady.count == 0L) return
+        withContext(Dispatchers.IO) {
+            runCatching { wakeModelReady.await(30, java.util.concurrent.TimeUnit.SECONDS) }
         }
     }
 
@@ -1981,6 +2108,16 @@ class GadgetService : Service() {
         // sheds the decoded-image cache first — pure CPU to rebuild —
         // and only real pressure also hands the recogniser back.
         when (MemoryStages.stageFor(level)) {
+            MemoryStages.STAGE_DEEP -> {
+                ImageCache.clear()
+                if (Prefs(this).transcribeOnDevice) SenseVoice.releaseForTrim(level)
+                // The deepest rung (round-8 lightweighting): the
+                // retained holders that are pure rebuild cost —
+                // the blob's rendered sounds and the wake-grammar
+                // cache files — go too.
+                blobSounds.clearCache()
+                runCatching { GrammarCache.clear(java.io.File(WakeModel.dir(this).parentFile ?: WakeModel.dir(this), "wake-grammar-cache")) }
+            }
             MemoryStages.STAGE_ALL -> {
                 ImageCache.clear()
                 if (Prefs(this).transcribeOnDevice) SenseVoice.releaseForTrim(level)
@@ -2282,7 +2419,7 @@ class GadgetService : Service() {
     suspend fun sendToLaptop(text: String): Boolean {
         val ok = laptop.command("SET_CLIPBOARD", stringArg = text)
         if (ok) {
-            val preview = text.replace(Regex("\\s+"), " ").take(120)
+            val preview = text.replace(WS_RUN, " ").take(120)
             laptop.command("DISPLAY_MESSAGE", stringArg = "From ${GadgetState.museName.value} (copied to the clipboard): $preview" +
                 if (text.length > 120) "…" else "")
             GadgetState.log("ノートPCに返信を送りました")
@@ -2986,6 +3123,17 @@ class GadgetService : Service() {
             wakeWord.stop()
             return null
         }
+        // First-run setup (round-8 lightweighting): until pairing
+        // completes there is nobody to talk to, and the setup flow
+        // is already the heaviest moment of the app's life — the
+        // wake model does not load during it. Pairing's completion
+        // path calls applyWakeWord again (and the watchdog would
+        // revive the listener within a minute regardless); every
+        // start after setup passes straight through.
+        if (store.loadPairing() == null) {
+            wakeWord.stop()
+            return null
+        }
         // The grammar the listener would run under quiet hours is
         // the narrowed one (round-7, see WakeWord.setQuietHoursActive);
         // the flag is refreshed on every apply so a window that opens
@@ -3171,6 +3319,9 @@ class GadgetService : Service() {
                 scope.launch {
                     delay(2_000) // let the final status notification reach the phone
                     stopPairing(null)
+                    // Pairing exists now: the wake model may load
+                    // (it was deferred through setup, round-8).
+                    applyWakeWord()
                     runner.poke()
                 }
             },
@@ -3346,6 +3497,12 @@ class GadgetService : Service() {
         /** Housekeeping cadence: the slow half of the old watchdog (see housekeeping()). */
         const val HOUSEKEEPING_INTERVAL_MS = 3 * 60_000L
         /** Stage 2 of startup begins this long after onCreate (see onCreate). */
+        /** Whitespace runs, compiled once (round-8 lightweighting). */
+        private val WS_RUN = Regex("\\s+")
+        /** Stop-word check, compiled once (round-8 lightweighting): runs against the spoken text on every barge-in check. */
+        private val STOP_WORD = Regex("\\bstop\\b", RegexOption.IGNORE_CASE)
+        /** Alert-title extraction, compiled once (round-8 lightweighting). */
+        private val ALERT_TITLE = Regex("""\(([^)]*)\)""")
         const val STAGE_TWO_DELAY_MS = 1_500L
         /** Auto sensitivity waits this long after start for the noise floor to settle. */
         const val AUTO_SENS_WARMUP_MS = 3 * 60_000L

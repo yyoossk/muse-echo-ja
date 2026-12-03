@@ -20,6 +20,16 @@ class BlobSounds {
     private val cache = HashMap<BlobSound, ShortArray>()
     @Volatile private var playing: AudioTrack? = null
 
+    /**
+     * Drop every rendered sound (deep memory pressure, round-8
+     * lightweighting): the cache is pure rebuild cost — the next
+     * play re-renders its chirp — so it is among the first
+     * retained holders the deepest trim stage lets go.
+     */
+    fun clearCache() {
+        synchronized(cache) { cache.clear() }
+    }
+
     fun play(sound: BlobSound) {
         val pcm = synchronized(cache) { cache.getOrPut(sound) { render(sound) } }
         playing?.let { runCatching { it.stop(); it.release() } }

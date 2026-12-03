@@ -183,12 +183,29 @@ class Notes(file: File) : JsonFileState<PinnedNote>(file, PinnedNote.serializer(
 @androidx.compose.runtime.Immutable
 data class Exchange(val at: Long, val heard: String, val reply: String, val source: String? = null)
 
-class History(file: File) : JsonFileState<List<Exchange>>(file, ListSerializer(Exchange.serializer()), emptyList()) {
-    fun add(e: Exchange) = update { (it + e).takeLast(MAX) }
+class History(file: File, private val retention: Int = MAX) : JsonFileState<List<Exchange>>(file, ListSerializer(Exchange.serializer()), emptyList()) {
+    fun add(e: Exchange) = update { (it + e).takeLast(retention) }
 
     companion object {
         /** Kept exchanges, oldest dropped past this (round-2 lightweighting: was 100). */
         const val MAX = 50
+
+        /**
+         * The retention for a device with [memoryClassMb] of heap
+         * (round-8 lightweighting): the full [MAX] on roomy
+         * devices, fewer on tight ones — the history list is held
+         * whole in memory and re-serialised on every exchange, so
+         * on a 1 GB Echo the tail of the list is the cheapest
+         * memory the app owns. The stored file is only ever
+         * trimmed by [add]; an existing longer history keeps its
+         * entries until the next exchange lands.
+         */
+        fun retentionFor(memoryClassMb: Int): Int = when {
+            memoryClassMb >= 256 -> MAX
+            memoryClassMb >= 128 -> 40
+            memoryClassMb >= 64 -> 30
+            else -> 20
+        }
     }
 }
 
