@@ -495,10 +495,6 @@ class MainActivity : ComponentActivity() {
             GadgetService.instance?.setMicOff(off)
         }
 
-        override fun findPhone() {
-            GadgetService.instance?.let { s -> lifecycleScope.launch { s.findPhone() } }
-        }
-
         override fun speakTodaySchedule() {
             GadgetService.instance?.speakTodaySchedule()
         }

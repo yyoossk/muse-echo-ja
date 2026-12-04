@@ -50,7 +50,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
@@ -160,7 +159,6 @@ interface UiActions {
     fun setMicOff(off: Boolean)
     /** Read today's schedule aloud from the on-device agenda (works offline). */
     fun speakTodaySchedule()
-    fun findPhone()
     fun notes(): kotlinx.coroutines.flow.StateFlow<com.rusty.museecho.integrations.PinnedNote>
     fun removeNote(item: String)
     fun glance(): kotlinx.coroutines.flow.StateFlow<com.rusty.museecho.integrations.GlanceLine>
@@ -391,9 +389,6 @@ fun MuseEchoApp(actions: UiActions) {
                         if (guest) "ゲストモード中（タップで終了）" else "ゲストモード", tint = if (guest) Palette.coral else Palette.muted)
                 }
                 if (!guest) {
-                    IconButton(onClick = actions::findPhone) {
-                        Icon(Icons.Filled.PhoneAndroid, "スマホを探す", tint = Palette.muted)
-                    }
                     IconButton(onClick = { showHistory = true }) {
                         Icon(Icons.Filled.History, "履歴", tint = Palette.muted)
                     }

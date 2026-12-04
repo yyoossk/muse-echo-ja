@@ -1058,20 +1058,6 @@ class GadgetService : Service() {
         applyWakeWord()
     }
 
-    /** Make Rusty's phone ring (through echo-hub to the Puff app). What happened, in a few words. */
-    suspend fun findPhone(): String {
-        val listening = hub.findPhone()
-        val said = when (listening) {
-            null -> "Latitude に届かなくて、スマホを鳴らせません 😕"
-            true -> "スマホを鳴らしています！📱"
-            false -> "スマホに鳴らすよう頼みましたが、Puff アプリが最近チェックインしていません 🤔"
-        }
-        GadgetState.log("スマホを探す： ${listening ?: "ハブに届きません"}")
-        GadgetState.react(if (listening == true) Reaction.HOP else Reaction.SHAKE)
-        GadgetState.say(said, 20)
-        return said
-    }
-
     /**
      * The home-screen schedule button: read today's agenda and reminders
      * aloud from the copies held on the device (agenda.json / the
