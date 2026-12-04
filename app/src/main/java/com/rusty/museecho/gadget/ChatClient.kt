@@ -36,6 +36,13 @@ import kotlinx.serialization.json.put
 class ChatClient(
     private val nodeId: String,
 ) {
+    /**
+     * A failed turn. The message is user-visible — GadgetService shows
+     * it as the reply when a labelled ask fails — so [turn]'s messages
+     * are Japanese, like the rest of the app. (The feed loop's own
+     * "subscribe refused" only reaches the diagnostic log and stays
+     * as it was.)
+     */
     class ChatError(message: String) : Exception(message)
 
     private val _updates = MutableSharedFlow<ChatFeed.Update>(
@@ -131,8 +138,8 @@ class ChatClient(
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     suspend fun turn(text: String?, wav: ByteArray?, onUpdate: (String, ChatFeed.Reply?) -> Unit): ChatFeed.Reply? {
-        val link = chatLink?.takeIf { it.registeredAt != null } ?: throw ChatError("Not connected to Muse")
-        if (!feedOpen) throw ChatError("Muse's reply stream isn't open yet")
+        val link = chatLink?.takeIf { it.registeredAt != null } ?: throw ChatError("Muse に接続していません")
+        if (!feedOpen) throw ChatError("Muse の返信フィードがまだ開いていません")
         val body = buildJsonObject {
             put("message", text ?: "")
             put("output_modality", "text")
@@ -154,9 +161,9 @@ class ChatClient(
                 val chat = link.openRequest("POST", LinkSession.CHAT_PATH, LinkSession.jsonHeaders(APP_ID),
                     body.toString().toByteArray())
                 val (status, ackBody) = withTimeout(LinkSession.REQUEST_TIMEOUT_MS) { chat.collect() }
-                if (status !in 200..299) throw ChatError("Muse didn't take it (HTTP $status)")
+                if (status !in 200..299) throw ChatError("Muse が受け付けませんでした（HTTP $status）")
                 val noteId = ChatFeed.parseAck(ackBody.toString(Charsets.UTF_8))?.first
-                    ?: throw ChatError("Muse didn't take it")
+                    ?: throw ChatError("Muse が受け付けませんでした")
 
                 var heard = text.orEmpty()
                 val replies = LinkedHashMap<String, ChatFeed.Reply>()
@@ -167,7 +174,7 @@ class ChatClient(
                     if (replies.isNotEmpty() && replies.values.all { it.final } && now - quietSince >= SETTLE_MS) break
                     if (now >= deadline) {
                         if (replies.isNotEmpty()) break
-                        throw ChatError("Muse didn't answer")
+                        throw ChatError("Muse から返事がありませんでした")
                     }
                     val update = select<ChatFeed.Update?> {
                         inbox.onReceive { it }

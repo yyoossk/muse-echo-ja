@@ -3465,7 +3465,7 @@ class GadgetService : Service() {
             log = { GadgetState.log("セットアップ： $it") },
         )
         server.failure = { why ->
-            GadgetState.setBle(BlePairing.UNSUPPORTED, "Bluetooth: $why")
+            GadgetState.setBle(BlePairing.UNSUPPORTED, "Bluetooth：$why")
             scope.launch { stopPairing(null) }
         }
         when (val result = server.start()) {

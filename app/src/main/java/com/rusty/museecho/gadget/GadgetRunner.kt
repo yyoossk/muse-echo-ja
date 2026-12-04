@@ -83,7 +83,7 @@ class GadgetRunner(
                 sleep(TOKEN_RETRY_MS)
                 continue
             }
-            GadgetState.setLink(Link.CONNECTING, "Looking up your Muse")
+            GadgetState.setLink(Link.CONNECTING, LinkDetailText.LOOKING_UP)
             val root = MuseApi.apiRoot(pairing.api_url_v2)
             val (vms, status) = withContext(Dispatchers.IO) { api.fetchVms(pairing.access_token, root) }
             if (status == 401) {
@@ -93,7 +93,7 @@ class GadgetRunner(
             }
             val vm = vms.firstOrNull { it.isDefault } ?: vms.firstOrNull()
             if (vm == null) {
-                GadgetState.setLink(Link.RECONNECTING, if (status == null) "Can't reach Muse" else "No Muse found (HTTP $status)")
+                GadgetState.setLink(Link.RECONNECTING, LinkDetailText.unreachable(status))
                 sleep(nextDelay())
                 continue
             }
@@ -114,7 +114,7 @@ class GadgetRunner(
                 floorMs = AUTH_BACKOFF_MIN_MS
             }
             val delay = nextDelay()
-            GadgetState.setLink(Link.RECONNECTING, "Reconnecting in ${delay / 1000}s")
+            GadgetState.setLink(Link.RECONNECTING, LinkDetailText.reconnecting(delay))
             GadgetState.log("${delay / 1000} 秒後に再接続します")
             sleep(delay)
         }
@@ -154,7 +154,7 @@ class GadgetRunner(
             log = GadgetState::log,
         )
         GadgetState.log("${vm.name.ifEmpty { vm.id }} に接続中")
-        GadgetState.setLink(Link.CONNECTING, "Connecting to ${friendlyName(vm)}")
+        GadgetState.setLink(Link.CONNECTING, LinkDetailText.connectingTo(friendlyName(vm)))
         val started = now()
         current = session
         val outcome = coroutineScope {
