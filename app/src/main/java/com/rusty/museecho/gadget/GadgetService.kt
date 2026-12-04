@@ -336,7 +336,6 @@ class GadgetService : Service() {
         )
         glance = com.rusty.museecho.integrations.Glance(java.io.File(filesDir, "glance.json"))
         GadgetState.setMicOff(Prefs(this).micOff)
-        GadgetState.setReduceAnimations(Prefs(this).reduceAnimations)
         WatchState.setServerPill(Prefs(this).showServerPill)
         GadgetState.setBlobEnergy(Prefs(this).blobEnergy)
         GadgetState.setClockFace(Prefs(this).clockFace)
@@ -1796,6 +1795,11 @@ class GadgetService : Service() {
             GadgetState.setTalk(Talk.ERROR)
             return false
         }
+        // A new voice turn retires the previous turn's on-screen
+        // fallback reason (see GadgetState.audioFallback); this
+        // turn's own outcome sets a new one if it falls back to
+        // audio again.
+        GadgetState.setAudioFallback(null)
         // Talking over the previous turn's still-running transcription
         // abandons it (round-2 lightweighting): the decode's result is
         // discarded, never delivered, and this turn proceeds. The
@@ -2010,7 +2014,16 @@ class GadgetService : Service() {
             // part of the note the audio fallback sends.)
             val whole = withPreRoll(preRoll, stream?.fullPcm(pcm) ?: pcm)
             stream?.abort()
-            if (enabled && SenseVoiceModel.present(this)) SenseVoiceModel.ensureVerification(this)
+            val present = SenseVoiceModel.present(this)
+            if (enabled && present) SenseVoiceModel.ensureVerification(this)
+            // Say on screen why this note went as audio (see
+            // AudioFallback): the fallback used to be silent, so a
+            // note the server then transcribed in English looked
+            // like a mystery. The setting being off is a choice,
+            // not a fallback — no line then.
+            GadgetState.setAudioFallback(
+                if (enabled) VoiceTurnRoute.unusableReason(present).text else null,
+            )
             talk(null, VoiceRecorder.wav(whole))
             return
         }
@@ -2034,14 +2047,26 @@ class GadgetService : Service() {
                 // cancelTranscription): the transcript is discarded.
                 if (!isActive) return@launch
                 when (VoiceTurnRoute.decide(modelPresent = true, transcript = heard, enabled = enabled)) {
-                    VoiceTurnRoute.Send.TEXT -> talk(VoiceTurnRoute.textToSend(heard), null)
-                    // A streamed note's fallback audio is the
-                    // reassembled whole (segments + tail), not the
-                    // tail the recorder handed back.
-                    VoiceTurnRoute.Send.AUDIO -> talk(
-                        null,
-                        VoiceRecorder.wav(withPreRoll(preRoll, stream?.fullPcm(pcm) ?: pcm)),
-                    )
+                    VoiceTurnRoute.Send.TEXT -> {
+                        GadgetState.setAudioFallback(null)
+                        talk(VoiceTurnRoute.textToSend(heard), null)
+                    }
+                    // The attempt ran and produced nothing: show the
+                    // recorded reason on screen (the generic failure
+                    // line when none was recorded), so the audio
+                    // fallback is never silent.
+                    VoiceTurnRoute.Send.AUDIO -> {
+                        GadgetState.setAudioFallback(
+                            (SenseVoice.lastFailure ?: AudioFallback.TRANSCRIBE_FAILED).text,
+                        )
+                        // A streamed note's fallback audio is the
+                        // reassembled whole (segments + tail), not
+                        // the tail the recorder handed back.
+                        talk(
+                            null,
+                            VoiceRecorder.wav(withPreRoll(preRoll, stream?.fullPcm(pcm) ?: pcm)),
+                        )
+                    }
                 }
             } finally {
                 // Safety net: if this job was superseded before it
@@ -3966,8 +3991,14 @@ class Prefs(context: Context) {
         get() = prefs.getString("clock_face", "CLASSIC") ?: "CLASSIC"
         set(v) = prefs.edit().putString("clock_face", v).apply()
 
+    /**
+     * The blob's energy (the settings slider's five stops). The
+     * default is the calm stop （穏やか, 0.0 — the slider's first
+     * position) since the user asked for a quieter blob out of the
+     * box; a value the user picked stays as picked.
+     */
     var blobEnergy: Float
-        get() = prefs.getFloat("blob_energy", 0.5f)
+        get() = prefs.getFloat("blob_energy", 0.0f)
         set(v) = prefs.edit().putFloat("blob_energy", v).apply()
 
     var showServerPill: Boolean
@@ -4014,19 +4045,6 @@ class Prefs(context: Context) {
     var transcribeOnDevice: Boolean
         get() = prefs.getBoolean("transcribe_on_device", TRANSCRIBE_ON_DEVICE_DEFAULT)
         set(v) = prefs.edit().putBoolean("transcribe_on_device", v).apply()
-
-    /**
-     * Reduce screen-transition animations (round-3 lightweighting):
-     * on the Echo's GPU a cross-fade between screens is real work,
-     * so the user can trade it for instant cuts. Default off — the
-     * animations stay unless the device feels slow. Device-local
-     * like the transcription switch: it is about this screen, not
-     * about the account, so it stays out of the settings backup's
-     * carried set (see EchoBackup's keep-local list).
-     */
-    var reduceAnimations: Boolean
-        get() = prefs.getBoolean("reduce_animations", false)
-        set(v) = prefs.edit().putBoolean("reduce_animations", v).apply()
 
     /** Weather location; defaults to Jacksonville, FL (Sofa's setting). */
     var weatherLat: Double

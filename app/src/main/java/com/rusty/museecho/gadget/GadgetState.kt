@@ -154,6 +154,21 @@ object GadgetState {
         _speechNotice.value = text
     }
 
+    /**
+     * Why the last voice note went as audio although on-device
+     * transcription was on (an [AudioFallback] line); shown on the
+     * muse screen until the next voice turn starts. Null when the
+     * last turn was transcribed on-device, and null while the
+     * setting is off — audio is then the chosen mode, not a
+     * fallback, so there is nothing to explain.
+     */
+    private val _audioFallback = MutableStateFlow<String?>(null)
+    val audioFallback: StateFlow<String?> = _audioFallback.asStateFlow()
+
+    fun setAudioFallback(text: String?) {
+        _audioFallback.value = text
+    }
+
     /** Which sentence of the reply is being read ("3 / 8 文"), for long
      * replies; null when there is nothing to count (see [SpeechProgress]). */
     private val _speechProgress = MutableStateFlow<String?>(null)
@@ -194,18 +209,6 @@ object GadgetState {
 
     fun setMicOff(off: Boolean) {
         _micOff.value = off
-    }
-
-    /**
-     * The 「画面の切り替えアニメーションを減らす」 setting, mirrored
-     * from Prefs (round-3 lightweighting): the root screen switcher
-     * reads it to cut its transitions to instant changes.
-     */
-    private val _reduceAnimations = MutableStateFlow(false)
-    val reduceAnimations: StateFlow<Boolean> = _reduceAnimations.asStateFlow()
-
-    fun setReduceAnimations(on: Boolean) {
-        _reduceAnimations.value = on
     }
 
     /**
@@ -409,7 +412,7 @@ object GadgetState {
     }
 
     /** How lively the blob is, 0 (calm) to 1 (hyper); a setup slider. */
-    private val _blobEnergy = MutableStateFlow(0.5f)
+    private val _blobEnergy = MutableStateFlow(0.0f)
     val blobEnergy: StateFlow<Float> = _blobEnergy.asStateFlow()
 
     fun setBlobEnergy(v: Float) {

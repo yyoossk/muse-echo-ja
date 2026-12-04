@@ -23,7 +23,7 @@ object EchoBackup {
     private const val PREFS = "museecho"
     private const val MAX_FILE = 1024 * 1024
     /** Never restored: the backup key must stay this Echo's own, and the rest is runtime state. */
-    private val KEEP_LOCAL = setOf("hub_backup_key", "ui_in_front", "last_backup_ms", "last_version_seen", "transcribe_on_device", "reduce_animations")
+    private val KEEP_LOCAL = setOf("hub_backup_key", "ui_in_front", "last_backup_ms", "last_version_seen", "transcribe_on_device")
 
     /** Left out of a shareable export (the settings page's download): pairing, identity and tokens. */
     private val SECRET_FILES = setOf("identity.json", "pairing.json", "sdk_token", "errors.json")

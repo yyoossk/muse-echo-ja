@@ -64,6 +64,23 @@ class VoiceTurnRouteTest {
     }
 
     @Test
+    fun unusableReasonDistinguishesAbsentFromUnverified() {
+        assertEquals(AudioFallback.MODEL_ABSENT, VoiceTurnRoute.unusableReason(modelPresent = false))
+        assertEquals(AudioFallback.MODEL_UNVERIFIED, VoiceTurnRoute.unusableReason(modelPresent = true))
+    }
+
+    @Test
+    fun fallbackReasonTextsAreTheOnScreenLines() {
+        // These are the exact lines the muse screen (and the
+        // dashboard captions) show when a note goes as audio with
+        // on-device transcription on.
+        assertEquals("文字起こしモデルがないため、音声で送信しました", AudioFallback.MODEL_ABSENT.text)
+        assertEquals("モデルの確認が終わっていないため、音声で送信しました", AudioFallback.MODEL_UNVERIFIED.text)
+        assertEquals("端末のメモリ不足のため、音声で送信しました", AudioFallback.MEMORY_CRITICAL.text)
+        assertEquals("端末で文字起こしできなかったため、音声で送信しました", AudioFallback.TRANSCRIBE_FAILED.text)
+    }
+
+    @Test
     fun settingOffSendsAudioEvenWithTranscript() {
         // The speed-priority mode (「端末で文字起こしする」 off): the
         // note goes as audio no matter what a transcription would say.

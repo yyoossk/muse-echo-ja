@@ -8,21 +8,36 @@ import org.junit.Test
 /**
  * The SenseVoice recogniser's memory bounds: preloaded for fast
  * starts, but released under system pressure or after a long idle,
- * and never decoded with when memory is already tight (the note then
- * goes as audio).
+ * and a decode is skipped only when memory is critically low (the
+ * note then goes as audio).
  */
 class SenseVoiceMemoryTest {
 
     @Test
-    fun fallbackWhenSystemSaysLowMemory() {
-        assertTrue(SenseVoiceMemory.shouldFallback(Long.MAX_VALUE, lowMemory = true))
+    fun fallbackOnlyBelowTheCriticalBound() {
+        assertTrue(SenseVoiceMemory.shouldFallback(SenseVoiceMemory.CRITICAL_AVAILABLE_BYTES - 1, lowMemory = false))
+        assertFalse(SenseVoiceMemory.shouldFallback(SenseVoiceMemory.CRITICAL_AVAILABLE_BYTES, lowMemory = false))
+        assertFalse(SenseVoiceMemory.shouldFallback(SenseVoiceMemory.CRITICAL_AVAILABLE_BYTES * 4, lowMemory = false))
     }
 
     @Test
-    fun fallbackBelowTheAvailableBound() {
-        assertTrue(SenseVoiceMemory.shouldFallback(SenseVoiceMemory.LOW_AVAILABLE_BYTES - 1, lowMemory = false))
+    fun lowMemoryFlagAloneNoLongerSkipsADecode() {
+        // The old gate skipped on the system's low-memory flag alone,
+        // which on a 1 GB device is set almost all the time — that is
+        // what silently disabled transcription. The flag now only
+        // matters together with a critically low reading.
+        assertFalse(SenseVoiceMemory.shouldFallback(Long.MAX_VALUE, lowMemory = true))
+        assertFalse(SenseVoiceMemory.shouldFallback(SenseVoiceMemory.LOW_AVAILABLE_BYTES, lowMemory = true))
+        assertTrue(SenseVoiceMemory.shouldFallback(SenseVoiceMemory.CRITICAL_AVAILABLE_BYTES - 1, lowMemory = true))
+    }
+
+    @Test
+    fun theOldAvailableBoundNoLongerSkipsADecode() {
+        // Readings between the critical bound and the old 256 MB
+        // bound used to skip the attempt (and release the
+        // recogniser); they now decode.
+        assertFalse(SenseVoiceMemory.shouldFallback(SenseVoiceMemory.LOW_AVAILABLE_BYTES - 1, lowMemory = false))
         assertFalse(SenseVoiceMemory.shouldFallback(SenseVoiceMemory.LOW_AVAILABLE_BYTES, lowMemory = false))
-        assertFalse(SenseVoiceMemory.shouldFallback(SenseVoiceMemory.LOW_AVAILABLE_BYTES * 4, lowMemory = false))
     }
 
     @Test

@@ -315,11 +315,6 @@ fun MuseEchoApp(actions: UiActions) {
         LaunchedEffect(showSetup) { if (showSetup) GadgetState.noteAction("設定を開く") }
         var showKeyboard by remember { mutableStateOf(false) }
         var showHistory by remember { mutableStateOf(false) }
-        // The reduce-animations setting (round-3 lightweighting):
-        // read at the root because the screen switcher below is the
-        // root's own transition.
-        val reduceAnimations by GadgetState.reduceAnimations.collectAsStateWhileVisible()
-
         var showQuick by remember { mutableStateOf(false) }
         val density = androidx.compose.ui.platform.LocalDensity.current
         Box(
@@ -356,20 +351,17 @@ fun MuseEchoApp(actions: UiActions) {
             // A screen switch releases the previous screen's decoded
             // images promptly (round-6 lightweighting, see ImageCache).
             LaunchedEffect(screen) { com.rusty.museecho.gadget.ImageCache.advanceGeneration() }
-            // Pictures and cards fade and grow in; the clock eases back afterwards.
+            // Pictures and cards cut in instantly; the clock eases back afterwards.
             androidx.compose.animation.AnimatedContent(
                 targetState = screen,
                 transitionSpec = {
-                    // Reduced animations (the setting): instant cuts
-                    // instead of the fade/scale — on the Echo's GPU
-                    // the transition is real work per frame.
-                    if (reduceAnimations) {
-                        androidx.compose.animation.EnterTransition.None togetherWith
-                            androidx.compose.animation.ExitTransition.None
-                    } else {
-                        (fadeIn(tween(450)) + androidx.compose.animation.scaleIn(tween(450), initialScale = 0.96f)) togetherWith
-                            (fadeOut(tween(300)) + androidx.compose.animation.scaleOut(tween(300), targetScale = 1.02f))
-                    }
+                    // Screen switches are always instant cuts (the
+                    // former 「画面の切り替えアニメーションを減らす」
+                    // setting is now permanently on and its toggle is
+                    // gone): on the Echo's GPU the fade/scale
+                    // transition is real work per frame.
+                    androidx.compose.animation.EnterTransition.None togetherWith
+                        androidx.compose.animation.ExitTransition.None
                 },
                 label = "screen",
             ) { s ->
@@ -673,6 +665,18 @@ private fun IdleFace(actions: UiActions) {
                     else -> "マイクをタップして $name と話そう"
                 },
                 color = Palette.muted.copy(alpha = 0.8f), fontSize = 15.sp,
+            )
+            // Why the last note went as audio although on-device
+            // transcription was on (see GadgetState.audioFallback):
+            // stays up until the next voice turn, so the user can
+            // see which gate sent the audio — and why the server's
+            // transcription then came back in English — instead of
+            // the fallback staying silent.
+            val audioFallback by GadgetState.audioFallback.collectAsStateWhileVisible()
+            if (audioFallback != null) Text(
+                audioFallback!!,
+                color = Palette.amber, fontSize = 13.sp,
+                modifier = Modifier.padding(top = 6.dp),
             )
             BlobCards()
         }

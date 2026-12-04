@@ -40,9 +40,11 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * Failure shape, unchanged from the in-process days: anything that
  * goes wrong — model absent or not yet verified, a model download
- * holding [HeavyWorkGate], low memory, a dead :stt process, a
- * timeout — returns "" and the caller sends the note as audio. A
- * turn is never lost to the transcription attempt.
+ * holding [HeavyWorkGate], critically low memory, a dead :stt
+ * process, a timeout — returns "" and the caller sends the note as
+ * audio. A turn is never lost to the transcription attempt. WHY it
+ * failed is kept in [lastFailure], so the caller can show the user
+ * the reason on screen instead of letting the fallback stay silent.
  *
  * [transcribe] blocks its calling (background) thread while the
  * :stt process decodes; [cancelCurrent] unblocks it early when the
@@ -72,6 +74,18 @@ object SenseVoice {
         @Volatile
         var text: String? = null
     }
+
+    /**
+     * Why the most recent [transcribe] / [openStream] /
+     * [StreamSession.finish] attempt produced no transcription,
+     * when it didn't (see [AudioFallback]); null when the last
+     * attempt succeeded, or none has run yet. GadgetService reads
+     * this after a failed attempt to show the user why the note
+     * went as audio.
+     */
+    @Volatile
+    var lastFailure: AudioFallback? = null
+        private set
 
     @Volatile
     private var appContext: Context? = null
@@ -146,17 +160,29 @@ object SenseVoice {
         if (!SenseVoiceModel.usable(ctx)) {
             // Files on the device but not (yet) verified: kick the
             // background verification off; this note goes as audio.
-            if (SenseVoiceModel.present(ctx)) SenseVoiceModel.ensureVerification(ctx)
+            val present = SenseVoiceModel.present(ctx)
+            lastFailure = VoiceTurnRoute.unusableReason(present)
+            if (present) SenseVoiceModel.ensureVerification(ctx)
             return ""
         }
         // Heavy-work gate: a model download owns the device right
         // now; the note goes as audio rather than queueing behind it.
-        if (!HeavyWorkGate.beginTranscription()) return ""
+        if (!HeavyWorkGate.beginTranscription()) {
+            lastFailure = AudioFallback.TRANSCRIBE_FAILED
+            return ""
+        }
         try {
-            if (memoryLow(ctx)) {
-                release()
+            // Memory gate (see SenseVoiceMemory): only a critically
+            // low reading skips the attempt now, and skipping no
+            // longer releases the resident recogniser — a momentary
+            // tight reading used to cost the next note a full reload
+            // on top of the fallback. Trim and idle releases still
+            // own the recogniser's lifetime.
+            if (memoryCritical(ctx)) {
+                lastFailure = AudioFallback.MEMORY_CRITICAL
                 return ""
             }
+            lastFailure = null
             // The trim's speech floor follows the room (round-3
             // lightweighting): the caller's ambient reading — the
             // wake listener's learned floor — when it has one, else
@@ -171,12 +197,19 @@ object SenseVoice {
             val prepared = AudioPrep.prepare(pcm16le, VoiceTrim.FRAME_SAMPLES, frameRms, NoiseCalibrator.speechFloor(ambient))
             val id = nextId.incrementAndGet()
             val staged = stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, prepared.pcm, pooled = true)
-                ?: return ""
-            return try {
+                ?: run {
+                    lastFailure = AudioFallback.TRANSCRIBE_FAILED
+                    return ""
+                }
+            val text = try {
                 requestTranscript(ctx, id, staged, prepared.frameRms)
             } finally {
                 staged.close()
             }
+            // A blank result here means the decode itself produced
+            // nothing (or the :stt side failed along the way).
+            if (text.isBlank()) lastFailure = AudioFallback.TRANSCRIBE_FAILED
+            return text
         } finally {
             HeavyWorkGate.endTranscription()
         }
@@ -300,8 +333,8 @@ object SenseVoice {
     /**
      * Open a streamed transcription for the note that is about to be
      * recorded, or null when transcription can't run (model not
-     * usable, a download holding the gate, low memory, no :stt
-     * process) — the caller then records as usual and the note takes
+     * usable, a download holding the gate, critically low memory,
+     * no :stt process) — the caller then records as usual and the note takes
      * the one-shot path (or audio) at stop time, unchanged.
      *
      * The stream holds the heavy-work gate's transcription claim
@@ -313,22 +346,32 @@ object SenseVoice {
     fun openStream(context: Context): StreamSession? {
         val ctx = context.applicationContext
         if (!SenseVoiceModel.usable(ctx)) {
-            if (SenseVoiceModel.present(ctx)) SenseVoiceModel.ensureVerification(ctx)
+            val present = SenseVoiceModel.present(ctx)
+            lastFailure = VoiceTurnRoute.unusableReason(present)
+            if (present) SenseVoiceModel.ensureVerification(ctx)
             return null
         }
-        if (!HeavyWorkGate.beginTranscription()) return null
+        if (!HeavyWorkGate.beginTranscription()) {
+            lastFailure = AudioFallback.TRANSCRIBE_FAILED
+            return null
+        }
         try {
-            if (memoryLow(ctx)) {
-                release()
+            // Same memory gate as [transcribe]: critically low
+            // only, and no release of the resident recogniser.
+            if (memoryCritical(ctx)) {
+                lastFailure = AudioFallback.MEMORY_CRITICAL
                 HeavyWorkGate.endTranscription()
                 return null
             }
             if (!ensureBound(ctx)) {
+                lastFailure = AudioFallback.TRANSCRIBE_FAILED
                 HeavyWorkGate.endTranscription()
                 return null
             }
+            lastFailure = null
             return StreamSession(ctx, nextId.incrementAndGet())
         } catch (e: Exception) {
+            lastFailure = AudioFallback.TRANSCRIBE_FAILED
             HeavyWorkGate.endTranscription()
             return null
         }
@@ -397,7 +440,18 @@ object SenseVoice {
         val done = p.latch.await(TRANSCRIBE_WAIT_MS, TimeUnit.MILLISECONDS)
         pending.remove(id)
         staged?.close()
-        return if (done) p.text.orEmpty() else ""
+        val text = if (done) p.text.orEmpty() else ""
+        // Record why a finished stream came back empty, for the
+        // caller's on-screen fallback reason (see [lastFailure]).
+        if (text.isBlank()) {
+            if (lastFailure == null) lastFailure = AudioFallback.TRANSCRIBE_FAILED
+        } else lastFailure = null
+        return text
+    }
+
+    /** A streamed session failed before its finish could run (a part never reached :stt): record the generic failure reason. */
+    internal fun noteStreamFailure() {
+        if (lastFailure == null) lastFailure = AudioFallback.TRANSCRIBE_FAILED
     }
 
     /** Abandon stream [id] without a finish: the :stt side drops it whole. */
@@ -541,7 +595,8 @@ object SenseVoice {
         all.forEach { it.latch.countDown() }
     }
 
-    private fun memoryLow(context: Context): Boolean {
+    /** True only when available memory is critically low (see [SenseVoiceMemory.CRITICAL_AVAILABLE_BYTES]). */
+    private fun memoryCritical(context: Context): Boolean {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
@@ -629,7 +684,10 @@ class StreamSession internal constructor(
         if (closed) return ""
         closed = true
         try {
-            if (broken) return ""
+            if (broken) {
+                SenseVoice.noteStreamFailure()
+                return ""
+            }
             return SenseVoice.streamFinish(ctx, id, tail)
         } finally {
             HeavyWorkGate.endTranscription()

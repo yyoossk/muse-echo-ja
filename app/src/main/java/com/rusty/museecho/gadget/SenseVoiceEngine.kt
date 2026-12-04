@@ -173,13 +173,15 @@ object SenseVoiceEngine {
      */
     fun transcribe(context: Context, pcm16le: ByteArray, streaming: Boolean, frameRms: DoubleArray?, cancelled: () -> Boolean = { false }): String {
         if (!SenseVoiceModel.present(context)) return ""
-        // Memory gate: with little memory free, holding or loading the
-        // model risks the whole process; free it and let the note go
-        // as audio instead.
-        if (memoryLow(context)) {
-            release()
-            return ""
-        }
+        // Memory gate (see SenseVoiceMemory): only a critically low
+        // reading skips the decode now — the old gate (system
+        // low-memory flag, or under 256 MB free) fired almost always
+        // on a 1 GB device and silently disabled transcription. The
+        // recogniser is NOT released here either: this process is
+        // sacrificial, and if the system kills it under pressure the
+        // note falls back to audio anyway; the trim/idle paths still
+        // own the recogniser's release.
+        if (memoryCritical(context)) return ""
         useLock.readLock().lock()
         try {
             return transcribeLocked(context, pcm16le, streaming, frameRms, cancelled)
@@ -263,7 +265,7 @@ object SenseVoiceEngine {
      */
     fun preload(context: Context) {
         if (!SenseVoiceModel.present(context)) return
-        if (memoryLow(context)) return
+        if (memoryCritical(context)) return
         val threads = SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), SenseVoiceConfig.LONG_NOTE_SECONDS)
         useLock.readLock().lock()
         try {
@@ -345,7 +347,8 @@ object SenseVoiceEngine {
         return true
     }
 
-    private fun memoryLow(context: Context): Boolean {
+    /** True only when available memory is critically low (see [SenseVoiceMemory.CRITICAL_AVAILABLE_BYTES]). */
+    private fun memoryCritical(context: Context): Boolean {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)

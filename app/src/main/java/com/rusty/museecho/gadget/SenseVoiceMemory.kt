@@ -3,20 +3,35 @@ package com.rusty.museecho.gadget
 /**
  * Memory decisions for the on-device SenseVoice recogniser (keep it
  * resident for fast starts, but bounded — released under system
- * memory pressure or after an idle, and never loaded when memory is
- * already tight). Pure and unit-tested; the Android side
- * (SenseVoiceEngine / SttService) only supplies the readings.
+ * memory pressure or after an idle, and a decode is skipped only
+ * when memory is critically low). Pure and unit-tested; the Android
+ * side (SenseVoiceEngine / SttService) only supplies the readings.
  */
 object SenseVoiceMemory {
     /**
-     * Below this much available memory, a transcription attempt is
-     * skipped (and the recogniser released): the model alone is
-     * 239 MB on disk and needs several hundred MB resident, so
-     * starting a decode here risks the process on a 1–1.5 GB device.
-     * The note then goes as audio, exactly as before transcription
-     * existed.
+     * The "memory is tight" line for the IDLE bound only (see
+     * [idleBoundMs]): below this much available memory a resident
+     * recogniser is handed back sooner. It no longer gates decodes
+     * (see [CRITICAL_AVAILABLE_BYTES]).
      */
     const val LOW_AVAILABLE_BYTES = 256L * 1024 * 1024
+
+    /**
+     * Below this much available memory, a transcription attempt is
+     * skipped and the note goes as audio. This is the ONLY memory
+     * gate on a decode now. The previous gate skipped the attempt
+     * whenever the system's low-memory flag was set OR availability
+     * fell under 256 MB — on a 1 GB device with the dashboard
+     * resident (the Echo Show 5) one of those was true almost all
+     * the time, so on-device transcription silently never ran even
+     * with the model installed and verified, and every note went to
+     * the server's transcription (which hears Japanese as English).
+     * Attempting is strictly better than never attempting: the
+     * decode runs in the sacrificial :stt process, and if the
+     * system kills it under pressure the note still falls back to
+     * audio, exactly as a skip would have sent it.
+     */
+    const val CRITICAL_AVAILABLE_BYTES = 128L * 1024 * 1024
 
     /**
      * A resident recogniser unused for this long is released
@@ -39,9 +54,17 @@ object SenseVoiceMemory {
     const val TRIM_RUNNING_CRITICAL = 15
     const val TRIM_MODERATE = 60
 
-    /** True when a decode should not start (or continue to be held) for memory reasons. */
+    /**
+     * True when a decode should not start for memory reasons: only
+     * when available memory is critically low (see
+     * [CRITICAL_AVAILABLE_BYTES]). [lowMemory] is kept for signature
+     * compatibility with the old gate; the system's low-memory flag
+     * by itself no longer skips a decode — on a small device it is
+     * set most of the time, which is exactly what silently disabled
+     * transcription (see the constant's doc).
+     */
     fun shouldFallback(availableBytes: Long, lowMemory: Boolean): Boolean =
-        lowMemory || availableBytes < LOW_AVAILABLE_BYTES
+        availableBytes < CRITICAL_AVAILABLE_BYTES
 
     /** True when a system trim-memory signal should release the resident recogniser. */
     fun shouldReleaseForTrim(level: Int): Boolean =
