@@ -506,15 +506,23 @@ class GadgetService : Service() {
             runCatching { reclaimPrivateModelCopies() }
             if (preloadPending) requestPreload()
         }
-        scope.launch {
-            // The first check waits a few seconds (round-2
-            // lightweighting): launch and the SenseVoice preload get
-            // the device to themselves first. The cadence after that
-            // is the update mechanism's own, unchanged.
-            delay(STARTUP_UPDATE_DELAY_MS)
-            while (true) {
-                checkForUpdate()
-                delay(6 * 3600_000L)
+        // On the Amazon Echo the auto-update feature is removed
+        // (user's instruction, 2026-12-06): this periodic hub update
+        // check never runs there, so GadgetState.update is never set
+        // automatically and no update chip can appear. The manual
+        // check in Setup goes through actions.checkForUpdate() and
+        // is unaffected, on every device.
+        if (!DeviceKind.isEchoDevice()) {
+            scope.launch {
+                // The first check waits a few seconds (round-2
+                // lightweighting): launch and the SenseVoice preload get
+                // the device to themselves first. The cadence after that
+                // is the update mechanism's own, unchanged.
+                delay(STARTUP_UPDATE_DELAY_MS)
+                while (true) {
+                    checkForUpdate()
+                    delay(6 * 3600_000L)
+                }
             }
         }
         com.rusty.museecho.BootReceiver.scheduleKeepAlive(this)
