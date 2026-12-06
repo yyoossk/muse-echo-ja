@@ -127,6 +127,18 @@ object SenseVoiceEngine {
     /** Whether a recogniser is currently resident (the :stt idle exit asks, see [SttIdleExit]). */
     val recognizerResident: Boolean get() = recognizer != null
 
+    /**
+     * Why the most recent [transcribe] produced no text, as a
+     * [SttFailure] code — read by [SttService] right after the
+     * decode on the same thread, so the client can show the stage
+     * that failed instead of the old generic line. Reset at the
+     * start of every [transcribe]; only the known stages set it
+     * (a decode that threw is reported by the service itself).
+     */
+    @Volatile
+    var lastDecodeFailure: Int = SttFailure.NONE
+        internal set
+
     /** When the recogniser last finished (or started) real work; 0 = not resident / never used. */
     @Volatile
     private var lastUsedMs = 0L
@@ -172,7 +184,11 @@ object SenseVoiceEngine {
      * — anything else is recomputed here, exactly as before.
      */
     fun transcribe(context: Context, pcm16le: ByteArray, streaming: Boolean, frameRms: DoubleArray?, cancelled: () -> Boolean = { false }): String {
-        if (!SenseVoiceModel.present(context)) return ""
+        lastDecodeFailure = SttFailure.NONE
+        if (!SenseVoiceModel.present(context)) {
+            lastDecodeFailure = SttFailure.MODEL_LOAD_FAILED
+            return ""
+        }
         // Memory gate (see SenseVoiceMemory): only a critically low
         // reading skips the decode now — the old gate (system
         // low-memory flag, or under 256 MB free) fired almost always
@@ -181,7 +197,10 @@ object SenseVoiceEngine {
         // sacrificial, and if the system kills it under pressure the
         // note falls back to audio anyway; the trim/idle paths still
         // own the recogniser's release.
-        if (memoryCritical(context)) return ""
+        if (memoryCritical(context)) {
+            lastDecodeFailure = SttFailure.MEMORY_CRITICAL
+            return ""
+        }
         useLock.readLock().lock()
         try {
             return transcribeLocked(context, pcm16le, streaming, frameRms, cancelled)
@@ -205,7 +224,12 @@ object SenseVoiceEngine {
         } else {
             SenseVoiceConfig.threadsFor(Runtime.getRuntime().availableProcessors(), seconds)
         }
-        val rec = recognizer(context, threads) ?: return ""
+        val rec = recognizer(context, threads) ?: run {
+            // The recogniser could not be built: the client shows
+            // the model-load stage instead of the generic line.
+            lastDecodeFailure = SttFailure.MODEL_LOAD_FAILED
+            return ""
+        }
         lastUsedMs = System.currentTimeMillis()
         val totalSamples = pcm16le.size / 2
         // The caller's energy map when it describes this audio

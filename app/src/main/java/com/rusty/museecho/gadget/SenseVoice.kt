@@ -73,6 +73,14 @@ object SenseVoice {
 
         @Volatile
         var text: String? = null
+
+        /** The :stt side's failure stage for this reply (see [SttFailure]); NONE when the reply carries text. */
+        @Volatile
+        var failure: Int = SttFailure.NONE
+
+        /** The reply arrived after the user talked over this request, so its text was discarded. */
+        @Volatile
+        var cancelled: Boolean = false
     }
 
     /**
@@ -104,7 +112,12 @@ object SenseVoice {
             if (p != null) {
                 // A request the user talked over: its text is dropped,
                 // exactly once (see CancelTracker).
-                if (cancelled.consume(id)) p.text = msg.data.getString(SttProtocol.KEY_TEXT)
+                if (cancelled.consume(id)) {
+                    p.text = msg.data.getString(SttProtocol.KEY_TEXT)
+                    p.failure = msg.data.getInt(SttProtocol.KEY_FAILURE, SttFailure.NONE)
+                } else {
+                    p.cancelled = true
+                }
                 p.latch.countDown()
             }
         }
@@ -168,7 +181,7 @@ object SenseVoice {
         // Heavy-work gate: a model download owns the device right
         // now; the note goes as audio rather than queueing behind it.
         if (!HeavyWorkGate.beginTranscription()) {
-            lastFailure = AudioFallback.TRANSCRIBE_FAILED
+            lastFailure = AudioFallback.DOWNLOAD_ACTIVE
             return ""
         }
         try {
@@ -198,18 +211,29 @@ object SenseVoice {
             val id = nextId.incrementAndGet()
             val staged = stageAudio(ctx, SttProtocol.FILE_PREFIX + id + SttProtocol.FILE_SUFFIX, prepared.pcm, pooled = true)
                 ?: run {
-                    lastFailure = AudioFallback.TRANSCRIBE_FAILED
+                    lastFailure = AudioFallback.STT_DECODE_ABORTED
                     return ""
                 }
-            val text = try {
-                requestTranscript(ctx, id, staged, prepared.frameRms)
+            return try {
+                // One rebind-and-retry on a process/connection
+                // failure: the :stt process may have been reclaimed
+                // or shut down since the last note, and a fresh
+                // process serves the same note. Only process
+                // failures retry — a reply that arrived (even an
+                // empty one) is the decode's answer and is not
+                // re-run. The reason recorded is the SECOND
+                // attempt's stage when the first was retried (see
+                // VoiceTurnRoute.reasonFor).
+                var outcome = requestTranscript(ctx, id, staged, prepared.frameRms)
+                if (VoiceTurnRoute.shouldRetry(outcome)) {
+                    dropBinding()
+                    outcome = requestTranscript(ctx, id, staged, prepared.frameRms)
+                }
+                lastFailure = VoiceTurnRoute.reasonFor(outcome)
+                (outcome as? TranscriptOutcome.Replied)?.text.orEmpty()
             } finally {
                 staged.close()
             }
-            // A blank result here means the decode itself produced
-            // nothing (or the :stt side failed along the way).
-            if (text.isBlank()) lastFailure = AudioFallback.TRANSCRIBE_FAILED
-            return text
         } finally {
             HeavyWorkGate.endTranscription()
         }
@@ -352,7 +376,7 @@ object SenseVoice {
             return null
         }
         if (!HeavyWorkGate.beginTranscription()) {
-            lastFailure = AudioFallback.TRANSCRIBE_FAILED
+            lastFailure = AudioFallback.DOWNLOAD_ACTIVE
             return null
         }
         try {
@@ -364,14 +388,14 @@ object SenseVoice {
                 return null
             }
             if (!ensureBound(ctx)) {
-                lastFailure = AudioFallback.TRANSCRIBE_FAILED
+                lastFailure = AudioFallback.STT_BIND_FAILED
                 HeavyWorkGate.endTranscription()
                 return null
             }
             lastFailure = null
             return StreamSession(ctx, nextId.incrementAndGet())
         } catch (e: Exception) {
-            lastFailure = AudioFallback.TRANSCRIBE_FAILED
+            lastFailure = AudioFallback.STT_DECODE_ABORTED
             HeavyWorkGate.endTranscription()
             return null
         }
@@ -417,12 +441,18 @@ object SenseVoice {
                 // transcription so the caller sends the full note
                 // as audio rather than a partial transcript.
                 pending.remove(id)
+                lastFailure = AudioFallback.STT_DECODE_ABORTED
                 return ""
             }
         } else null
         // One rebind retry, like the one-shot path (round-8): the
         // finish is the one message a stream cannot afford to lose
         // to a :stt shutdown window — its parts are already there.
+        // No second, finish-level retry: if the process itself died
+        // the parts died with it, so a re-sent finish to a fresh
+        // process would answer "" for a stream that never opened;
+        // the one-shot path (with its own retry) is the recovery
+        // for a dead stream, not a finish re-send.
         val sent = sendOrRebind(ctx) {
             Message.obtain(null, SttProtocol.MSG_STREAM_FINISH).also { msg ->
                 msg.data = Bundle().apply {
@@ -435,23 +465,31 @@ object SenseVoice {
         if (!sent) {
             pending.remove(id)
             staged?.close()
+            lastFailure = AudioFallback.STT_DECODE_ABORTED
             return ""
         }
         val done = p.latch.await(TRANSCRIBE_WAIT_MS, TimeUnit.MILLISECONDS)
         pending.remove(id)
         staged?.close()
-        val text = if (done) p.text.orEmpty() else ""
+        // The user talked over this decode: its result is
+        // discarded, and no reason is recorded for it.
+        if (p.cancelled || !cancelled.consume(id)) return ""
+        if (!done || p.text == null) {
+            lastFailure = AudioFallback.STT_DECODE_ABORTED
+            return ""
+        }
+        val text = p.text.orEmpty()
         // Record why a finished stream came back empty, for the
-        // caller's on-screen fallback reason (see [lastFailure]).
-        if (text.isBlank()) {
-            if (lastFailure == null) lastFailure = AudioFallback.TRANSCRIBE_FAILED
-        } else lastFailure = null
+        // caller's on-screen fallback reason (see [lastFailure]):
+        // the :stt side's stage when it reported one, else the
+        // genuine-empty stage.
+        lastFailure = VoiceTurnRoute.reasonForReply(text, p.failure)
         return text
     }
 
-    /** A streamed session failed before its finish could run (a part never reached :stt): record the generic failure reason. */
+    /** A streamed session failed before its finish could run (a part never reached :stt): the process was unreachable mid-stream, so the attempt stopped abnormally. */
     internal fun noteStreamFailure() {
-        if (lastFailure == null) lastFailure = AudioFallback.TRANSCRIBE_FAILED
+        if (lastFailure == null) lastFailure = AudioFallback.STT_DECODE_ABORTED
     }
 
     /** Abandon stream [id] without a finish: the :stt side drops it whole. */
@@ -512,8 +550,15 @@ object SenseVoice {
         send(msg)
     }
 
-    private fun requestTranscript(ctx: Context, id: Int, staged: Staged, frameRms: DoubleArray): String {
-        if (!ensureBound(ctx)) return ""
+    /**
+     * One transcription request to the :stt process, as a
+     * [TranscriptOutcome] — not a bare string — so the caller can
+     * tell a process failure (worth one rebind-and-retry) from a
+     * reply that arrived (the decode's answer, even when blank)
+     * and from a turn the user talked over (discarded).
+     */
+    private fun requestTranscript(ctx: Context, id: Int, staged: Staged, frameRms: DoubleArray): TranscriptOutcome {
+        if (!ensureBound(ctx)) return TranscriptOutcome.BindFailed
         val p = Pending()
         pending[id] = p
         val sent = sendOrRebind(ctx) {
@@ -528,11 +573,17 @@ object SenseVoice {
         }
         if (!sent) {
             pending.remove(id)
-            return ""
+            return TranscriptOutcome.SendFailed
         }
         val done = p.latch.await(TRANSCRIBE_WAIT_MS, TimeUnit.MILLISECONDS)
         pending.remove(id)
-        return if (done) p.text.orEmpty() else ""
+        // The user talked over this decode: its result is
+        // discarded, whatever the reply said (or would have said).
+        if (p.cancelled || !cancelled.consume(id)) return TranscriptOutcome.Cancelled
+        // No reply: the wait timed out, or the process died
+        // mid-request and the disconnect failed the pending.
+        if (!done || p.text == null) return TranscriptOutcome.NoReply
+        return TranscriptOutcome.Replied(p.text.orEmpty(), p.failure)
     }
 
     /**

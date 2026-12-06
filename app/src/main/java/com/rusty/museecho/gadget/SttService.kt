@@ -104,20 +104,29 @@ class SttService : Service() {
                     val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
                     val replyTo = msg.replyTo
                     var text = ""
+                    var failure = SttFailure.NONE
                     if (!cancelled.isCancelled(id)) {
-                        payloadBytes(msg.data)?.let {
-                            text = decodeBytes(id, it, frameRms = msg.data.getDoubleArray(SttProtocol.KEY_FRAME_RMS))
+                        val outcome = payloadBytes(msg.data)?.let {
+                            decodeBytes(id, it, frameRms = msg.data.getDoubleArray(SttProtocol.KEY_FRAME_RMS))
+                        }
+                        if (outcome != null) {
+                            text = outcome.text
+                            failure = outcome.failure
+                        } else {
+                            // The audio never reached the service:
+                            // the attempt died before it could decode.
+                            failure = SttFailure.DECODE_FAILED
                         }
                     } else {
                         discardPayload(msg.data)
                     }
-                    replyResult(replyTo, id, text)
+                    replyResult(replyTo, id, text, failure)
                 }
                 SttProtocol.MSG_STREAM_PART -> {
                     val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
                     if (id >= 0) {
                         if (streams.isOpen(id) || (!cancelled.isCancelled(id) && streams.begin(id))) {
-                            payloadBytes(msg.data)?.let { streams.addPart(id, decodeBytes(id, it, streaming = true)) }
+                            payloadBytes(msg.data)?.let { streams.addPart(id, decodeBytes(id, it, streaming = true).text) }
                         } else {
                             discardPayload(msg.data)
                         }
@@ -127,8 +136,17 @@ class SttService : Service() {
                     val id = msg.data.getInt(SttProtocol.KEY_ID, -1)
                     val replyTo = msg.replyTo
                     var text: String? = null
+                    var failure = SttFailure.NONE
                     if (id >= 0 && !cancelled.isCancelled(id)) {
-                        val tail = payloadBytes(msg.data)?.let { decodeBytes(id, it, streaming = true) } ?: ""
+                        // An empty tail carries no payload at all
+                        // (the client stages nothing for it), so a
+                        // missing payload here is normal — only a
+                        // decode that actually ran reports a stage.
+                        val tail = payloadBytes(msg.data)?.let {
+                            val outcome = decodeBytes(id, it, streaming = true)
+                            failure = outcome.failure
+                            outcome.text
+                        } ?: ""
                         text = streams.finish(id, tail)
                     } else {
                         discardPayload(msg.data)
@@ -136,7 +154,7 @@ class SttService : Service() {
                     // A stream that never opened (or was cancelled)
                     // finishes as a failed transcription: "" — the
                     // client sends the note as audio, as always.
-                    replyResult(replyTo, id, text ?: "")
+                    replyResult(replyTo, id, text ?: "", failure)
                 }
                 SttProtocol.MSG_PRELOAD -> {
                     // Building the recogniser is decode-class work:
@@ -212,31 +230,48 @@ class SttService : Service() {
          * an idle :stt process never holds a priority it isn't
          * using. [streaming] selects the recogniser's per-path
          * thread count (see SenseVoiceConfig.threadsForPath).
+         *
+         * The outcome carries why a blank result is blank: a
+         * decode that threw is an abnormal termination, a known
+         * stage (model load / memory gate) rides the engine's own
+         * record, and anything else is a genuine empty result.
          */
-        private fun decodeBytes(id: Int, pcm: ByteArray, streaming: Boolean = false, frameRms: DoubleArray? = null): String {
+        private fun decodeBytes(id: Int, pcm: ByteArray, streaming: Boolean = false, frameRms: DoubleArray? = null): DecodeOutcome {
             recordActivity(System.currentTimeMillis())
             AudioThreads.pinAudioPriority()
+            SenseVoiceEngine.lastDecodeFailure = SttFailure.NONE
             try {
-                return runCatching {
+                val result = runCatching {
                     SenseVoiceEngine.transcribe(applicationContext, pcm, streaming, frameRms) { cancelled.isCancelled(id) }
-                }.getOrDefault("")
+                }
+                val text = result.getOrDefault("")
+                val failure = when {
+                    text.isNotEmpty() -> SttFailure.NONE
+                    result.isFailure -> SttFailure.DECODE_FAILED
+                    else -> SenseVoiceEngine.lastDecodeFailure
+                }
+                return DecodeOutcome(text, failure)
             } finally {
                 AudioThreads.lowerToBackground()
             }
         }
 
-        private fun replyResult(replyTo: Messenger?, id: Int, text: String) {
+        private fun replyResult(replyTo: Messenger?, id: Int, text: String, failure: Int = SttFailure.NONE) {
             if (replyTo == null || id < 0) return
             val reply = Message.obtain(null, SttProtocol.MSG_RESULT)
             reply.data = Bundle().apply {
                 putInt(SttProtocol.KEY_ID, id)
                 putString(SttProtocol.KEY_TEXT, text)
+                putInt(SttProtocol.KEY_FAILURE, failure)
             }
             runCatching { replyTo.send(reply) }
         }
     }
 
     private val messenger = Messenger(handler)
+
+    /** A decode's text plus why it produced none (see [SttFailure]). */
+    private data class DecodeOutcome(val text: String, val failure: Int)
 
     /** Per-minute: idle release + the memory self-watch (see the class doc). */
     private val idleTicker = object : Runnable {

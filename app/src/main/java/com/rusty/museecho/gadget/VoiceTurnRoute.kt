@@ -36,6 +36,76 @@ object VoiceTurnRoute {
      */
     fun unusableReason(modelPresent: Boolean): AudioFallback =
         if (modelPresent) AudioFallback.MODEL_UNVERIFIED else AudioFallback.MODEL_ABSENT
+
+    /**
+     * The [AudioFallback] to show for a finished transcription
+     * attempt, or null when the attempt produced text (the note
+     * goes as text) or was superseded by a newer turn (nothing is
+     * shown at all). When the first attempt was retried, [SenseVoice]
+     * resolves the retry before calling this, so the reason is the
+     * SECOND attempt's stage.
+     */
+    fun reasonFor(outcome: TranscriptOutcome): AudioFallback? = when (outcome) {
+        is TranscriptOutcome.Replied -> reasonForReply(outcome.text, outcome.failure)
+        TranscriptOutcome.BindFailed -> AudioFallback.STT_BIND_FAILED
+        TranscriptOutcome.SendFailed -> AudioFallback.STT_DECODE_ABORTED
+        TranscriptOutcome.NoReply -> AudioFallback.STT_DECODE_ABORTED
+        TranscriptOutcome.Cancelled -> null
+    }
+
+    /**
+     * Whether a failed attempt is worth one rebind-and-retry (see
+     * [SenseVoice]): only failures where the :stt process never
+     * answered — a failed bind, a failed send, no reply at all. A
+     * reply that arrived (even an empty one) is the decode's answer
+     * and is not re-run, and a superseded turn is not retried.
+     */
+    fun shouldRetry(outcome: TranscriptOutcome): Boolean = when (outcome) {
+        TranscriptOutcome.BindFailed,
+        TranscriptOutcome.SendFailed,
+        TranscriptOutcome.NoReply -> true
+        is TranscriptOutcome.Replied,
+        TranscriptOutcome.Cancelled -> false
+    }
+
+    /**
+     * The reason for a reply that arrived: null when it carried
+     * text. A blank reply is a genuine empty result only when the
+     * :stt side reported no failure stage of its own.
+     */
+    fun reasonForReply(text: String, failure: Int): AudioFallback? {
+        if (text.isNotBlank()) return null
+        return when (failure) {
+            SttFailure.MODEL_LOAD_FAILED -> AudioFallback.STT_MODEL_LOAD_FAILED
+            SttFailure.MEMORY_CRITICAL -> AudioFallback.MEMORY_CRITICAL
+            SttFailure.DECODE_FAILED -> AudioFallback.STT_DECODE_ABORTED
+            else -> AudioFallback.STT_EMPTY_RESULT
+        }
+    }
+}
+
+/**
+ * What one transcription attempt in the :stt process produced
+ * (see [SenseVoice]): a reply carries the text — blank when the
+ * decode genuinely produced nothing — and the :stt side's failure
+ * stage when it has one; the other cases never produce a reply at
+ * all, so the client records them directly.
+ */
+sealed class TranscriptOutcome {
+    /** A reply arrived: [text], and [failure], a [SttFailure] code. */
+    data class Replied(val text: String, val failure: Int = SttFailure.NONE) : TranscriptOutcome()
+
+    /** The bind to the :stt process failed. */
+    object BindFailed : TranscriptOutcome()
+
+    /** The request could not be sent, even after the send-level rebind retry. */
+    object SendFailed : TranscriptOutcome()
+
+    /** The reply never came: the wait timed out, or the process died mid-request. */
+    object NoReply : TranscriptOutcome()
+
+    /** The user started a newer turn over this decode; its result is discarded. */
+    object Cancelled : TranscriptOutcome()
 }
 
 /**
@@ -58,6 +128,18 @@ enum class AudioFallback(val text: String) {
     /** Available memory under [SenseVoiceMemory.CRITICAL_AVAILABLE_BYTES] when the attempt was due. */
     MEMORY_CRITICAL("端末のメモリ不足のため、音声で送信しました"),
 
-    /** The attempt ran (or was blocked another way) and produced nothing. */
-    TRANSCRIBE_FAILED("端末で文字起こしできなかったため、音声で送信しました"),
+    /** A model download owns the device right now, so the attempt never started. */
+    DOWNLOAD_ACTIVE("モデルをダウンロード中のため、音声で送信しました"),
+
+    /** The bind to the :stt process failed (both attempts, when the first was retried). */
+    STT_BIND_FAILED("文字起こしプロセスにつながらなかったため、音声で送信しました"),
+
+    /** The recogniser could not be built inside :stt (the model files or the native load failed). */
+    STT_MODEL_LOAD_FAILED("文字起こしモデルを読み込めなかったため、音声で送信しました"),
+
+    /** The request was sent but no usable reply came back: the process died mid-request, the send failed, or the reply timed out. */
+    STT_DECODE_ABORTED("文字起こしが途中で止まったため、音声で送信しました"),
+
+    /** The decode ran to the end and genuinely produced nothing. */
+    STT_EMPTY_RESULT("文字起こし結果が空だったため、音声で送信しました"),
 }

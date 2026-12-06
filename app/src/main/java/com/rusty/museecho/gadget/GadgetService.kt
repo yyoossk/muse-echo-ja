@@ -2046,12 +2046,13 @@ class GadgetService : Service() {
                         talk(VoiceTurnRoute.textToSend(heard), null)
                     }
                     // The attempt ran and produced nothing: show the
-                    // recorded reason on screen (the generic failure
-                    // line when none was recorded), so the audio
-                    // fallback is never silent.
+                    // recorded reason on screen (the abnormal-
+                    // termination line when none was recorded, e.g.
+                    // the decode job itself was interrupted), so the
+                    // audio fallback is never silent.
                     VoiceTurnRoute.Send.AUDIO -> {
                         GadgetState.setAudioFallback(
-                            (SenseVoice.lastFailure ?: AudioFallback.TRANSCRIBE_FAILED).text,
+                            (SenseVoice.lastFailure ?: AudioFallback.STT_DECODE_ABORTED).text,
                         )
                         // A streamed note's fallback audio is the
                         // reassembled whole (segments + tail), not

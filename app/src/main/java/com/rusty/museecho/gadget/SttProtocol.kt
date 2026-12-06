@@ -77,9 +77,42 @@ object SttProtocol {
      */
     const val KEY_FRAME_RMS = "frame_rms"
 
+    /**
+     * Why a reply carried no text (see [SttService.replyResult]):
+     * the client maps these codes to [AudioFallback] reasons, so
+     * the on-screen line names the stage that failed instead of
+     * the old single generic line. Only the stages the client
+     * cannot see for itself ride here — a bind failure, a dead
+     * process or a timeout never produce a reply at all, so the
+     * client records those directly. Additive: an absent key reads
+     * as [SttFailure.NONE], exactly as before.
+     */
+    const val KEY_FAILURE = "failure"
+
     /** Cache-file name prefix for the PCM handed to the :stt process. */
     const val FILE_PREFIX = "stt-note-"
     const val FILE_SUFFIX = ".pcm"
+}
+
+/**
+ * Why a :stt decode produced no text, as reported by the :stt
+ * process in a [SttProtocol.MSG_RESULT] reply (see
+ * [SttProtocol.KEY_FAILURE]). The client maps these to
+ * [AudioFallback] reasons; [NONE] means the decode ran and
+ * genuinely produced nothing (or the reply carries text).
+ */
+object SttFailure {
+    /** No failure to report: the decode ran (or the reply carries text). */
+    const val NONE = 0
+
+    /** The recogniser could not be built in :stt (model files missing, or the native load failed). */
+    const val MODEL_LOAD_FAILED = 1
+
+    /** The :stt-side memory gate skipped the decode (critically low memory). */
+    const val MEMORY_CRITICAL = 2
+
+    /** The decode itself threw, or the audio never reached the service. */
+    const val DECODE_FAILED = 3
 }
 
 /**
